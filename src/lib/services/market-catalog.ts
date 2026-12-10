@@ -1,0 +1,582 @@
+import crypto from "node:crypto";
+import { PublicKey } from "@solana/web3.js";
+import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
+import { getAddress, isAddress } from "viem";
+import { z } from "zod";
+import { getDb } from "@/lib/db";
+import {
+  ingestionEvent,
+  marketAsset,
+  marketPool,
+} from "@/lib/db/schema";
+import {
+  buildSpotCanonicalId,
+  type ChainNetworkId,
+  type SpotAsset,
+} from "@/lib/market-engine";
+
+export const CATALOG_NETWORKS = ["solana", "robinhood"] as const;
+export type CatalogNetwork = (typeof CATALOG_NETWORKS)[number];
+
+export const ASSET_ORIGINS = [
+  "pumpfun",
+  "raydium",
+  "meteora",
+  "robinhood_dex",
+  "hafnir_bonding",
+  "hafnir_instant_pool",
+  "unknown",
+] as const;
+export type AssetOrigin = (typeof ASSET_ORIGINS)[number];
+
+export const VERIFICATION_STATUSES = [
+  "discovered",
+  "verified",
+  "flagged",
+] as const;
+export type VerificationStatus = (typeof VERIFICATION_STATUSES)[number];
+
+export const RISK_STATUSES = [
+  "unassessed",
+  "low",
+  "medium",
+  "high",
+] as const;
+export type RiskStatus = (typeof RISK_STATUSES)[number];
+
+export const TRADABILITY_STATUSES = [
+  "unverified",
+  "tradable",
+  "restricted",
+  "non_tradable",
+] as const;
+export type TradabilityStatus = (typeof TRADABILITY_STATUSES)[number];
+
+export type MarketAssetRow = typeof marketAsset.$inferSelect;
+export type MarketPoolRow = typeof marketPool.$inferSelect;
+
+export const upsertMarketAssetSchema = z.object({
+  network: z.enum(CATALOG_NETWORKS),
+  address: z.string().trim().min(3).max(128),
+  name: z.string().trim().min(1).max(120),
+  symbol: z.string().trim().min(1).max(32),
+  decimals: z.number().int().min(0).max(36).nullable().optional(),
+  logoUrl: z.string().url().nullable().optional(),
+  metadataUri: z.string().max(512).nullable().optional(),
+  origin: z.enum(ASSET_ORIGINS).default("unknown"),
+  launchPlatform: z.string().trim().max(64).nullable().optional(),
+  mintAuthority: z.string().trim().max(128).nullable().optional(),
+  freezeAuthority: z.string().trim().max(128).nullable().optional(),
+  verificationStatus: z.enum(VERIFICATION_STATUSES).optional(),
+  riskStatus: z.enum(RISK_STATUSES).optional(),
+  priceUsd: z.number().finite().nonnegative().nullable().optional(),
+  liquidityUsd: z.number().finite().nonnegative().nullable().optional(),
+  volume24hUsd: z.number().finite().nonnegative().nullable().optional(),
+  change24hPct: z.number().finite().nullable().optional(),
+  bondingCurveProgressPct: z.number().finite().min(0).max(100).nullable().optional(),
+  graduated: z.boolean().optional(),
+  primaryPoolAddress: z.string().trim().max(128).nullable().optional(),
+  providerSource: z.string().trim().max(64).nullable().optional(),
+  tokenCreatedAt: z.date().nullable().optional(),
+});
+
+export type UpsertMarketAssetInput = z.infer<typeof upsertMarketAssetSchema>;
+
+export const upsertMarketPoolSchema = z.object({
+  network: z.enum(CATALOG_NETWORKS),
+  poolAddress: z.string().trim().min(3).max(128),
+  baseAssetId: z.string().trim().min(1),
+  quoteAssetId: z.string().trim().nullable().optional(),
+  quoteSymbol: z.string().trim().min(1).max(32),
+  quoteAddress: z.string().trim().min(1).max(128),
+  dexId: z.string().trim().min(1).max(64),
+  feeTierBps: z.number().int().min(0).max(100_000).nullable().optional(),
+  priceUsd: z.number().finite().nonnegative().nullable().optional(),
+  liquidityUsd: z.number().finite().nonnegative().nullable().optional(),
+  volume24hUsd: z.number().finite().nonnegative().nullable().optional(),
+  poolCreatedAt: z.date().nullable().optional(),
+  providerSource: z.string().trim().min(1).max(64),
+});
+
+export type UpsertMarketPoolInput = z.infer<typeof upsertMarketPoolSchema>;
+
+export function validateAndNormalizeCatalogAddress(
+  network: CatalogNetwork,
+  rawAddress: string,
+): { address: string; addressNormalized: string } {
+  const trimmed = rawAddress.trim();
+  if (network === "solana") {
+    const pk = new PublicKey(trimmed);
+    const canonical = pk.toBase58();
+    return { address: canonical, addressNormalized: canonical };
+  }
+  if (!isAddress(trimmed)) {
+    throw new Error(`Invalid EVM address for ${network}: ${rawAddress}`);
+  }
+  const checksummed = getAddress(trimmed);
+  return {
+    address: checksummed,
+    addressNormalized: checksummed.toLowerCase(),
+  };
+}
+
+export function classifyOriginFromDexOrProgram(
+  network: CatalogNetwork,
+  dexOrProgram?: string | null,
+): AssetOrigin {
+  const val = (dexOrProgram ?? "").toLowerCase();
+  if (network === "robinhood") {
+    if (
+      val.includes("robinhood") ||
+      val.includes("uniswap") ||
+      val.includes("pancake") ||
+      val.includes("robinswap")
+    ) {
+      return "robinhood_dex";
+    }
+    return "unknown";
+  }
+  if (val.includes("pump") || val === "6ef8rrecthr5dkzon8nwu78hrvfckubj14m5ubewf6p") {
+    return "pumpfun";
+  }
+  if (val.includes("raydium")) return "raydium";
+  if (val.includes("meteora")) return "meteora";
+  return "unknown";
+}
+
+export function mapCatalogAssetToSpotAsset(row: MarketAssetRow): SpotAsset {
+  return {
+    kind: "spot",
+    canonicalId: row.canonicalId,
+    network: row.network as ChainNetworkId,
+    address: row.address,
+    addressNormalized: row.addressNormalized,
+    name: row.name,
+    symbol: row.symbol,
+    decimals: row.decimals ?? (row.network === "solana" ? 6 : 18),
+    metadata: {
+      logoUrl: row.logoUrl,
+      verified: row.verificationStatus === "verified",
+    },
+    primaryPoolAddress: row.primaryPoolAddress,
+    dexId: row.launchPlatform ?? row.origin,
+    priceUsd: row.priceUsd,
+    liquidityUsd: row.liquidityUsd,
+    volume24hUsd: row.volume24hUsd,
+    change24hPct: row.change24hPct,
+    bondingCurve:
+      row.origin === "pumpfun" || row.bondingCurveProgressPct !== null
+        ? {
+            program: "pump-fun",
+            progressPct: row.bondingCurveProgressPct ?? (row.graduated ? 100 : 0),
+            virtualSolReserves: "0",
+            virtualTokenReserves: "0",
+            realSolReserves: null,
+            realTokenReserves: null,
+            graduated: row.graduated,
+            pumpSwapPoolAddress: row.graduated ? row.primaryPoolAddress : null,
+            updatedAt: row.updatedAt.getTime(),
+          }
+        : null,
+    provider: row.providerSource ?? "HAFNIR Catalog",
+    verificationSummary: {
+      verificationStatus: row.verificationStatus,
+      tradabilityStatus: row.tradabilityStatus,
+      riskStatus: row.riskStatus,
+    },
+    updatedAt: (row.lastMarketDataUpdatedAt ?? row.updatedAt).getTime(),
+  };
+}
+
+/**
+ * Records an ingestion event atomically for replay protection and deduplication.
+ * Returns { accepted: false } if the exact eventKey was already processed.
+ */
+export async function recordIngestionEvent(params: {
+  eventKey: string;
+  network: CatalogNetwork;
+  source: string;
+  txSignature?: string | null;
+  eventTimestamp?: Date;
+}): Promise<{ accepted: boolean }> {
+  const db = getDb();
+  const inserted = await db
+    .insert(ingestionEvent)
+    .values({
+      id: crypto.randomUUID(),
+      eventKey: params.eventKey,
+      network: params.network,
+      source: params.source,
+      txSignature: params.txSignature ?? null,
+      eventTimestamp: params.eventTimestamp ?? new Date(),
+    })
+    .onConflictDoNothing({ target: ingestionEvent.eventKey })
+    .returning({ id: ingestionEvent.id });
+
+  return { accepted: inserted.length > 0 };
+}
+
+/**
+ * Upserts a token into the global `market_asset` catalog.
+ * Preserves earlier discovery/creation timestamps on out-of-order events and never auto-marks tokens as tradable.
+ */
+export async function upsertMarketAsset(
+  input: UpsertMarketAssetInput,
+): Promise<MarketAssetRow> {
+  const parsed = upsertMarketAssetSchema.parse(input);
+  const { address, addressNormalized } = validateAndNormalizeCatalogAddress(
+    parsed.network,
+    parsed.address,
+  );
+  const canonicalId = buildSpotCanonicalId(parsed.network, address);
+  const db = getDb();
+  const now = new Date();
+
+  const existing = await db.query.marketAsset.findFirst({
+    where: and(
+      eq(marketAsset.network, parsed.network),
+      eq(marketAsset.addressNormalized, addressNormalized),
+    ),
+  });
+
+  if (!existing) {
+    const [created] = await db
+      .insert(marketAsset)
+      .values({
+        id: crypto.randomUUID(),
+        network: parsed.network,
+        address,
+        addressNormalized,
+        canonicalId,
+        name: parsed.name,
+        symbol: parsed.symbol,
+        decimals: parsed.decimals ?? null,
+        logoUrl: parsed.logoUrl ?? null,
+        metadataUri: parsed.metadataUri ?? null,
+        origin: parsed.origin,
+        launchPlatform: parsed.launchPlatform ?? null,
+        mintAuthority: parsed.mintAuthority ?? null,
+        freezeAuthority: parsed.freezeAuthority ?? null,
+        verificationStatus: parsed.verificationStatus ?? "discovered",
+        riskStatus: parsed.riskStatus ?? "unassessed",
+        // Never mark newly discovered tokens tradable automatically
+        tradabilityStatus: "unverified",
+        priceUsd: parsed.priceUsd ?? null,
+        liquidityUsd: parsed.liquidityUsd ?? null,
+        volume24hUsd: parsed.volume24hUsd ?? null,
+        change24hPct: parsed.change24hPct ?? null,
+        bondingCurveProgressPct: parsed.bondingCurveProgressPct ?? null,
+        graduated: parsed.graduated ?? false,
+        primaryPoolAddress: parsed.primaryPoolAddress ?? null,
+        providerSource: parsed.providerSource ?? null,
+        tokenCreatedAt: parsed.tokenCreatedAt ?? null,
+        firstDiscoveredAt: now,
+        lastMetadataUpdatedAt: now,
+        lastMarketDataUpdatedAt:
+          parsed.priceUsd !== undefined || parsed.liquidityUsd !== undefined
+            ? now
+            : null,
+      })
+      .onConflictDoNothing({
+        target: [marketAsset.network, marketAsset.addressNormalized],
+      })
+      .returning();
+
+    if (created) return created;
+  }
+
+  const resolvedOrigin =
+    existing && existing.origin !== "unknown"
+      ? existing.origin
+      : parsed.origin;
+
+  const earliestCreatedAt =
+    existing?.tokenCreatedAt && parsed.tokenCreatedAt
+      ? existing.tokenCreatedAt < parsed.tokenCreatedAt
+        ? existing.tokenCreatedAt
+        : parsed.tokenCreatedAt
+      : existing?.tokenCreatedAt ?? parsed.tokenCreatedAt ?? null;
+
+  const [updated] = await db
+    .update(marketAsset)
+    .set({
+      name:
+        parsed.name !== "Unknown Token" && parsed.name.trim() !== ""
+          ? parsed.name
+          : existing?.name,
+      symbol:
+        parsed.symbol !== "UNKNOWN" && parsed.symbol.trim() !== ""
+          ? parsed.symbol
+          : existing?.symbol,
+      decimals: parsed.decimals ?? existing?.decimals ?? null,
+      logoUrl: parsed.logoUrl ?? existing?.logoUrl ?? null,
+      metadataUri: parsed.metadataUri ?? existing?.metadataUri ?? null,
+      origin: resolvedOrigin,
+      launchPlatform: parsed.launchPlatform ?? existing?.launchPlatform ?? null,
+      mintAuthority:
+        parsed.mintAuthority !== undefined
+          ? parsed.mintAuthority
+          : existing?.mintAuthority ?? null,
+      freezeAuthority:
+        parsed.freezeAuthority !== undefined
+          ? parsed.freezeAuthority
+          : existing?.freezeAuthority ?? null,
+      priceUsd:
+        parsed.priceUsd !== undefined
+          ? parsed.priceUsd
+          : existing?.priceUsd ?? null,
+      liquidityUsd:
+        parsed.liquidityUsd !== undefined
+          ? parsed.liquidityUsd
+          : existing?.liquidityUsd ?? null,
+      volume24hUsd:
+        parsed.volume24hUsd !== undefined
+          ? parsed.volume24hUsd
+          : existing?.volume24hUsd ?? null,
+      change24hPct:
+        parsed.change24hPct !== undefined
+          ? parsed.change24hPct
+          : existing?.change24hPct ?? null,
+      bondingCurveProgressPct:
+        parsed.bondingCurveProgressPct !== undefined
+          ? parsed.bondingCurveProgressPct
+          : existing?.bondingCurveProgressPct ?? null,
+      graduated: (existing?.graduated ?? false) || (parsed.graduated ?? false),
+      primaryPoolAddress:
+        parsed.primaryPoolAddress ?? existing?.primaryPoolAddress ?? null,
+      providerSource: parsed.providerSource ?? existing?.providerSource ?? null,
+      tokenCreatedAt: earliestCreatedAt,
+      lastMetadataUpdatedAt: now,
+      lastMarketDataUpdatedAt:
+        parsed.priceUsd !== undefined || parsed.liquidityUsd !== undefined
+          ? now
+          : existing?.lastMarketDataUpdatedAt ?? null,
+    })
+    .where(
+      and(
+        eq(marketAsset.network, parsed.network),
+        eq(marketAsset.addressNormalized, addressNormalized),
+      ),
+    )
+    .returning();
+
+  return updated!;
+}
+
+/**
+ * Upserts a liquidity pool into `market_pool` and updates the parent `market_asset` primary pool if appropriate.
+ */
+export async function upsertMarketPool(
+  input: UpsertMarketPoolInput,
+): Promise<MarketPoolRow> {
+  const parsed = upsertMarketPoolSchema.parse(input);
+  const { address: poolAddress, addressNormalized: poolAddressNormalized } =
+    validateAndNormalizeCatalogAddress(parsed.network, parsed.poolAddress);
+
+  const db = getDb();
+  const now = new Date();
+
+  const existing = await db.query.marketPool.findFirst({
+    where: and(
+      eq(marketPool.network, parsed.network),
+      eq(marketPool.poolAddressNormalized, poolAddressNormalized),
+    ),
+  });
+
+  let poolRow: MarketPoolRow;
+
+  if (!existing) {
+    const [created] = await db
+      .insert(marketPool)
+      .values({
+        id: crypto.randomUUID(),
+        network: parsed.network,
+        poolAddress,
+        poolAddressNormalized,
+        baseAssetId: parsed.baseAssetId,
+        quoteAssetId: parsed.quoteAssetId ?? null,
+        quoteSymbol: parsed.quoteSymbol,
+        quoteAddress: parsed.quoteAddress,
+        dexId: parsed.dexId,
+        feeTierBps: parsed.feeTierBps ?? null,
+        priceUsd: parsed.priceUsd ?? null,
+        liquidityUsd: parsed.liquidityUsd ?? null,
+        volume24hUsd: parsed.volume24hUsd ?? null,
+        poolCreatedAt: parsed.poolCreatedAt ?? null,
+        firstObservedAt: now,
+        lastObservedAt: now,
+        isActive: true,
+        providerSource: parsed.providerSource,
+      })
+      .onConflictDoNothing({
+        target: [marketPool.network, marketPool.poolAddressNormalized],
+      })
+      .returning();
+
+    if (created) {
+      poolRow = created;
+    } else {
+      const refetch = await db.query.marketPool.findFirst({
+        where: and(
+          eq(marketPool.network, parsed.network),
+          eq(marketPool.poolAddressNormalized, poolAddressNormalized),
+        ),
+      });
+      poolRow = refetch!;
+    }
+  } else {
+    const [updated] = await db
+      .update(marketPool)
+      .set({
+        dexId: parsed.dexId,
+        priceUsd: parsed.priceUsd ?? existing.priceUsd,
+        liquidityUsd: parsed.liquidityUsd ?? existing.liquidityUsd,
+        volume24hUsd: parsed.volume24hUsd ?? existing.volume24hUsd,
+        poolCreatedAt: existing.poolCreatedAt ?? parsed.poolCreatedAt ?? null,
+        lastObservedAt: now,
+        providerSource: parsed.providerSource,
+      })
+      .where(eq(marketPool.id, existing.id))
+      .returning();
+    poolRow = updated!;
+  }
+
+  // Promote primary pool on parent asset if missing or higher liquidity
+  const parentAsset = await db.query.marketAsset.findFirst({
+    where: eq(marketAsset.id, parsed.baseAssetId),
+  });
+  if (parentAsset) {
+    const shouldPromote =
+      !parentAsset.primaryPoolAddress ||
+      (parsed.liquidityUsd ?? 0) > (parentAsset.liquidityUsd ?? 0);
+    if (shouldPromote) {
+      await db
+        .update(marketAsset)
+        .set({
+          primaryPoolAddress: poolAddress,
+          priceUsd: parsed.priceUsd ?? parentAsset.priceUsd,
+          liquidityUsd: parsed.liquidityUsd ?? parentAsset.liquidityUsd,
+          volume24hUsd: parsed.volume24hUsd ?? parentAsset.volume24hUsd,
+          graduated: true,
+          lastMarketDataUpdatedAt: now,
+        })
+        .where(eq(marketAsset.id, parentAsset.id));
+    }
+  }
+
+  return poolRow;
+}
+
+export interface ListCatalogAssetsQuery {
+  network?: CatalogNetwork;
+  origin?: AssetOrigin;
+  launchPlatform?: string;
+  verificationStatus?: VerificationStatus;
+  graduated?: boolean;
+  search?: string;
+  sort?: "newest" | "volume" | "liquidity" | "change";
+  page?: number;
+  limit?: number;
+}
+
+export async function listCatalogAssets(
+  query: ListCatalogAssetsQuery = {},
+): Promise<{ items: MarketAssetRow[]; total: number }> {
+  const db = getDb();
+  const page = Math.max(1, query.page ?? 1);
+  const limit = Math.max(1, Math.min(query.limit ?? 24, 60));
+  const offset = (page - 1) * limit;
+
+  const conditions = [eq(marketAsset.isActive, true)];
+  if (query.network) conditions.push(eq(marketAsset.network, query.network));
+  if (query.origin) conditions.push(eq(marketAsset.origin, query.origin));
+  if (query.launchPlatform) {
+    conditions.push(eq(marketAsset.launchPlatform, query.launchPlatform));
+  }
+  if (query.verificationStatus) {
+    conditions.push(
+      eq(marketAsset.verificationStatus, query.verificationStatus),
+    );
+  }
+  if (query.graduated !== undefined) {
+    conditions.push(eq(marketAsset.graduated, query.graduated));
+  }
+  if (query.search?.trim()) {
+    const term = `%${query.search.trim()}%`;
+    conditions.push(
+      or(
+        ilike(marketAsset.symbol, term),
+        ilike(marketAsset.name, term),
+        ilike(marketAsset.address, term),
+      )!,
+    );
+  }
+
+  const whereClause = and(...conditions);
+
+  const orderBy =
+    query.sort === "volume"
+      ? desc(sql`COALESCE(${marketAsset.volume24hUsd}, -1)`)
+      : query.sort === "liquidity"
+        ? desc(sql`COALESCE(${marketAsset.liquidityUsd}, -1)`)
+        : query.sort === "change"
+          ? desc(sql`COALESCE(${marketAsset.change24hPct}, -999999)`)
+          : desc(marketAsset.firstDiscoveredAt);
+
+  const [rows, countRows] = await Promise.all([
+    db
+      .select()
+      .from(marketAsset)
+      .where(whereClause)
+      .orderBy(orderBy, desc(marketAsset.createdAt))
+      .limit(limit)
+      .offset(offset),
+    db
+      .select({ count: sql<number>`count(*)::int` })
+      .from(marketAsset)
+      .where(whereClause),
+  ]);
+
+  return {
+    items: rows,
+    total: countRows[0]?.count ?? 0,
+  };
+}
+
+export async function getCatalogAssetByNetworkAndAddress(
+  network: CatalogNetwork,
+  rawAddress: string,
+): Promise<{ asset: MarketAssetRow; pools: MarketPoolRow[] } | null> {
+  let normalized: string;
+  try {
+    normalized = validateAndNormalizeCatalogAddress(
+      network,
+      rawAddress,
+    ).addressNormalized;
+  } catch {
+    return null;
+  }
+
+  const db = getDb();
+  const asset = await db.query.marketAsset.findFirst({
+    where: and(
+      eq(marketAsset.network, network),
+      eq(marketAsset.addressNormalized, normalized),
+    ),
+  });
+
+  if (!asset) return null;
+
+  const pools = await db
+    .select()
+    .from(marketPool)
+    .where(
+      and(
+        eq(marketPool.baseAssetId, asset.id),
+        eq(marketPool.isActive, true),
+      ),
+    )
+    .orderBy(desc(sql`COALESCE(${marketPool.liquidityUsd}, -1)`));
+
+  return { asset, pools };
+}

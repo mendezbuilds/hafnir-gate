@@ -1,0 +1,30 @@
+[profile.default]
+src = "src/lib/services/trading-evm"
+test = "foundry/test"
+script = "foundry/script"
+libs = ["foundry/lib"]
+out = "foundry/out"
+cache_path = "foundry/cache"
+solc_version = "0.8.39"
+evm_version = "cancun"
+optimizer = true
+optimizer_runs = 200
+bytecode_hash = "ipfs"
+remappings = [
+  "forge-std/=foundry/lib/forge-std/src/",
+  "@hafnir/=src/lib/services/trading-evm/",
+  "@mocks/=foundry/mocks/",
+]
+
+[rpc_endpoints]
+robinhood = "https://rpc.mainnet.chain.robinhood.com"
+
+[etherscan]
+robinhood = { key = "verify", chain = 4663, url = "https://robinhoodchain.blockscout.com/api" }
+
+[fuzz]
+runs = 256
+
+[invariant]
+runs = 64
+depth = 32

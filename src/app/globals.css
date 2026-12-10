@@ -1,26 +1,271 @@
 @import "tailwindcss";
 
 :root {
-  --background: #ffffff;
-  --foreground: #171717;
+  /* Obsidian & Graphite Foundations */
+  --hafnir-obsidian: #020406;
+  --hafnir-graphite: #060b0f;
+  --hafnir-graphite-elevated: #0c141a;
+
+  /* Emerald-Lime & Emerald-Ice Accents */
+  --hafnir-lime: #3ef58a;
+  --hafnir-emerald: #19e6a2;
+  --hafnir-emerald-deep: #0ca875;
+  --hafnir-emerald-ice: #84fbe0;
+  --hafnir-emerald-glow: rgba(25, 230, 162, 0.18);
+
+  /* Metallic Silver & Specular Highlights */
+  --hafnir-silver: #d4e1e8;
+  --hafnir-border: rgba(220, 236, 245, 0.13);
+  --hafnir-border-hover: rgba(220, 236, 245, 0.28);
+  --hafnir-border-emerald: rgba(111, 247, 203, 0.34);
+
+  /* Typography */
+  --hafnir-text-primary: #f4f8fa;
+  --hafnir-text-secondary: #96aab6;
+  --hafnir-text-muted: #5e727e;
+
+  /* Status */
+  --hafnir-positive: #19e6a2;
+  --hafnir-negative: #f25f6b;
+  --hafnir-warning: #f0b44c;
 }
 
 @theme inline {
-  --color-background: var(--background);
-  --color-foreground: var(--foreground);
-  --font-sans: var(--font-geist-sans);
-  --font-mono: var(--font-geist-mono);
+  --color-background: var(--hafnir-obsidian);
+  --color-foreground: var(--hafnir-text-primary);
+  --color-obsidian: var(--hafnir-obsidian);
+  --color-graphite: var(--hafnir-graphite);
+  --color-graphite-elevated: var(--hafnir-graphite-elevated);
+  --color-emerald-accent: var(--hafnir-emerald);
+  --color-emerald-ice: var(--hafnir-emerald-ice);
+  --color-silver: var(--hafnir-silver);
+  --color-positive: var(--hafnir-positive);
+  --color-negative: var(--hafnir-negative);
+  --color-warning: var(--hafnir-warning);
+  --font-sans: var(--font-plus-jakarta), ui-sans-serif, system-ui, sans-serif;
+  --font-mono: var(--hf-font-mono), ui-monospace, SFMono-Regular, monospace;
+  --font-editorial: var(--hf-font-editorial), var(--font-plus-jakarta), sans-serif;
+  --font-editorial-serif: var(--hf-font-editorial-serif), Georgia, serif;
 }
 
-@media (prefers-color-scheme: dark) {
-  :root {
-    --background: #0a0a0a;
-    --foreground: #ededed;
+* {
+  border-color: var(--hafnir-border);
+}
+
+html,
+body {
+  background-color: var(--hafnir-obsidian);
+  color: var(--hafnir-text-primary);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
+
+/* Deep obsidian backdrop with directional emerald-ice & silver light planes */
+.hafnir-ambient-bg {
+  background-color: #020406;
+  background-image:
+    radial-gradient(ellipse 62% 44% at 76% -6%, rgba(25, 230, 162, 0.16), transparent 64%),
+    radial-gradient(ellipse 46% 36% at 12% 14%, rgba(180, 225, 235, 0.065), transparent 58%),
+    radial-gradient(ellipse 52% 44% at 86% 94%, rgba(16, 158, 120, 0.1), transparent 64%),
+    linear-gradient(155deg, #020406 0%, #060b0f 46%, #020405 100%);
+  background-attachment: fixed;
+}
+
+/* Shared curved-edge specular rim helper (layered so Tailwind fixed/sticky/absolute can override) */
+@layer components {
+  .hafnir-glass-shell,
+  .hafnir-glass,
+  .hafnir-glass-elevated,
+  .hafnir-glass-emerald {
+    position: relative;
+    isolation: isolate;
   }
 }
 
-body {
-  background: var(--background);
-  color: var(--foreground);
-  font-family: Arial, Helvetica, sans-serif;
+.hafnir-glass-shell::before,
+.hafnir-glass::before,
+.hafnir-glass-elevated::before,
+.hafnir-glass-emerald::before {
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  padding: 1px;
+  pointer-events: none;
+  z-index: 1;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask-composite: exclude;
+}
+
+/* Tier 1: Floating Shell Glass (Sidebar & Topbar) */
+.hafnir-glass-shell {
+  background:
+    linear-gradient(128deg, rgba(168, 255, 232, 0.045) 0%, rgba(255, 255, 255, 0.01) 32%, transparent 56%),
+    linear-gradient(168deg, rgba(10, 16, 21, 0.78) 0%, rgba(4, 7, 10, 0.89) 60%, rgba(2, 4, 6, 0.94) 100%);
+  backdrop-filter: blur(24px) saturate(135%);
+  -webkit-backdrop-filter: blur(24px) saturate(135%);
+  box-shadow:
+    inset 0 1px 0 0 rgba(168, 255, 232, 0.14),
+    inset 0 0 26px -14px rgba(25, 230, 162, 0.07),
+    0 24px 52px -22px rgba(0, 0, 0, 0.92);
+}
+
+.hafnir-glass-shell::before {
+  background: linear-gradient(
+    125deg,
+    rgba(168, 255, 232, 0.28) 0%,
+    rgba(25, 230, 162, 0.11) 32%,
+    rgba(212, 228, 238, 0.06) 66%,
+    rgba(132, 251, 224, 0.22) 100%
+  );
+  transition: opacity 200ms ease, filter 200ms ease;
+}
+
+/* Tier 2: Primary Polished Surface Glass */
+.hafnir-glass {
+  background:
+    linear-gradient(122deg, rgba(168, 255, 232, 0.04) 0%, rgba(255, 255, 255, 0.01) 28%, transparent 52%),
+    linear-gradient(155deg, rgba(12, 19, 25, 0.74) 0%, rgba(6, 10, 14, 0.85) 58%, rgba(3, 5, 8, 0.91) 100%);
+  backdrop-filter: blur(20px) saturate(130%);
+  -webkit-backdrop-filter: blur(20px) saturate(130%);
+  box-shadow:
+    inset 0 1px 0 0 rgba(168, 255, 232, 0.12),
+    inset 0 -1px 0 0 rgba(25, 230, 162, 0.04),
+    0 20px 44px -20px rgba(0, 0, 0, 0.9);
+}
+
+.hafnir-glass::before {
+  background: linear-gradient(
+    135deg,
+    rgba(168, 255, 232, 0.26) 0%,
+    rgba(25, 230, 162, 0.11) 34%,
+    rgba(212, 228, 238, 0.05) 66%,
+    rgba(132, 251, 224, 0.22) 100%
+  );
+  transition: filter 200ms ease;
+}
+
+.hafnir-glass:hover::before {
+  filter: brightness(1.18);
+}
+
+/* Tier 3: Elevated Glossy Glass (Modals, Dropdowns & Popovers) */
+.hafnir-glass-elevated {
+  background:
+    linear-gradient(120deg, rgba(168, 255, 232, 0.09) 0%, rgba(255, 255, 255, 0.025) 30%, transparent 55%),
+    linear-gradient(155deg, rgba(22, 36, 44, 0.76) 0%, rgba(8, 14, 18, 0.9) 100%);
+  backdrop-filter: blur(28px) saturate(160%);
+  -webkit-backdrop-filter: blur(28px) saturate(160%);
+  box-shadow:
+    inset 0 1px 0 0 rgba(180, 255, 236, 0.24),
+    inset 0 -1px 0 0 rgba(25, 230, 162, 0.08),
+    0 28px 64px -22px rgba(0, 0, 0, 0.94),
+    0 0 28px -16px rgba(25, 230, 162, 0.16);
+}
+
+.hafnir-glass-elevated::before {
+  background: linear-gradient(
+    145deg,
+    rgba(180, 255, 236, 0.42) 0%,
+    rgba(25, 230, 162, 0.18) 36%,
+    rgba(215, 232, 242, 0.1) 68%,
+    rgba(132, 251, 224, 0.32) 100%
+  );
+}
+
+/* Tier 4: Illuminated Emerald-Ice Hero Glass */
+.hafnir-glass-emerald {
+  background:
+    linear-gradient(122deg, rgba(168, 255, 232, 0.05) 0%, rgba(132, 251, 224, 0.02) 26%, transparent 50%),
+    radial-gradient(ellipse 68% 92% at 90% 18%, rgba(25, 230, 162, 0.13), transparent 62%),
+    linear-gradient(148deg, rgba(10, 28, 25, 0.72) 0%, rgba(5, 11, 13, 0.86) 62%, rgba(2, 5, 7, 0.92) 100%);
+  backdrop-filter: blur(22px) saturate(140%);
+  -webkit-backdrop-filter: blur(22px) saturate(140%);
+  box-shadow:
+    inset 0 1px 0 0 rgba(180, 255, 232, 0.2),
+    inset 0 0 32px -12px rgba(25, 230, 162, 0.12),
+    0 24px 52px -20px rgba(0, 0, 0, 0.92);
+}
+
+.hafnir-glass-emerald::before {
+  background: linear-gradient(
+    135deg,
+    rgba(180, 255, 236, 0.48) 0%,
+    rgba(111, 247, 203, 0.22) 38%,
+    rgba(255, 255, 255, 0.07) 70%,
+    rgba(25, 230, 162, 0.34) 100%
+  );
+}
+
+/* Tier 5: Nested / Recessed Polished Well */
+.hafnir-glass-nested {
+  background:
+    linear-gradient(130deg, rgba(168, 255, 232, 0.025) 0%, transparent 45%),
+    linear-gradient(180deg, rgba(3, 5, 8, 0.78) 0%, rgba(6, 10, 14, 0.68) 100%);
+  border: 1px solid rgba(111, 247, 203, 0.14);
+  box-shadow:
+    inset 0 1px 4px 0 rgba(0, 0, 0, 0.72),
+    inset 0 1px 0 0 rgba(168, 255, 232, 0.07),
+    inset 0 -1px 0 0 rgba(25, 230, 162, 0.04);
+  transition: border-color 180ms ease, box-shadow 180ms ease;
+}
+
+.hafnir-glass-nested:hover {
+  border-color: rgba(111, 247, 203, 0.24);
+}
+
+.tabular-nums {
+  font-variant-numeric: tabular-nums;
+}
+
+.font-editorial {
+  font-family: var(--hf-font-editorial), var(--font-plus-jakarta), sans-serif;
+}
+
+.font-editorial-serif {
+  font-family: var(--hf-font-editorial-serif), Georgia, serif;
+}
+
+.hafnir-display {
+  font-family: var(--hf-font-editorial), var(--font-body), sans-serif;
+  letter-spacing: 0.04em;
+}
+
+.hafnir-grid-overlay {
+  background-image:
+    linear-gradient(to right, rgba(132, 251, 224, 0.04) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(132, 251, 224, 0.04) 1px, transparent 1px);
+  background-size: 40px 40px;
+}
+
+/* Refined obsidian scrollbar */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: rgba(2, 4, 6, 0.8);
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(150, 170, 182, 0.22);
+  border-radius: 9999px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(25, 230, 162, 0.4);
+}
+
+@keyframes hafnir-sheet-up {
+  from {
+    opacity: 0;
+    transform: translateY(24px);
+  }
+  to {
+    opacity: 1;
+    transform: translateY(0);
+  }
 }

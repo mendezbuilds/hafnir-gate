@@ -1,0 +1,218 @@
+import { z } from "zod";
+
+export const LAUNCH_MECHANISMS = ["bonding_curve", "instant_pool"] as const;
+export type LaunchMechanism = (typeof LAUNCH_MECHANISMS)[number];
+
+export const LAUNCH_CLUSTERS = ["mainnet-beta", "devnet"] as const;
+export type SolanaLaunchCluster = (typeof LAUNCH_CLUSTERS)[number];
+
+export const LAUNCH_STATUSES = [
+  "draft",
+  "awaiting_signature",
+  "submitted",
+  "confirmed",
+  "failed",
+  "graduated",
+] as const;
+export type LaunchStatus = (typeof LAUNCH_STATUSES)[number];
+
+export const LAUNCH_PROVIDERS = [
+  "meteora_dbc",
+  "raydium_cpmm",
+  "uniswap_v3",
+] as const;
+export type LaunchProvider = (typeof LAUNCH_PROVIDERS)[number];
+
+export const TOKEN_CATEGORIES = [
+  { id: "community_meme", label: "Community Meme" },
+  { id: "culture", label: "Culture" },
+  { id: "utility", label: "Utility" },
+  { id: "defi", label: "DeFi" },
+  { id: "gaming", label: "Gaming" },
+  { id: "ai", label: "AI" },
+  { id: "other", label: "Other" },
+] as const;
+export type TokenCategory = (typeof TOKEN_CATEGORIES)[number]["id"];
+
+export const PLATFORM_GRADUATION_TARGETS = {
+  SOL: "85 SOL",
+  USDC: "15000 USDC",
+  ETH: "N/A (Instant Pool)",
+} as const;
+
+export const SOLANA_WSOL_MINT = "So11111111111111111111111111111111111111112";
+export const SOLANA_USDC_MAINNET_MINT =
+  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+export const SOLANA_USDC_DEVNET_MINT =
+  "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU";
+
+const optionalSocialUrl = z
+  .string()
+  .trim()
+  .max(300)
+  .refine(
+    (val) => !val || val.startsWith("https://"),
+    "Social/website links must start with https://",
+  )
+  .optional()
+  .default("");
+
+export const prepareLaunchSchema = z.object({
+  network: z.enum(["solana", "solana-devnet", "robinhood"]).default("solana-devnet"),
+  creatorWallet: z.string().trim().min(32).max(64),
+  launchMechanism: z.enum(LAUNCH_MECHANISMS),
+  category: z
+    .enum([
+      "community_meme",
+      "culture",
+      "utility",
+      "defi",
+      "gaming",
+      "ai",
+      "other",
+    ])
+    .default("community_meme"),
+  name: z
+    .string()
+    .trim()
+    .min(2, "Token name must be at least 2 characters")
+    .max(32, "Token name must be at most 32 characters"),
+  symbol: z
+    .string()
+    .trim()
+    .min(2, "Symbol must be at least 2 characters")
+    .max(10, "Symbol must be at most 10 characters")
+    .transform((s) => s.toUpperCase()),
+  decimals: z.number().int().min(0).max(18).default(9),
+  initialSupply: z
+    .string()
+    .trim()
+    .regex(/^\d+(\.\d+)?$/, "Initial supply must be a positive number"),
+  description: z.string().trim().max(500).optional().default(""),
+  imageUrl: z
+    .string()
+    .trim()
+    .max(750_000, "Uploaded image is too large (max 512 KB)")
+    .refine(
+      (val) =>
+        !val ||
+        val.startsWith("https://") ||
+        val.startsWith("ipfs://") ||
+        /^data:image\/(png|jpeg|jpg|webp|gif);base64,[A-Za-z0-9+/=]+$/.test(
+          val,
+        ),
+      "Image must be a valid PNG, JPEG, WebP, or GIF upload",
+    )
+    .optional()
+    .default(""),
+  websiteUrl: optionalSocialUrl,
+  xUrl: optionalSocialUrl,
+  telegramUrl: optionalSocialUrl,
+  discordUrl: optionalSocialUrl,
+  quoteSymbol: z.enum(["SOL", "USDC", "ETH"]).default("SOL"),
+  initialQuoteLiquidity: z
+    .string()
+    .trim()
+    .regex(/^\d+(\.\d+)?$/, "Initial liquidity must be a positive number")
+    .optional(),
+  initialBaseLiquidityPct: z.number().min(10).max(100).default(80),
+  initialBuyAmount: z
+    .string()
+    .trim()
+    .refine(
+      (val) => !val || (/^\d+(\.\d+)?$/.test(val) && Number(val) >= 0),
+      "Initial buy must be a non-negative number",
+    )
+    .optional()
+    .default(""),
+});
+
+export type PrepareLaunchInput = z.infer<typeof prepareLaunchSchema>;
+
+export const confirmLaunchSchema = z.object({
+  launchId: z.string().trim().min(1),
+  txSignature: z.string().trim().min(32).max(128),
+  setupTxSignature: z.string().trim().min(32).max(128).optional(),
+  initialBuyTxSignature: z.string().trim().min(32).max(128).optional(),
+});
+
+export type ConfirmLaunchInput = z.infer<typeof confirmLaunchSchema>;
+
+export interface EvmLaunchTransactionStep {
+  chainId: number;
+  to: `0x${string}` | null;
+  data: `0x${string}`;
+  value: string;
+  label: string;
+}
+
+export interface PreparedLaunchResponse {
+  launchId: string;
+  chainFamily: "solana" | "evm";
+  network: "solana" | "solana-devnet" | "robinhood";
+  cluster: SolanaLaunchCluster | "robinhood-mainnet";
+  launchMechanism: LaunchMechanism;
+  launchProvider: LaunchProvider;
+  tokenMintAddress: string;
+  poolAddress: string | null;
+  curveAddress: string | null;
+  metadataUri: string;
+  quoteMintAddress: string;
+  quoteSymbol: "SOL" | "USDC" | "ETH";
+  serializedTransactions: string[];
+  evmTransactions?: EvmLaunchTransactionStep[];
+  transactionLabels: string[];
+  reviewSummary: {
+    tokenName: string;
+    tokenSymbol: string;
+    category: TokenCategory;
+    decimals: number;
+    initialSupply: string;
+    initialLiquidity: string | null;
+    initialBuySummary: string | null;
+    estimatedInitialBuyTokens: string | null;
+    graduationTarget: string | null;
+    estimatedNetworkFee: string;
+    authorityGuarantee: string;
+    providerLabel: string;
+  };
+}
+
+export interface NativeLaunchRecord {
+  id: string;
+  assetId: string | null;
+  creatorWallet: string;
+  network: string;
+  launchMechanism: string;
+  launchPlatform: string;
+  launchProvider: string;
+  category: string;
+  tokenMintAddress: string;
+  tokenName: string;
+  tokenSymbol: string;
+  decimals: number;
+  description: string | null;
+  imageUrl: string | null;
+  websiteUrl: string | null;
+  xUrl: string | null;
+  telegramUrl: string | null;
+  discordUrl: string | null;
+  metadataUri: string;
+  initialSupply: string;
+  initialLiquidity: string | null;
+  initialBuyAmount: string | null;
+  graduationThreshold: string | null;
+  authoritiesRevoked: boolean;
+  quoteMintAddress: string | null;
+  quoteSymbol: string | null;
+  poolAddress: string | null;
+  curveAddress: string | null;
+  txSignature: string | null;
+  launchStatus: string;
+  graduated: boolean;
+  graduatedPoolAddress: string | null;
+  errorMessage: string | null;
+  confirmedAt: string | null;
+  createdAt: string;
+  updatedAt: string;
+}

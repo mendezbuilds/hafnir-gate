@@ -1,0 +1,219 @@
+import type { NextRequest } from "next/server";
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import {
+  marketDataEngine,
+  type MarketResult,
+  type PerpMarket,
+  type SpotAsset,
+} from "@/lib/market-engine";
+import { syncExternalMarketsToCatalog } from "@/lib/services/external-discovery";
+import {
+  listCatalogAssets,
+  mapCatalogAssetToSpotAsset,
+} from "@/lib/services/market-catalog";
+
+const querySchema = z.object({
+  ecosystem: z
+    .enum(["all", "robinhood", "solana", "hyperliquid"])
+    .default("all"),
+  q: z.string().trim().max(128).optional(),
+  kind: z.enum(["all", "spot", "perp"]).default("all"),
+  minLiquidity: z.coerce.number().min(0).optional(),
+  minVolume: z.coerce.number().min(0).optional(),
+  sort: z
+    .enum(["volume", "liquidity", "change", "price", "oi", "funding"])
+    .default("volume"),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(60).default(24),
+});
+
+export interface EcosystemProviderStatus {
+  status: "live" | "unavailable";
+  providerName: string | null;
+  reason: string | null;
+}
+
+export async function GET(request: NextRequest) {
+  const sp = request.nextUrl.searchParams;
+  const parsed = querySchema.safeParse({
+    ecosystem: sp.get("ecosystem") ?? undefined,
+    q: sp.get("q") ?? undefined,
+    kind: sp.get("kind") ?? undefined,
+    minLiquidity: sp.get("minLiquidity") ?? undefined,
+    minVolume: sp.get("minVolume") ?? undefined,
+    sort: sp.get("sort") ?? undefined,
+    page: sp.get("page") ?? undefined,
+    limit: sp.get("limit") ?? undefined,
+  });
+
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "Invalid market discovery query parameters" },
+      { status: 400 },
+    );
+  }
+
+  const { ecosystem, q, kind, minLiquidity, minVolume, sort, page, limit } =
+    parsed.data;
+
+  const needRobinhood =
+    (ecosystem === "all" || ecosystem === "robinhood") && kind !== "perp";
+  const needSolana =
+    (ecosystem === "all" || ecosystem === "solana") && kind !== "perp";
+  const needHyperliquid =
+    (ecosystem === "all" || ecosystem === "hyperliquid") && kind !== "spot";
+
+  const [rhRes, solRes, hlRes] = await Promise.all([
+    needRobinhood
+      ? marketDataEngine.discoverTokens({
+          network: "robinhood",
+          query: q,
+          limit: 40,
+        })
+      : Promise.resolve(null),
+    needSolana
+      ? marketDataEngine.discoverTokens({
+          network: "solana",
+          query: q,
+          limit: 40,
+        })
+      : Promise.resolve(null),
+    needHyperliquid
+      ? marketDataEngine.discoverPerpMarkets({
+          venue: "hyperliquid",
+          search: q,
+        })
+      : Promise.resolve(null),
+  ]);
+
+  const toStatus = (
+    res: MarketResult<unknown> | null,
+  ): EcosystemProviderStatus | null => {
+    if (!res) return null;
+    return {
+      status: res.status,
+      providerName: res.providerName,
+      reason: res.unavailableReason,
+    };
+  };
+
+  // Deduplicate spot assets by canonicalId (merging live provider + persistent catalog)
+  const spotMap = new Map<string, SpotAsset>();
+
+  if (process.env.DATABASE_URL && (needRobinhood || needSolana)) {
+    try {
+      const syncTargets = [
+        ...(needRobinhood ? (["robinhood"] as const) : []),
+        ...(needSolana ? (["solana"] as const) : []),
+      ];
+      await Promise.all(
+        syncTargets.map((net) =>
+          syncExternalMarketsToCatalog(net).catch(() => null),
+        ),
+      );
+      const catalogRes = await listCatalogAssets({
+        network:
+          needRobinhood && !needSolana
+            ? "robinhood"
+            : needSolana && !needRobinhood
+              ? "solana"
+              : undefined,
+        search: q,
+        limit: 40,
+      });
+      for (const row of catalogRes.items) {
+        const spot = mapCatalogAssetToSpotAsset(row);
+        if (
+          minLiquidity !== undefined &&
+          (spot.liquidityUsd ?? 0) < minLiquidity
+        ) {
+          continue;
+        }
+        if (minVolume !== undefined && (spot.volume24hUsd ?? 0) < minVolume) {
+          continue;
+        }
+        spotMap.set(spot.canonicalId, spot);
+      }
+    } catch {
+      // Non-fatal: continue with live engine results if DB is unavailable
+    }
+  }
+
+  for (const res of [rhRes, solRes]) {
+    if (res?.status === "live" && res.data) {
+      for (const item of res.data) {
+        if (
+          minLiquidity !== undefined &&
+          (item.liquidityUsd ?? 0) < minLiquidity
+        ) {
+          continue;
+        }
+        if (minVolume !== undefined && (item.volume24hUsd ?? 0) < minVolume) {
+          continue;
+        }
+        spotMap.set(item.canonicalId, item);
+      }
+    }
+  }
+
+  const spotList = Array.from(spotMap.values()).sort((a, b) => {
+    switch (sort) {
+      case "liquidity":
+        return (b.liquidityUsd ?? -1) - (a.liquidityUsd ?? -1);
+      case "change":
+        return (b.change24hPct ?? -Infinity) - (a.change24hPct ?? -Infinity);
+      case "price":
+        return (b.priceUsd ?? -1) - (a.priceUsd ?? -1);
+      case "volume":
+      default:
+        return (b.volume24hUsd ?? -1) - (a.volume24hUsd ?? -1);
+    }
+  });
+
+  // Deduplicate perp markets by canonicalId
+  const perpMap = new Map<string, PerpMarket>();
+  if (hlRes?.status === "live" && hlRes.data) {
+    for (const item of hlRes.data) {
+      if (minVolume !== undefined && (item.volume24hUsd ?? 0) < minVolume) {
+        continue;
+      }
+      perpMap.set(item.canonicalId, item);
+    }
+  }
+
+  const perpList = Array.from(perpMap.values()).sort((a, b) => {
+    switch (sort) {
+      case "oi":
+        return (b.openInterestUsd ?? -1) - (a.openInterestUsd ?? -1);
+      case "funding":
+        return Math.abs(b.fundingRate ?? 0) - Math.abs(a.fundingRate ?? 0);
+      case "price":
+        return (b.markPrice ?? -1) - (a.markPrice ?? -1);
+      case "volume":
+      default:
+        return (b.volume24hUsd ?? -1) - (a.volume24hUsd ?? -1);
+    }
+  });
+
+  const offset = (page - 1) * limit;
+  const pagedSpot = spotList.slice(offset, offset + limit);
+  const pagedPerps = perpList.slice(offset, offset + limit);
+
+  return NextResponse.json({
+    ecosystem,
+    kind,
+    page,
+    limit,
+    totalSpot: spotList.length,
+    totalPerps: perpList.length,
+    spotAssets: pagedSpot,
+    perpMarkets: pagedPerps,
+    providerStatus: {
+      robinhood: toStatus(rhRes),
+      solana: toStatus(solRes),
+      hyperliquid: toStatus(hlRes),
+    },
+    fetchedAt: Date.now(),
+  });
+}

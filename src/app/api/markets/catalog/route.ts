@@ -1,0 +1,100 @@
+import type { NextRequest } from "next/server";
+import { NextResponse } from "next/server";
+import { z } from "zod";
+import { syncExternalMarketsToCatalog } from "@/lib/services/external-discovery";
+import {
+  ASSET_ORIGINS,
+  CATALOG_NETWORKS,
+  listCatalogAssets,
+  mapCatalogAssetToSpotAsset,
+  VERIFICATION_STATUSES,
+} from "@/lib/services/market-catalog";
+
+const querySchema = z.object({
+  network: z.enum(CATALOG_NETWORKS).optional(),
+  origin: z.enum(ASSET_ORIGINS).optional(),
+  launchPlatform: z.string().trim().max(64).optional(),
+  verificationStatus: z.enum(VERIFICATION_STATUSES).optional(),
+  graduated: z
+    .enum(["true", "false"])
+    .transform((v) => v === "true")
+    .optional(),
+  search: z.string().trim().max(128).optional(),
+  sort: z.enum(["newest", "volume", "liquidity", "change"]).default("newest"),
+  page: z.coerce.number().int().min(1).default(1),
+  limit: z.coerce.number().int().min(1).max(60).default(24),
+  sync: z.enum(["true", "false"]).optional(),
+});
+
+export async function GET(request: NextRequest) {
+  const sp = request.nextUrl.searchParams;
+  const parsed = querySchema.safeParse({
+    network: sp.get("network") ?? undefined,
+    origin: sp.get("origin") ?? undefined,
+    launchPlatform: sp.get("launchPlatform") ?? undefined,
+    verificationStatus: sp.get("verificationStatus") ?? undefined,
+    graduated: sp.get("graduated") ?? undefined,
+    search: sp.get("search") ?? undefined,
+    sort: sp.get("sort") ?? undefined,
+    page: sp.get("page") ?? undefined,
+    limit: sp.get("limit") ?? undefined,
+    sync: sp.get("sync") ?? undefined,
+  });
+
+  if (!parsed.success) {
+    return NextResponse.json(
+      { error: "Invalid catalog query parameters" },
+      { status: 400 },
+    );
+  }
+
+  const q = parsed.data;
+  if (q.sync === "true") {
+    const targets = q.network ? [q.network] : (["solana", "robinhood"] as const);
+    await Promise.all(
+      targets.map((net) => syncExternalMarketsToCatalog(net).catch(() => null)),
+    );
+  }
+
+  const res = await listCatalogAssets({
+    network: q.network,
+    origin: q.origin,
+    launchPlatform: q.launchPlatform,
+    verificationStatus: q.verificationStatus,
+    graduated: q.graduated,
+    search: q.search,
+    sort: q.sort,
+    page: q.page,
+    limit: q.limit,
+  });
+
+  return NextResponse.json({
+    page: q.page,
+    limit: q.limit,
+    total: res.total,
+    items: res.items.map(mapCatalogAssetToSpotAsset),
+    records: res.items.map((r) => ({
+      id: r.id,
+      canonicalId: r.canonicalId,
+      network: r.network,
+      address: r.address,
+      name: r.name,
+      symbol: r.symbol,
+      decimals: r.decimals,
+      origin: r.origin,
+      launchPlatform: r.launchPlatform,
+      mintAuthority: r.mintAuthority,
+      freezeAuthority: r.freezeAuthority,
+      verificationStatus: r.verificationStatus,
+      riskStatus: r.riskStatus,
+      tradabilityStatus: r.tradabilityStatus,
+      graduated: r.graduated,
+      bondingCurveProgressPct: r.bondingCurveProgressPct,
+      primaryPoolAddress: r.primaryPoolAddress,
+      firstDiscoveredAt: r.firstDiscoveredAt,
+      tokenCreatedAt: r.tokenCreatedAt,
+      lastMarketDataUpdatedAt: r.lastMarketDataUpdatedAt,
+    })),
+    fetchedAt: Date.now(),
+  });
+}

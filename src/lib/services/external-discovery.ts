@@ -1,0 +1,426 @@
+import crypto from "node:crypto";
+import { Connection, PublicKey, clusterApiUrl } from "@solana/web3.js";
+import { parseAbi } from "viem";
+import { z } from "zod";
+import {
+  coinGeckoOnchainAdapter,
+  marketDataEngine,
+  PUMP_FUN_PROGRAM_ID,
+  robinhoodRpcAdapter,
+  SolanaPumpFunAdapter,
+} from "@/lib/market-engine";
+import {
+  classifyOriginFromDexOrProgram,
+  recordIngestionEvent,
+  upsertMarketAsset,
+  upsertMarketPool,
+  type AssetOrigin,
+  type CatalogNetwork,
+} from "./market-catalog";
+
+export const PUMP_SWAP_PROGRAM_ID =
+  "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA";
+export const RAYDIUM_AMM_PROGRAM_ID =
+  "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8";
+export const RAYDIUM_CPMM_PROGRAM_ID =
+  "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
+export const METEORA_DLMM_PROGRAM_ID =
+  "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+
+const VERIFIED_SOLANA_PROGRAMS = new Map<string, AssetOrigin>([
+  [PUMP_FUN_PROGRAM_ID.toBase58(), "pumpfun"],
+  [PUMP_SWAP_PROGRAM_ID, "pumpfun"],
+  [RAYDIUM_AMM_PROGRAM_ID, "raydium"],
+  [RAYDIUM_CPMM_PROGRAM_ID, "raydium"],
+  [METEORA_DLMM_PROGRAM_ID, "meteora"],
+]);
+
+/** Standard EVM DEX factory events prepared for Robinhood Chain log indexing via viem */
+export const ROBINHOOD_DEX_FACTORY_EVENTS = parseAbi([
+  "event PairCreated(address indexed token0, address indexed token1, address pair, uint256)",
+  "event PoolCreated(address indexed token0, address indexed token1, uint24 indexed fee, int24 tickSpacing, address pool)",
+]);
+
+const SYNC_COOLDOWN_MS = 60_000;
+const lastSyncByNetwork = new Map<string, number>();
+
+export const normalizedWebhookEventSchema = z.object({
+  eventId: z.string().trim().min(4).max(160),
+  network: z.enum(["solana", "robinhood"]),
+  eventType: z.enum(["token_created", "pool_initialized", "curve_graduated"]),
+  txSignature: z.string().trim().min(8).max(160),
+  programOrFactoryAddress: z.string().trim().min(3).max(128),
+  timestamp: z.number().int().positive(),
+  token: z.object({
+    address: z.string().trim().min(3).max(128),
+    name: z.string().trim().min(1).max(120),
+    symbol: z.string().trim().min(1).max(32),
+    decimals: z.number().int().min(0).max(36).nullable().optional(),
+    logoUrl: z.string().url().nullable().optional(),
+    metadataUri: z.string().max(512).nullable().optional(),
+    mintAuthority: z.string().nullable().optional(),
+    freezeAuthority: z.string().nullable().optional(),
+    bondingCurveProgressPct: z.number().min(0).max(100).optional(),
+  }),
+  pool: z
+    .object({
+      poolAddress: z.string().trim().min(3).max(128),
+      quoteAddress: z.string().trim().min(1).max(128),
+      quoteSymbol: z.string().trim().min(1).max(32),
+      dexId: z.string().trim().min(1).max(64),
+      feeTierBps: z.number().int().min(0).max(100_000).nullable().optional(),
+      priceUsd: z.number().finite().nonnegative().nullable().optional(),
+      liquidityUsd: z.number().finite().nonnegative().nullable().optional(),
+      volume24hUsd: z.number().finite().nonnegative().nullable().optional(),
+    })
+    .optional(),
+});
+
+export type NormalizedWebhookEvent = z.infer<typeof normalizedWebhookEventSchema>;
+
+/**
+ * Verifies webhook HMAC-SHA256 signature (or Bearer authHeader for Helius) and optional timestamp window.
+ */
+export function verifyWebhookAuthentication(params: {
+  rawBody: string;
+  signatureHeader: string | null;
+  authorizationHeader: string | null;
+  timestampHeader: string | null;
+  secret: string | undefined;
+}): { ok: boolean; reason?: string } {
+  const secret = params.secret?.trim();
+  if (!secret) {
+    return {
+      ok: false,
+      reason: "Webhook secret is not configured on the server.",
+    };
+  }
+
+  if (params.timestampHeader) {
+    const ts = Number(params.timestampHeader);
+    const nowSec = Math.floor(Date.now() / 1000);
+    if (!Number.isFinite(ts) || Math.abs(nowSec - ts) > 300) {
+      return { ok: false, reason: "Webhook timestamp outside 5m replay window." };
+    }
+  }
+
+  if (params.signatureHeader) {
+    const provided = params.signatureHeader.trim().replace(/^sha256=/i, "");
+    const expected = crypto
+      .createHmac("sha256", secret)
+      .update(params.rawBody)
+      .digest("hex");
+
+    const a = Buffer.from(provided, "utf8");
+    const b = Buffer.from(expected, "utf8");
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      return { ok: true };
+    }
+    return { ok: false, reason: "Invalid webhook HMAC signature." };
+  }
+
+  if (params.authorizationHeader?.startsWith("Bearer ")) {
+    const token = params.authorizationHeader.slice("Bearer ".length).trim();
+    const a = Buffer.from(token, "utf8");
+    const b = Buffer.from(secret, "utf8");
+    if (a.length === b.length && crypto.timingSafeEqual(a, b)) {
+      return { ok: true };
+    }
+    return { ok: false, reason: "Invalid webhook bearer token." };
+  }
+
+  return { ok: false, reason: "Missing webhook authentication credentials." };
+}
+
+/**
+ * Ingests a validated webhook event into `market_asset` and `market_pool` with replay protection.
+ */
+export async function ingestNormalizedEvent(
+  rawPayload: unknown,
+): Promise<{
+  accepted: boolean;
+  duplicate: boolean;
+  canonicalId: string;
+  origin: AssetOrigin;
+}> {
+  const event = normalizedWebhookEventSchema.parse(rawPayload);
+
+  // Verify program/factory identity for Solana
+  let origin: AssetOrigin = "unknown";
+  if (event.network === "solana") {
+    const verified = VERIFIED_SOLANA_PROGRAMS.get(event.programOrFactoryAddress);
+    if (!verified) {
+      throw new Error(
+        `Unrecognized Solana program ID: ${event.programOrFactoryAddress}`,
+      );
+    }
+    origin = verified;
+  } else {
+    origin = classifyOriginFromDexOrProgram(
+      "robinhood",
+      event.pool?.dexId ?? event.programOrFactoryAddress,
+    );
+  }
+
+  const eventKey = `${event.network}:${event.txSignature}:${event.eventType}:${event.eventId}`;
+  const dedup = await recordIngestionEvent({
+    eventKey,
+    network: event.network,
+    source: "webhook",
+    txSignature: event.txSignature,
+    eventTimestamp: new Date(event.timestamp * 1000),
+  });
+
+  if (!dedup.accepted) {
+    return {
+      accepted: false,
+      duplicate: true,
+      canonicalId: `spot:${event.network}:${event.network === "solana" ? event.token.address : event.token.address.toLowerCase()}`,
+      origin,
+    };
+  }
+
+  const graduated =
+    event.eventType === "pool_initialized" ||
+    event.eventType === "curve_graduated" ||
+    Boolean(event.pool);
+
+  const assetRow = await upsertMarketAsset({
+    network: event.network,
+    address: event.token.address,
+    name: event.token.name,
+    symbol: event.token.symbol,
+    decimals: event.token.decimals ?? null,
+    logoUrl: event.token.logoUrl ?? null,
+    metadataUri: event.token.metadataUri ?? null,
+    origin,
+    launchPlatform: event.pool?.dexId ?? origin,
+    mintAuthority: event.token.mintAuthority ?? null,
+    freezeAuthority: event.token.freezeAuthority ?? null,
+    priceUsd: event.pool?.priceUsd ?? null,
+    liquidityUsd: event.pool?.liquidityUsd ?? null,
+    volume24hUsd: event.pool?.volume24hUsd ?? null,
+    bondingCurveProgressPct:
+      event.token.bondingCurveProgressPct ?? (graduated ? 100 : 0),
+    graduated,
+    primaryPoolAddress: event.pool?.poolAddress ?? null,
+    providerSource: "Verified Webhook",
+    tokenCreatedAt: new Date(event.timestamp * 1000),
+  });
+
+  if (event.pool) {
+    await upsertMarketPool({
+      network: event.network,
+      poolAddress: event.pool.poolAddress,
+      baseAssetId: assetRow.id,
+      quoteSymbol: event.pool.quoteSymbol,
+      quoteAddress: event.pool.quoteAddress,
+      dexId: event.pool.dexId,
+      feeTierBps: event.pool.feeTierBps ?? null,
+      priceUsd: event.pool.priceUsd ?? null,
+      liquidityUsd: event.pool.liquidityUsd ?? null,
+      volume24hUsd: event.pool.volume24hUsd ?? null,
+      poolCreatedAt: new Date(event.timestamp * 1000),
+      providerSource: "Verified Webhook",
+    });
+  }
+
+  return {
+    accepted: true,
+    duplicate: false,
+    canonicalId: assetRow.canonicalId,
+    origin,
+  };
+}
+
+/**
+ * Discovers recent on-chain Pump.fun token creations directly from Solana RPC
+ * so pre-graduation tokens enter `market_asset` without waiting for CoinGecko/GeckoTerminal.
+ */
+async function discoverRecentPumpFunMints(limit = 4): Promise<number> {
+  const rpcUrl = process.env.SOLANA_RPC_URL?.trim() || clusterApiUrl("mainnet-beta");
+  const connection = new Connection(rpcUrl, "confirmed");
+  const pumpClassifier = new SolanaPumpFunAdapter(coinGeckoOnchainAdapter);
+  let ingestedCount = 0;
+
+  try {
+    const signatures = await connection.getSignaturesForAddress(
+      PUMP_FUN_PROGRAM_ID,
+      { limit: Math.min(limit * 2, 10) },
+    );
+
+    for (const sigInfo of signatures) {
+      if (sigInfo.err || ingestedCount >= limit) continue;
+
+      const dedupKey = `solana:${sigInfo.signature}:pumpfun_scan`;
+      const seen = await recordIngestionEvent({
+        eventKey: dedupKey,
+        network: "solana",
+        source: "solana_rpc",
+        txSignature: sigInfo.signature,
+        eventTimestamp: sigInfo.blockTime
+          ? new Date(Number(sigInfo.blockTime) * 1000)
+          : new Date(),
+      });
+      if (!seen.accepted) continue;
+
+      const tx = await connection.getParsedTransaction(sigInfo.signature, {
+        maxSupportedTransactionVersion: 0,
+      });
+      if (!tx) continue;
+
+      const postBalances = tx.meta?.postTokenBalances ?? [];
+      const candidateMint = postBalances.find(
+        (b) =>
+          b.mint &&
+          b.mint !== "So11111111111111111111111111111111111111112",
+      )?.mint;
+      if (!candidateMint) continue;
+
+      const originRes = await pumpClassifier.classifySolanaMint(candidateMint);
+      if (originRes.classification !== "pumpfun" || !originRes.bondingCurve) {
+        continue;
+      }
+
+      // Inspect SPL mint authorities directly from parsed account info
+      let mintAuthority: string | null = null;
+      let freezeAuthority: string | null = null;
+      let decimals = 6;
+      try {
+        const parsedMint = await connection.getParsedAccountInfo(
+          new PublicKey(candidateMint),
+        );
+        const info = (
+          parsedMint.value?.data as {
+            parsed?: {
+              info?: {
+                decimals?: number;
+                mintAuthority?: string | null;
+                freezeAuthority?: string | null;
+              };
+            };
+          } | null
+        )?.parsed?.info;
+        if (info) {
+          decimals = info.decimals ?? 6;
+          mintAuthority = info.mintAuthority ?? null;
+          freezeAuthority = info.freezeAuthority ?? null;
+        }
+      } catch {
+        // non-fatal authority enrichment failure
+      }
+
+      await upsertMarketAsset({
+        network: "solana",
+        address: candidateMint,
+        name: `Pump.fun ${candidateMint.slice(0, 6)}`,
+        symbol: candidateMint.slice(0, 6).toUpperCase(),
+        decimals,
+        origin: "pumpfun",
+        launchPlatform: originRes.bondingCurve.graduated ? "pumpswap" : "pumpfun",
+        mintAuthority,
+        freezeAuthority,
+        bondingCurveProgressPct: originRes.bondingCurve.progressPct,
+        graduated: originRes.bondingCurve.graduated,
+        primaryPoolAddress: originRes.bondingCurve.pumpSwapPoolAddress,
+        providerSource: "Solana RPC (Pump.fun)",
+        tokenCreatedAt: sigInfo.blockTime
+          ? new Date(Number(sigInfo.blockTime) * 1000)
+          : new Date(),
+      });
+
+      ingestedCount += 1;
+    }
+  } catch {
+    // Public Solana RPC may rate-limit; fail gracefully without crashing catalog reads
+  }
+
+  return ingestedCount;
+}
+
+/**
+ * Syncs external tokens and pools from CoinGecko Onchain / GeckoTerminal (and Solana RPC for pre-graduation Pump.fun)
+ * into the persistent PostgreSQL `market_asset` + `market_pool` catalog, respecting a 60s per-network cooldown.
+ */
+export async function syncExternalMarketsToCatalog(
+  network: CatalogNetwork,
+  force = false,
+): Promise<{ syncedAssets: number; syncedPools: number; skippedCooldown: boolean }> {
+  const now = Date.now();
+  const last = lastSyncByNetwork.get(network) ?? 0;
+  if (!force && now - last < SYNC_COOLDOWN_MS) {
+    return { syncedAssets: 0, syncedPools: 0, skippedCooldown: true };
+  }
+  lastSyncByNetwork.set(network, now);
+
+  let syncedAssets = 0;
+  let syncedPools = 0;
+
+  const discovered = await marketDataEngine.discoverTokens({
+    network,
+    limit: 25,
+  });
+
+  if (discovered.status === "live" && discovered.data) {
+    for (const spot of discovered.data) {
+      let decimals = spot.decimals;
+      let name = spot.name;
+      let symbol = spot.symbol;
+
+      // Enrich missing Robinhood Chain ERC-20 metadata via viem RPC
+      if (network === "robinhood" && (!spot.decimals || spot.symbol === "UNKNOWN")) {
+        const rpc = await robinhoodRpcAdapter.getTokenContractDetails(spot.address);
+        if (rpc.status === "live" && rpc.data) {
+          decimals = rpc.data.decimals;
+          name = rpc.data.name;
+          symbol = rpc.data.symbol;
+        }
+      }
+
+      const origin = classifyOriginFromDexOrProgram(network, spot.dexId);
+      const assetRow = await upsertMarketAsset({
+        network,
+        address: spot.address,
+        name,
+        symbol,
+        decimals,
+        logoUrl: spot.metadata.logoUrl,
+        origin,
+        launchPlatform: spot.dexId,
+        priceUsd: spot.priceUsd,
+        liquidityUsd: spot.liquidityUsd,
+        volume24hUsd: spot.volume24hUsd,
+        change24hPct: spot.change24hPct,
+        graduated: Boolean(spot.primaryPoolAddress),
+        primaryPoolAddress: spot.primaryPoolAddress,
+        providerSource: discovered.providerName ?? spot.provider,
+      });
+      syncedAssets += 1;
+
+      if (spot.primaryPoolAddress) {
+        await upsertMarketPool({
+          network,
+          poolAddress: spot.primaryPoolAddress,
+          baseAssetId: assetRow.id,
+          quoteSymbol: network === "solana" ? "SOL" : "ETH",
+          quoteAddress:
+            network === "solana"
+              ? "So11111111111111111111111111111111111111112"
+              : "0x0000000000000000000000000000000000000000",
+          dexId: spot.dexId ?? "unknown",
+          priceUsd: spot.priceUsd,
+          liquidityUsd: spot.liquidityUsd,
+          volume24hUsd: spot.volume24hUsd,
+          providerSource: discovered.providerName ?? spot.provider,
+        });
+        syncedPools += 1;
+      }
+    }
+  }
+
+  if (network === "solana") {
+    syncedAssets += await discoverRecentPumpFunMints(3);
+  }
+
+  return { syncedAssets, syncedPools, skippedCooldown: false };
+}

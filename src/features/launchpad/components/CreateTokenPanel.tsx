@@ -1,0 +1,982 @@
+"use client";
+
+import { useWallet } from "@solana/wallet-adapter-react";
+import { Connection, Transaction } from "@solana/web3.js";
+import { useQueryClient } from "@tanstack/react-query";
+import {
+  AlertCircle,
+  CheckCircle2,
+  ChevronDown,
+  ExternalLink,
+  Globe,
+  ImagePlus,
+  Loader2,
+  Rocket,
+  ShieldCheck,
+  Sparkles,
+  Trash2,
+  Wallet,
+} from "lucide-react";
+import { useRef, useState } from "react";
+import { createPublicClient, http } from "viem";
+import { useAccount, useSendTransaction, useSwitchChain } from "wagmi";
+import { Badge, GlassPanel, Input } from "@/components/ui";
+import { useGlobalNetwork } from "@/features/network/NetworkContext";
+import { useWalletModal } from "@/features/wallet/components/WalletProviders";
+import {
+  PLATFORM_GRADUATION_TARGETS,
+  type LaunchMechanism,
+  type NativeLaunchRecord,
+  type PreparedLaunchResponse,
+} from "@/lib/services/launchpad/types";
+
+interface CreateTokenPanelProps {
+  onLaunchConfirmed: (launch: NativeLaunchRecord) => void;
+}
+
+type StepPhase = "configure" | "review" | "signing" | "confirming" | "done";
+
+const ALLOWED_IMAGE_TYPES = new Set([
+  "image/png",
+  "image/jpeg",
+  "image/webp",
+  "image/gif",
+]);
+const MAX_IMAGE_BYTES = 512 * 1024; // 512 KB
+
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
+export function CreateTokenPanel({
+  onLaunchConfirmed,
+}: CreateTokenPanelProps) {
+  const queryClient = useQueryClient();
+  const { activeNetwork } = useGlobalNetwork();
+  const { publicKey, connected: solConnected, sendTransaction: sendSolTx } =
+    useWallet();
+  const {
+    address: evmAddress,
+    isConnected: evmConnected,
+    chainId: evmChainId,
+  } = useAccount();
+  const { switchChainAsync } = useSwitchChain();
+  const { sendTransactionAsync: sendEvmTxAsync } = useSendTransaction();
+  const { openWalletModal } = useWalletModal();
+  const fileInputRef = useRef<HTMLInputElement>(null);
+
+  const [network, setNetwork] = useState<
+    "solana-devnet" | "solana" | "robinhood"
+  >(activeNetwork === "robinhood" ? "robinhood" : "solana-devnet");
+  const [launchMechanism, setLaunchMechanism] =
+    useState<LaunchMechanism>("instant_pool");
+  const [name, setName] = useState("");
+  const [symbol, setSymbol] = useState("");
+  const [initialSupply, setInitialSupply] = useState("1000000000");
+  const [description, setDescription] = useState("");
+  const [imageDataUrl, setImageDataUrl] = useState("");
+  const [imageFileName, setImageFileName] = useState<string | null>(null);
+  const [imageError, setImageError] = useState<string | null>(null);
+  const [isDraggingImage, setIsDraggingImage] = useState(false);
+
+  const [showSocials, setShowSocials] = useState(false);
+  const [websiteUrl, setWebsiteUrl] = useState("");
+  const [xUrl, setXUrl] = useState("");
+  const [telegramUrl, setTelegramUrl] = useState("");
+  const [discordUrl, setDiscordUrl] = useState("");
+  const [initialQuoteLiquidity, setInitialQuoteLiquidity] = useState(
+    activeNetwork === "robinhood" ? "0.02" : "0.25",
+  );
+  const [initialBuyAmount, setInitialBuyAmount] = useState("");
+
+  const [phase, setPhase] = useState<StepPhase>("configure");
+  const [statusMessage, setStatusMessage] = useState<string | null>(null);
+  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [isBusy, setIsBusy] = useState(false);
+  const [prepared, setPrepared] = useState<PreparedLaunchResponse | null>(null);
+  const [confirmedLaunch, setConfirmedLaunch] =
+    useState<NativeLaunchRecord | null>(null);
+
+  const isEvm = network === "robinhood";
+  const quoteSymbol: "SOL" | "ETH" = isEvm ? "ETH" : "SOL";
+  const platformDecimals = isEvm ? 18 : 9;
+  const platformPoolPct = 80;
+  const walletConnected = isEvm ? evmConnected : solConnected;
+  const walletAddress = isEvm
+    ? (evmAddress ?? null)
+    : (publicKey?.toBase58() ?? null);
+  const evmChainMismatch = isEvm && evmConnected && evmChainId !== 4663;
+
+  function handleSelectNetwork(next: "solana-devnet" | "solana" | "robinhood") {
+    setNetwork(next);
+    setErrorMessage(null);
+    if (next === "robinhood") {
+      setLaunchMechanism("instant_pool");
+      setInitialQuoteLiquidity("0.02");
+    } else {
+      setInitialQuoteLiquidity("0.25");
+    }
+  }
+
+  function processImageFile(file: File | undefined | null) {
+    if (!file) return;
+    setImageError(null);
+
+    if (!ALLOWED_IMAGE_TYPES.has(file.type)) {
+      setImageError("Unsupported format. Upload a PNG, JPEG, WebP, or GIF.");
+      return;
+    }
+    if (file.size > MAX_IMAGE_BYTES) {
+      setImageError("Image exceeds 512 KB limit. Please choose a smaller file.");
+      return;
+    }
+
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === "string") {
+        setImageDataUrl(reader.result);
+        setImageFileName(file.name);
+      }
+    };
+    reader.onerror = () => {
+      setImageError("Failed to read image file.");
+    };
+    reader.readAsDataURL(file);
+  }
+
+  function clearImage() {
+    setImageDataUrl("");
+    setImageFileName(null);
+    setImageError(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  }
+
+  async function handlePrepare(e: React.FormEvent) {
+    e.preventDefault();
+    setErrorMessage(null);
+
+    if (!walletConnected || !walletAddress) {
+      openWalletModal({ mode: "link" });
+      return;
+    }
+
+    if (isEvm && launchMechanism === "bonding_curve") {
+      setErrorMessage(
+        "Bonding Curve is unavailable on Robinhood Chain (no verified open-ABI bonding curve protocol is deployed). Select Instant Pool or switch to Solana.",
+      );
+      return;
+    }
+
+    setIsBusy(true);
+    setStatusMessage("Building non-custodial launch transaction...");
+
+    try {
+      const res = await fetch("/api/launchpad/prepare", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          network,
+          creatorWallet: walletAddress,
+          launchMechanism,
+          name,
+          symbol,
+          decimals: platformDecimals,
+          initialSupply,
+          description,
+          imageUrl: imageDataUrl,
+          websiteUrl,
+          xUrl,
+          telegramUrl,
+          discordUrl,
+          quoteSymbol,
+          initialQuoteLiquidity:
+            launchMechanism === "instant_pool"
+              ? initialQuoteLiquidity
+              : undefined,
+          initialBaseLiquidityPct: platformPoolPct,
+          initialBuyAmount,
+        }),
+      });
+
+      const payload = await res.json();
+      if (!res.ok) {
+        throw new Error(payload.error ?? `Prepare failed (${res.status})`);
+      }
+
+      setPrepared(payload as PreparedLaunchResponse);
+      setPhase("review");
+      setStatusMessage(null);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Failed to prepare launch",
+      );
+      setStatusMessage(null);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  async function handleSignAndSubmit() {
+    if (!prepared || !walletConnected || !walletAddress) return;
+    setErrorMessage(null);
+    setIsBusy(true);
+    setPhase("signing");
+
+    try {
+      let finalSignature = "";
+      let setupSignature: string | undefined;
+      let initialBuySignature: string | undefined;
+
+      if (prepared.chainFamily === "evm" && prepared.evmTransactions) {
+        if (evmChainId !== 4663) {
+          setStatusMessage(
+            "Requesting explicit wallet switch to Robinhood Chain (4663)...",
+          );
+          await switchChainAsync({ chainId: 4663 });
+        }
+
+        const rhClient = createPublicClient({
+          transport: http("https://rpc.mainnet.chain.robinhood.com", {
+            timeout: 15_000,
+          }),
+        });
+
+        const hashes: string[] = [];
+        for (let i = 0; i < prepared.evmTransactions.length; i += 1) {
+          const step = prepared.evmTransactions[i];
+          setStatusMessage(`Awaiting wallet signature: ${step.label}...`);
+          const hash = await sendEvmTxAsync({
+            chainId: step.chainId,
+            to: step.to ?? undefined,
+            data: step.data,
+            value: BigInt(step.value),
+          });
+          setStatusMessage(
+            `Confirming on Robinhood Chain (${hash.slice(0, 10)}...)...`,
+          );
+          await rhClient.waitForTransactionReceipt({ hash });
+          hashes.push(hash);
+        }
+
+        setupSignature = hashes[0];
+        finalSignature = hashes[2] ?? hashes[hashes.length - 1];
+        if (hashes.length > 3) {
+          initialBuySignature = hashes[3];
+        }
+      } else {
+        const rpcEndpoint =
+          prepared.cluster === "devnet"
+            ? "https://api.devnet.solana.com"
+            : "https://api.mainnet-beta.solana.com";
+        const connection = new Connection(rpcEndpoint, "confirmed");
+
+        const signatures: string[] = [];
+        for (let i = 0; i < prepared.serializedTransactions.length; i += 1) {
+          const label =
+            prepared.transactionLabels[i] ??
+            `Transaction ${i + 1}/${prepared.serializedTransactions.length}`;
+          setStatusMessage(`Awaiting wallet signature: ${label}...`);
+
+          const rawBytes = base64ToUint8Array(
+            prepared.serializedTransactions[i],
+          );
+          const tx = Transaction.from(rawBytes);
+          const sig = await sendSolTx(tx, connection, {
+            skipPreflight: false,
+          });
+
+          setStatusMessage(`Confirming on-chain (${sig.slice(0, 10)}...)...`);
+          await connection.confirmTransaction(sig, "confirmed");
+          signatures.push(sig);
+        }
+
+        setupSignature = signatures[0];
+        finalSignature =
+          prepared.launchProvider === "raydium_cpmm" && signatures.length >= 2
+            ? signatures[1]
+            : signatures[signatures.length - 1];
+        if (
+          prepared.launchProvider === "raydium_cpmm" &&
+          signatures.length > 2
+        ) {
+          initialBuySignature = signatures[2];
+        }
+      }
+
+      setPhase("confirming");
+      setStatusMessage("Verifying on-chain state & registering in catalog...");
+
+      const confirmRes = await fetch("/api/launchpad/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          launchId: prepared.launchId,
+          txSignature: finalSignature,
+          setupTxSignature: setupSignature,
+          initialBuyTxSignature: initialBuySignature,
+        }),
+      });
+
+      const confirmPayload = await confirmRes.json();
+      if (!confirmRes.ok) {
+        throw new Error(
+          confirmPayload.error ?? `Confirmation failed (${confirmRes.status})`,
+        );
+      }
+
+      const launch = confirmPayload.launch as NativeLaunchRecord;
+      setConfirmedLaunch(launch);
+      setPhase("done");
+      setStatusMessage(null);
+      await queryClient.invalidateQueries({ queryKey: ["my-launches"] });
+      await queryClient.invalidateQueries({
+        queryKey: ["launchpad-discovery"],
+      });
+      onLaunchConfirmed(launch);
+    } catch (err) {
+      setErrorMessage(
+        err instanceof Error ? err.message : "Transaction signing failed",
+      );
+      setPhase("review");
+      setStatusMessage(null);
+    } finally {
+      setIsBusy(false);
+    }
+  }
+
+  function resetForm() {
+    setPhase("configure");
+    setPrepared(null);
+    setConfirmedLaunch(null);
+    setErrorMessage(null);
+    setStatusMessage(null);
+  }
+
+  const previewSymbol = (symbol || "TOKEN").toUpperCase();
+  const previewName = name || "Untitled Token";
+
+  return (
+    <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
+      {/* Left Column: Minimal Creation Form or Final Transaction Review */}
+      <GlassPanel padding="lg" className="flex flex-col gap-5 lg:col-span-7">
+        {/* Wallet Connection Banner */}
+        <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-white/[0.02] px-3.5 py-2.5">
+          <div className="flex items-center gap-2.5 text-xs">
+            <Wallet className="h-4 w-4 text-[#19e6a2]" />
+            {walletConnected && walletAddress ? (
+              <span className="text-[#d7e2e8]">
+                {isEvm ? "EVM" : "Solana"} Wallet:{" "}
+                <span className="font-mono text-[#84fbe0]">
+                  {walletAddress.slice(0, 6)}...{walletAddress.slice(-6)}
+                </span>
+                {evmChainMismatch ? (
+                  <span className="ml-2 text-[#f6cb78]">
+                    (Switch to chain 4663)
+                  </span>
+                ) : null}
+              </span>
+            ) : (
+              <span className="text-[#96aab6]">
+                {isEvm
+                  ? "Connect an EVM wallet for Robinhood Chain"
+                  : "Connect Phantom or Solflare for Solana"}
+              </span>
+            )}
+          </div>
+          <div className="flex items-center gap-2">
+            {evmChainMismatch ? (
+              <button
+                type="button"
+                onClick={() => void switchChainAsync({ chainId: 4663 })}
+                className="rounded-lg border border-[#f0b44c]/40 bg-[#f0b44c]/14 px-3 py-1.5 text-xs font-medium text-[#f6cb78] cursor-pointer"
+              >
+                Switch to 4663
+              </button>
+            ) : null}
+            <button
+              type="button"
+              onClick={() => openWalletModal({ mode: "link" })}
+              className="rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/14 px-3 py-1.5 text-xs font-medium text-[#84fbe0] hover:bg-[#19e6a2]/22 cursor-pointer"
+            >
+              {walletConnected ? "Switch Wallet" : "Connect Wallet"}
+            </button>
+          </div>
+        </div>
+
+        {errorMessage ? (
+          <div className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
+            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
+            <span>{errorMessage}</span>
+          </div>
+        ) : null}
+
+        {statusMessage ? (
+          <div className="flex items-center gap-2 rounded-xl border border-[#19e6a2]/30 bg-[#19e6a2]/10 px-3.5 py-2.5 text-xs text-[#84fbe0]">
+            <Loader2 className="h-4 w-4 animate-spin" />
+            <span>{statusMessage}</span>
+          </div>
+        ) : null}
+
+        {phase === "done" && confirmedLaunch ? (
+          <div className="flex flex-col gap-4 rounded-xl border border-[#19e6a2]/30 bg-[#19e6a2]/10 p-4">
+            <div className="flex items-center gap-2 text-sm font-semibold text-[#84fbe0]">
+              <CheckCircle2 className="h-5 w-5 text-[#19e6a2]" />
+              <span>
+                {confirmedLaunch.tokenName} ({confirmedLaunch.tokenSymbol})
+                Confirmed On-Chain
+              </span>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 text-xs sm:grid-cols-2">
+              <div>
+                <p className="text-[#8fa3ae]">Token Address / Mint</p>
+                <p className="font-mono text-[#f4f8fa] break-all">
+                  {confirmedLaunch.tokenMintAddress}
+                </p>
+              </div>
+              <div>
+                <p className="text-[#8fa3ae]">Pool / Curve Address</p>
+                <p className="font-mono text-[#f4f8fa] break-all">
+                  {confirmedLaunch.poolAddress ??
+                    confirmedLaunch.curveAddress ??
+                    "—"}
+                </p>
+              </div>
+            </div>
+            <div className="flex flex-wrap items-center gap-2 pt-1">
+              {confirmedLaunch.txSignature ? (
+                <a
+                  href={
+                    confirmedLaunch.network === "robinhood"
+                      ? `https://robinhoodchain.blockscout.com/tx/${confirmedLaunch.txSignature}`
+                      : `https://explorer.solana.com/tx/${confirmedLaunch.txSignature}${
+                          confirmedLaunch.network === "solana-devnet"
+                            ? "?cluster=devnet"
+                            : ""
+                        }`
+                  }
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-xs text-[#f4f8fa] hover:border-[#19e6a2]/40"
+                >
+                  View on Block Explorer
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </a>
+              ) : null}
+              <button
+                type="button"
+                onClick={resetForm}
+                className="rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/16 px-3 py-1.5 text-xs font-medium text-[#84fbe0] cursor-pointer"
+              >
+                Create Another Token
+              </button>
+            </div>
+          </div>
+        ) : phase !== "configure" && prepared ? (
+          <div className="flex flex-col gap-4">
+            <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-4">
+              <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
+                <span className="text-xs font-semibold uppercase tracking-wider text-[#8fa3ae]">
+                  Final Transaction Review
+                </span>
+                <Badge variant="emerald">
+                  {prepared.reviewSummary.providerLabel}
+                </Badge>
+              </div>
+              <div className="mt-3 grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+                <div>
+                  <p className="text-[#8fa3ae]">Token</p>
+                  <p className="font-semibold text-[#f4f8fa]">
+                    {prepared.reviewSummary.tokenName} (
+                    {prepared.reviewSummary.tokenSymbol})
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[#8fa3ae]">Fixed Supply</p>
+                  <p className="font-mono text-[#f4f8fa]">
+                    {prepared.reviewSummary.initialSupply}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[#8fa3ae]">Pool / Curve</p>
+                  <p className="font-mono text-[#84fbe0]">
+                    {prepared.reviewSummary.initialLiquidity}
+                  </p>
+                </div>
+                <div>
+                  <p className="text-[#8fa3ae]">Est. Network Gas / Rent</p>
+                  <p className="font-mono text-[#f4f8fa]">
+                    {prepared.reviewSummary.estimatedNetworkFee}
+                  </p>
+                </div>
+                {prepared.reviewSummary.initialBuySummary ? (
+                  <div className="sm:col-span-2 rounded-lg border border-[#19e6a2]/25 bg-[#19e6a2]/8 p-2.5">
+                    <p className="font-semibold text-[#84fbe0]">
+                      Creator Initial Buy (Separate Swap):{" "}
+                      {prepared.reviewSummary.initialBuySummary}
+                    </p>
+                    {prepared.reviewSummary.estimatedInitialBuyTokens ? (
+                      <p className="mt-0.5 font-mono text-[#96aab6]">
+                        Est. Allocation: ~
+                        {prepared.reviewSummary.estimatedInitialBuyTokens}{" "}
+                        {prepared.reviewSummary.tokenSymbol}
+                      </p>
+                    ) : null}
+                  </div>
+                ) : null}
+                <div className="sm:col-span-2 rounded-lg border border-white/[0.08] bg-white/[0.02] p-2.5">
+                  <p className="font-medium text-[#6ff7cb]">
+                    {prepared.reviewSummary.authorityGuarantee}
+                  </p>
+                </div>
+                <div className="sm:col-span-2">
+                  <p className="text-[#8fa3ae]">Target Token Address</p>
+                  <p className="font-mono text-[#f4f8fa] break-all">
+                    {prepared.tokenMintAddress}
+                  </p>
+                </div>
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={handleSignAndSubmit}
+                className="inline-flex items-center gap-2 rounded-xl border border-[#19e6a2]/45 bg-[#19e6a2]/18 px-5 py-2.5 text-xs font-semibold text-[#84fbe0] hover:bg-[#19e6a2]/25 disabled:opacity-50 cursor-pointer"
+              >
+                {isBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Rocket className="h-4 w-4" />
+                )}
+                Sign &amp; Launch ({prepared.transactionLabels.length} tx)
+              </button>
+              <button
+                type="button"
+                disabled={isBusy}
+                onClick={() => setPhase("configure")}
+                className="rounded-xl border border-white/[0.1] bg-white/[0.03] px-4 py-2.5 text-xs text-[#96aab6] hover:text-[#f4f8fa] disabled:opacity-50 cursor-pointer"
+              >
+                Back to Edit
+              </button>
+            </div>
+          </div>
+        ) : (
+          <form onSubmit={handlePrepare} className="flex flex-col gap-4">
+            {/* Network & Launch Type */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[11px] font-medium text-[#96aab6]">
+                  Network
+                </label>
+                <div className="grid grid-cols-3 gap-1.5">
+                  {(
+                    [
+                      { id: "solana-devnet", label: "Sol Devnet" },
+                      { id: "solana", label: "Sol Mainnet" },
+                      { id: "robinhood", label: "Robinhood" },
+                    ] as const
+                  ).map((item) => (
+                    <button
+                      key={item.id}
+                      type="button"
+                      onClick={() => handleSelectNetwork(item.id)}
+                      className={`rounded-xl border px-2.5 py-2 text-xs font-medium transition cursor-pointer ${
+                        network === item.id
+                          ? "border-[#19e6a2]/45 bg-[#19e6a2]/15 text-[#84fbe0]"
+                          : "border-white/[0.08] bg-white/[0.02] text-[#8fa3ae] hover:text-[#f4f8fa]"
+                      }`}
+                    >
+                      {item.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[11px] font-medium text-[#96aab6]">
+                  Launch Type
+                </label>
+                <div className="grid grid-cols-2 gap-2">
+                  <button
+                    type="button"
+                    onClick={() => setLaunchMechanism("instant_pool")}
+                    className={`rounded-xl border px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                      launchMechanism === "instant_pool"
+                        ? "border-[#19e6a2]/45 bg-[#19e6a2]/15 text-[#84fbe0]"
+                        : "border-white/[0.08] bg-white/[0.02] text-[#8fa3ae] hover:text-[#f4f8fa]"
+                    }`}
+                  >
+                    Instant Pool
+                  </button>
+                  <button
+                    type="button"
+                    disabled={isEvm}
+                    onClick={() => setLaunchMechanism("bonding_curve")}
+                    className={`rounded-xl border px-3 py-2 text-xs font-medium transition ${
+                      isEvm
+                        ? "border-white/[0.05] bg-white/[0.01] text-[#5e727e] cursor-not-allowed"
+                        : launchMechanism === "bonding_curve"
+                          ? "border-[#19e6a2]/45 bg-[#19e6a2]/15 text-[#84fbe0] cursor-pointer"
+                          : "border-white/[0.08] bg-white/[0.02] text-[#8fa3ae] hover:text-[#f4f8fa] cursor-pointer"
+                    }`}
+                  >
+                    Bonding Curve {isEvm ? "(Unavailable)" : ""}
+                  </button>
+                </div>
+              </div>
+            </div>
+
+            {/* Image Upload */}
+            <div className="flex flex-col gap-1.5">
+              <label className="text-[11px] font-medium text-[#96aab6]">
+                Token Image (PNG, JPEG, WebP, or GIF · max 512 KB)
+              </label>
+              <input
+                ref={fileInputRef}
+                type="file"
+                accept="image/png,image/jpeg,image/webp,image/gif"
+                aria-label="Upload token image"
+                onChange={(e) => processImageFile(e.target.files?.[0])}
+                className="sr-only"
+              />
+              {imageDataUrl ? (
+                <div className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.1] bg-white/[0.02] p-2.5">
+                  <div className="flex items-center gap-3 min-w-0">
+                    {/* eslint-disable-next-line @next/next/no-img-element */}
+                    <img
+                      src={imageDataUrl}
+                      alt="Uploaded token preview"
+                      className="h-11 w-11 shrink-0 rounded-lg border border-white/[0.12] object-cover"
+                    />
+                    <div className="min-w-0">
+                      <p className="truncate text-xs font-medium text-[#f4f8fa]">
+                        {imageFileName ?? "Token artwork"}
+                      </p>
+                      <button
+                        type="button"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="text-[11px] text-[#84fbe0] hover:underline cursor-pointer"
+                      >
+                        Replace image
+                      </button>
+                    </div>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={clearImage}
+                    aria-label="Remove uploaded image"
+                    className="rounded-lg border border-white/[0.08] bg-white/[0.03] p-2 text-[#96aab6] hover:text-rose-300 cursor-pointer"
+                  >
+                    <Trash2 className="h-3.5 w-3.5" />
+                  </button>
+                </div>
+              ) : (
+                <button
+                  type="button"
+                  onClick={() => fileInputRef.current?.click()}
+                  onDragOver={(e) => {
+                    e.preventDefault();
+                    setIsDraggingImage(true);
+                  }}
+                  onDragLeave={() => setIsDraggingImage(false)}
+                  onDrop={(e) => {
+                    e.preventDefault();
+                    setIsDraggingImage(false);
+                    processImageFile(e.dataTransfer.files?.[0]);
+                  }}
+                  className={`flex items-center justify-center gap-2.5 rounded-xl border border-dashed px-4 py-5 text-xs transition cursor-pointer ${
+                    isDraggingImage
+                      ? "border-[#19e6a2] bg-[#19e6a2]/10 text-[#84fbe0]"
+                      : "border-white/[0.14] bg-white/[0.015] text-[#96aab6] hover:border-white/[0.26] hover:text-[#f4f8fa]"
+                  }`}
+                >
+                  <ImagePlus className="h-4 w-4 text-[#19e6a2]" />
+                  <span>Click or drag &amp; drop token artwork</span>
+                </button>
+              )}
+              {imageError ? (
+                <p className="text-[11px] text-rose-300">{imageError}</p>
+              ) : null}
+            </div>
+
+            {/* Name & Ticker */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
+              <div className="flex flex-col gap-1.5 sm:col-span-2">
+                <label className="text-[11px] font-medium text-[#96aab6]">
+                  Token Name
+                </label>
+                <Input
+                  required
+                  value={name}
+                  onChange={(e) => setName(e.target.value)}
+                  placeholder="e.g. Hafnir Pepe"
+                  maxLength={32}
+                />
+              </div>
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[11px] font-medium text-[#96aab6]">
+                  Ticker
+                </label>
+                <Input
+                  required
+                  value={symbol}
+                  onChange={(e) => setSymbol(e.target.value.toUpperCase())}
+                  placeholder="HPEPE"
+                  maxLength={10}
+                />
+              </div>
+            </div>
+
+            {/* Description */}
+            <div className="flex flex-col gap-1.5">
+              <label className="text-[11px] font-medium text-[#96aab6]">
+                Description
+              </label>
+              <Input
+                value={description}
+                onChange={(e) => setDescription(e.target.value)}
+                placeholder="Short project or community description..."
+                maxLength={500}
+              />
+            </div>
+
+            {/* Supply & Instant Pool Initial Liquidity (only for Instant Pool) */}
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="flex flex-col gap-1.5">
+                <label className="text-[11px] font-medium text-[#96aab6]">
+                  Total Supply
+                </label>
+                <Input
+                  required
+                  value={initialSupply}
+                  onChange={(e) => setInitialSupply(e.target.value)}
+                  placeholder="1000000000"
+                />
+              </div>
+
+              {launchMechanism === "instant_pool" ? (
+                <div className="flex flex-col gap-1.5">
+                  <label className="text-[11px] font-medium text-[#96aab6]">
+                    Initial Pool Liquidity ({quoteSymbol})
+                  </label>
+                  <Input
+                    required
+                    value={initialQuoteLiquidity}
+                    onChange={(e) => setInitialQuoteLiquidity(e.target.value)}
+                    placeholder={isEvm ? "0.02" : "0.25"}
+                  />
+                </div>
+              ) : null}
+            </div>
+
+            {/* Clearly Separated Optional Creator Initial Buy */}
+            <div className="flex flex-col gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5">
+              <div className="flex items-center justify-between gap-2">
+                <label className="text-[11px] font-semibold text-[#f4f8fa]">
+                  Optional Creator Initial Buy ({quoteSymbol})
+                </label>
+                <span className="text-[10px] text-[#7f94a0]">
+                  Separate from pool liquidity
+                </span>
+              </div>
+              <Input
+                value={initialBuyAmount}
+                onChange={(e) => setInitialBuyAmount(e.target.value)}
+                placeholder={`0.0 ${quoteSymbol} (optional)`}
+              />
+              <p className="text-[11px] text-[#7f94a0]">
+                Purchases tokens for your wallet as a separate swap immediately
+                after pool creation.
+              </p>
+            </div>
+
+            {/* Collapsible Optional Social Links */}
+            <div className="rounded-xl border border-white/[0.07] bg-white/[0.015] px-3.5 py-2.5">
+              <button
+                type="button"
+                onClick={() => setShowSocials((prev) => !prev)}
+                className="flex w-full items-center justify-between text-xs font-medium text-[#96aab6] hover:text-[#f4f8fa] cursor-pointer"
+              >
+                <span>Optional Social Links (Website, X, Telegram, Discord)</span>
+                <ChevronDown
+                  className={`h-4 w-4 transition-transform ${
+                    showSocials ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
+              {showSocials ? (
+                <div className="mt-3 grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <Input
+                    value={websiteUrl}
+                    onChange={(e) => setWebsiteUrl(e.target.value)}
+                    placeholder="Website (https://...)"
+                  />
+                  <Input
+                    value={xUrl}
+                    onChange={(e) => setXUrl(e.target.value)}
+                    placeholder="X / Twitter (https://x.com/...)"
+                  />
+                  <Input
+                    value={telegramUrl}
+                    onChange={(e) => setTelegramUrl(e.target.value)}
+                    placeholder="Telegram (https://t.me/...)"
+                  />
+                  <Input
+                    value={discordUrl}
+                    onChange={(e) => setDiscordUrl(e.target.value)}
+                    placeholder="Discord (https://discord.gg/...)"
+                  />
+                </div>
+              ) : null}
+            </div>
+
+            <div className="pt-1">
+              <button
+                type="submit"
+                disabled={isBusy}
+                className="inline-flex items-center gap-2 rounded-xl border border-[#19e6a2]/40 bg-[#19e6a2]/16 px-5 py-2.5 text-xs font-semibold text-[#84fbe0] hover:bg-[#19e6a2]/24 disabled:opacity-50 cursor-pointer"
+              >
+                {isBusy ? (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                ) : (
+                  <Rocket className="h-4 w-4" />
+                )}
+                {walletConnected
+                  ? "Review Launch Transaction"
+                  : "Connect Wallet & Review"}
+              </button>
+            </div>
+          </form>
+        )}
+      </GlassPanel>
+
+      {/* Right Column: Live Token Preview & Platform Standards */}
+      <div className="flex flex-col gap-4 lg:col-span-5">
+        <GlassPanel padding="lg" className="flex flex-col gap-4">
+          <div className="flex items-center justify-between">
+            <div className="flex items-center gap-2">
+              <Sparkles className="h-4 w-4 text-[#19e6a2]" />
+              <h4 className="text-xs font-semibold uppercase tracking-wider text-[#f4f8fa]">
+                Live Token Preview
+              </h4>
+            </div>
+            <Badge variant={network === "solana-devnet" ? "warning" : "emerald"}>
+              {network === "robinhood"
+                ? "Robinhood 4663"
+                : network === "solana-devnet"
+                  ? "Solana Devnet"
+                  : "Solana Mainnet"}
+            </Badge>
+          </div>
+
+          <GlassPanel variant="nested" padding="md" className="flex flex-col gap-3">
+            <div className="flex items-center gap-3">
+              {imageDataUrl ? (
+                // eslint-disable-next-line @next/next/no-img-element
+                <img
+                  src={imageDataUrl}
+                  alt={previewName}
+                  className="h-12 w-12 rounded-xl border border-white/[0.1] object-cover"
+                />
+              ) : (
+                <div className="flex h-12 w-12 items-center justify-center rounded-xl border border-[#19e6a2]/30 bg-[#19e6a2]/12 font-mono text-sm font-bold text-[#84fbe0]">
+                  {previewSymbol.slice(0, 3)}
+                </div>
+              )}
+              <div className="min-w-0 flex-1">
+                <p className="truncate text-sm font-semibold text-[#f4f8fa]">
+                  {previewName}
+                </p>
+                <span className="font-mono text-xs text-[#84fbe0]">
+                  ${previewSymbol}
+                </span>
+              </div>
+            </div>
+
+            {description ? (
+              <p className="text-xs leading-relaxed text-[#96aab6]">
+                {description}
+              </p>
+            ) : (
+              <p className="text-xs italic text-[#5e727e]">
+                Token description will appear here...
+              </p>
+            )}
+
+            <div className="grid grid-cols-2 gap-2 border-t border-white/[0.06] pt-3 text-[11px]">
+              <div>
+                <p className="text-[#5e727e]">Supply</p>
+                <p className="font-mono text-[#f4f8fa]">
+                  {initialSupply || "0"}
+                </p>
+              </div>
+              <div>
+                <p className="text-[#5e727e]">Launch Type</p>
+                <p className="font-mono text-[#f4f8fa]">
+                  {launchMechanism === "instant_pool"
+                    ? isEvm
+                      ? "Uniswap v3 Pool"
+                      : "Raydium CPMM"
+                    : "Meteora DBC"}
+                </p>
+              </div>
+              {launchMechanism === "instant_pool" && initialQuoteLiquidity ? (
+                <div>
+                  <p className="text-[#5e727e]">Initial Liquidity</p>
+                  <p className="font-mono text-[#f4f8fa]">
+                    {initialQuoteLiquidity} {quoteSymbol}
+                  </p>
+                </div>
+              ) : null}
+              {initialBuyAmount && Number(initialBuyAmount) > 0 ? (
+                <div>
+                  <p className="text-[#5e727e]">Creator Initial Buy</p>
+                  <p className="font-mono text-[#84fbe0]">
+                    {initialBuyAmount} {quoteSymbol}
+                  </p>
+                </div>
+              ) : null}
+            </div>
+
+            {(websiteUrl || xUrl || telegramUrl || discordUrl) && (
+              <div className="flex flex-wrap gap-1.5 border-t border-white/[0.06] pt-2.5">
+                {websiteUrl ? (
+                  <Badge variant="neutral">
+                    <Globe className="mr-1 h-3 w-3" /> Web
+                  </Badge>
+                ) : null}
+                {xUrl ? <Badge variant="neutral">X</Badge> : null}
+                {telegramUrl ? <Badge variant="neutral">Telegram</Badge> : null}
+                {discordUrl ? <Badge variant="neutral">Discord</Badge> : null}
+              </div>
+            )}
+          </GlassPanel>
+
+          <GlassPanel variant="nested" padding="sm" className="flex flex-col gap-1.5">
+            <div className="flex items-center gap-1.5 text-xs font-semibold text-[#6ff7cb]">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>Platform-Managed Standards</span>
+            </div>
+            <p className="text-[11px] leading-relaxed text-[#8fa3ae]">
+              {isEvm
+                ? "Immutable fixed-supply ERC-20 by construction (no mint, owner, pause, or blacklist functions)."
+                : `Mint & Freeze Authorities automatically revoked on-chain. ${
+                    launchMechanism === "bonding_curve"
+                      ? `Platform graduation threshold: ${PLATFORM_GRADUATION_TARGETS.SOL}.`
+                      : "Standard fixed-supply SPL launch."
+                  }`}
+            </p>
+          </GlassPanel>
+        </GlassPanel>
+      </div>
+    </div>
+  );
+}

@@ -39,3 +39,11 @@ yarn-error.log*
 # typescript
 *.tsbuildinfo
 next-env.d.ts
+
+# foundry
+/foundry/out/
+/foundry/cache/
+/foundry/broadcast/
+
+# tier-0 read-only evidence outputs
+/.evidence/
