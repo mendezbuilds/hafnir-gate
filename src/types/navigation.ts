@@ -10,6 +10,7 @@ export type NavSectionId =
   | "perps"
   | "competition"
   | "referrals"
+  | "rewards"
   | "profile"
   | "activity"
   | "settings";

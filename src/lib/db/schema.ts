@@ -961,3 +961,147 @@ export const referralRewardLedger = pgTable(
     ),
   ],
 );
+
+/**
+ * Auditable user reward payout requests (0% HAFNIR platform fee, $25 minimum).
+ * Reserves requested USD balance while in `requested` or `processing` state.
+ */
+export const rewardPayoutRequest = pgTable(
+  "reward_payout_request",
+  {
+    id: text("id").primaryKey(),
+    referenceId: text("reference_id").notNull().unique(),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "restrict" }),
+    network: text("network").notNull(), // "solana" | "robinhood"
+    destinationType: text("destination_type").notNull(), // "connected" | "external"
+    destinationAddress: text("destination_address").notNull(),
+    destinationAddressNormalized: text("destination_address_normalized").notNull(),
+    walletIdentityId: text("wallet_identity_id").references(
+      () => walletIdentity.id,
+      { onDelete: "set null" },
+    ),
+    amountUsd: numeric("amount_usd", { precision: 24, scale: 8 }).notNull(),
+    platformFeeUsd: numeric("platform_fee_usd", { precision: 24, scale: 8 })
+      .default("0.00000000")
+      .notNull(),
+    netAmountUsd: numeric("net_amount_usd", { precision: 24, scale: 8 }).notNull(),
+    networkFeeNote: text("network_fee_note").notNull(),
+    status: text("status").default("requested").notNull(), // "requested" | "processing" | "paid" | "failed"
+    txSignature: text("tx_signature"),
+    failureReason: text("failure_reason"),
+    requestedAt: timestamp("requested_at").defaultNow().notNull(),
+    processingAt: timestamp("processing_at"),
+    paidAt: timestamp("paid_at"),
+    failedAt: timestamp("failed_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [
+    check(
+      "reward_payout_request_network_chk",
+      sql`${table.network} IN ('solana', 'robinhood')`,
+    ),
+    check(
+      "reward_payout_request_dest_type_chk",
+      sql`${table.destinationType} IN ('connected', 'external')`,
+    ),
+    check(
+      "reward_payout_request_status_chk",
+      sql`${table.status} IN ('requested', 'processing', 'paid', 'failed')`,
+    ),
+    check(
+      "reward_payout_request_min_amount_chk",
+      sql`${table.amountUsd} >= 25.00000000 AND ${table.platformFeeUsd} = 0.00000000 AND ${table.netAmountUsd} = ${table.amountUsd}`,
+    ),
+    check(
+      "reward_payout_request_paid_tx_chk",
+      sql`${table.status} <> 'paid' OR (${table.txSignature} IS NOT NULL AND ${table.paidAt} IS NOT NULL)`,
+    ),
+    index("reward_payout_request_user_status_idx").on(
+      table.userId,
+      table.status,
+      table.requestedAt,
+    ),
+  ],
+);
+
+/**
+ * Immutable audit trail for every payout state transition.
+ */
+export const rewardPayoutEvent = pgTable(
+  "reward_payout_event",
+  {
+    id: text("id").primaryKey(),
+    payoutRequestId: text("payout_request_id")
+      .notNull()
+      .references(() => rewardPayoutRequest.id, { onDelete: "cascade" }),
+    fromStatus: text("from_status"),
+    toStatus: text("to_status").notNull(),
+    actorType: text("actor_type").notNull(), // "user" | "system" | "settlement_verifier"
+    actorId: text("actor_id"),
+    txSignature: text("tx_signature"),
+    note: text("note"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("reward_payout_event_request_idx").on(
+      table.payoutRequestId,
+      table.createdAt,
+    ),
+  ],
+);
+
+/**
+ * Official HAFNIR payout certificates, issued strictly after verified `paid` settlement.
+ */
+export const rewardPayoutCertificate = pgTable(
+  "reward_payout_certificate",
+  {
+    id: text("id").primaryKey(),
+    payoutRequestId: text("payout_request_id")
+      .notNull()
+      .unique()
+      .references(() => rewardPayoutRequest.id, { onDelete: "restrict" }),
+    referenceId: text("reference_id").notNull().unique(),
+    verificationCode: text("verification_code").notNull().unique(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "restrict" }),
+    recipientDisplayName: text("recipient_display_name").notNull(),
+    amountUsd: numeric("amount_usd", { precision: 24, scale: 8 }).notNull(),
+    rewardCategory: text("reward_category").notNull(),
+    network: text("network").notNull(),
+    destinationAddress: text("destination_address").notNull(),
+    txSignature: text("tx_signature").notNull(),
+    issuedAt: timestamp("issued_at").defaultNow().notNull(),
+  },
+  (table) => [
+    index("reward_payout_certificate_user_idx").on(table.userId, table.issuedAt),
+  ],
+);
+
+/**
+ * Tracks payout-eligibility email notification cycles per user so users are not
+ * spammed on every subsequent reward credit while already >= $25 eligible.
+ */
+export const rewardNotificationCycle = pgTable("reward_notification_cycle", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  isCurrentlyEligible: boolean("is_currently_eligible").default(false).notNull(),
+  lastNotifiedCycleAt: timestamp("last_notified_cycle_at"),
+  lastEligibleBalanceUsd: numeric("last_eligible_balance_usd", {
+    precision: 24,
+    scale: 8,
+  }),
+  updatedAt: timestamp("updated_at")
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+});

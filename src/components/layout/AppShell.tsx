@@ -28,6 +28,7 @@ const SECTION_SUBTITLES: Record<string, string> = {
   perps: "Perpetual futures — coming soon",
   competition: "Verified trading rankings & competitive arena",
   referrals: "Invite traders and track qualifying volume attribution",
+  rewards: "Earned rewards, payout requests, and settlement certificates",
   profile: "Public identity, trader metrics, and creator launches",
   activity: "Account and on-chain activity",
   settings: "Account security and connected wallets",

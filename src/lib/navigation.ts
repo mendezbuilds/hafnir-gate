@@ -12,6 +12,7 @@ export const PLATFORM_NAV_ITEMS: readonly NavItem[] = [
   { id: "portfolio", label: "Portfolio", href: "/portfolio" },
   { id: "trader", label: "Trader History", href: "/trader" },
   { id: "referrals", label: "Referrals", href: "/referrals" },
+  { id: "rewards", label: "Rewards", href: "/rewards" },
   { id: "profile", label: "Profile", href: "/profile" },
   { id: "activity", label: "Activity", href: "/activity" },
   { id: "settings", label: "Settings", href: "/settings" },

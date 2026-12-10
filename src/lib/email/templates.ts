@@ -307,3 +307,185 @@ export function buildOtpEmail(params: {
 
   return { subject, html, text };
 }
+
+function getAppBaseUrl(): string {
+  return (
+    process.env.NEXT_PUBLIC_APP_URL?.trim() ||
+    process.env.BETTER_AUTH_URL?.trim() ||
+    "http://localhost:3000"
+  ).replace(/\/+$/, "");
+}
+
+/**
+ * Sent once per eligibility cycle when a user's confirmed available rewards reach >= $25.00.
+ * Offers two clear choices: request a payout or continue accumulating rewards.
+ */
+export function buildPayoutEligibilityEmail(params: {
+  name: string;
+  availableBalanceUsd: string;
+}): BrandedEmailContent {
+  const baseUrl = getAppBaseUrl();
+  const requestUrl = `${baseUrl}/rewards?action=payout`;
+  const accumulateUrl = `${baseUrl}/rewards`;
+  const subject = `Your HAFNIR rewards ($${params.availableBalanceUsd}) are eligible for payout`;
+
+  const html = renderHafnirEmailShell({
+    eyebrow: "Rewards Eligible",
+    heading: "You are eligible for a HAFNIR reward payout",
+    greeting: `Hello ${params.name},`,
+    body: `Your confirmed available rewards balance has reached $${params.availableBalanceUsd} (minimum $25.00). HAFNIR charges 0% platform payout fees—you receive 100% of any approved amount. You can request a full or partial payout now, or continue accumulating rewards at ${accumulateUrl}.`,
+    ctaLabel: "Request a Payout",
+    ctaUrl: requestUrl,
+    securityNote:
+      "You will not receive repeated eligibility alerts for subsequent reward credits while your balance remains above $25.00. Only confirmed rewards count toward payout eligibility.",
+  });
+
+  const text = [
+    `HAFNIR — Rewards Eligible for Payout`,
+    ``,
+    `Hello ${params.name},`,
+    `Your confirmed available rewards balance has reached $${params.availableBalanceUsd} (minimum $25.00).`,
+    `HAFNIR charges 0% platform payout fees.`,
+    ``,
+    `Option 1 — Request a Payout: ${requestUrl}`,
+    `Option 2 — Continue Accumulating: ${accumulateUrl}`,
+  ].join("\n");
+
+  return { subject, html, text };
+}
+
+export function buildPayoutRequestedEmail(params: {
+  name: string;
+  referenceId: string;
+  amountUsd: string;
+  network: "solana" | "robinhood";
+  destinationAddress: string;
+}): BrandedEmailContent {
+  const baseUrl = getAppBaseUrl();
+  const rewardsUrl = `${baseUrl}/rewards`;
+  const networkLabel = params.network === "solana" ? "Solana" : "Robinhood Chain";
+  const subject = `Payout request received (${params.referenceId}) — $${params.amountUsd}`;
+
+  const html = renderHafnirEmailShell({
+    eyebrow: "Payout Requested",
+    heading: "Your HAFNIR payout request has been recorded",
+    greeting: `Hello ${params.name},`,
+    body: `We have received your payout request ${params.referenceId} for $${params.amountUsd} on ${networkLabel} to ${params.destinationAddress}. HAFNIR platform fee: $0.00 (0%). Standard blockchain network fees remain separate from HAFNIR platform fees.`,
+    ctaLabel: "Track Payout Status",
+    ctaUrl: rewardsUrl,
+    securityNote:
+      "Your requested balance is reserved while your payout is queued. A payout is only marked Paid after independent on-chain settlement verification.",
+  });
+
+  const text = [
+    `HAFNIR — Payout Request Received (${params.referenceId})`,
+    ``,
+    `Amount: $${params.amountUsd} (0% HAFNIR platform fee)`,
+    `Network: ${networkLabel}`,
+    `Destination: ${params.destinationAddress}`,
+    `Track status: ${rewardsUrl}`,
+  ].join("\n");
+
+  return { subject, html, text };
+}
+
+export function buildPayoutProcessingEmail(params: {
+  name: string;
+  referenceId: string;
+  amountUsd: string;
+  network: "solana" | "robinhood";
+}): BrandedEmailContent {
+  const baseUrl = getAppBaseUrl();
+  const rewardsUrl = `${baseUrl}/rewards`;
+  const networkLabel = params.network === "solana" ? "Solana" : "Robinhood Chain";
+  const subject = `Payout processing (${params.referenceId}) — $${params.amountUsd}`;
+
+  const html = renderHafnirEmailShell({
+    eyebrow: "Payout Processing",
+    heading: "Your HAFNIR payout is being processed",
+    greeting: `Hello ${params.name},`,
+    body: `Payout ${params.referenceId} for $${params.amountUsd} on ${networkLabel} is currently processing. Once on-chain settlement is independently verified, your official HAFNIR payout certificate will be issued.`,
+    ctaLabel: "View Rewards & Payouts",
+    ctaUrl: rewardsUrl,
+    securityNote:
+      "No action is required. You will receive another confirmation email with your payout certificate once settlement is verified.",
+  });
+
+  const text = [
+    `HAFNIR — Payout Processing (${params.referenceId})`,
+    ``,
+    `Amount: $${params.amountUsd} on ${networkLabel}`,
+    `Track status: ${rewardsUrl}`,
+  ].join("\n");
+
+  return { subject, html, text };
+}
+
+export function buildPayoutSuccessEmail(params: {
+  name: string;
+  referenceId: string;
+  amountUsd: string;
+  network: "solana" | "robinhood";
+  txSignature: string;
+  verificationCode: string;
+}): BrandedEmailContent {
+  const baseUrl = getAppBaseUrl();
+  const certUrl = `${baseUrl}/rewards/certificates/${encodeURIComponent(params.referenceId)}`;
+  const networkLabel = params.network === "solana" ? "Solana" : "Robinhood Chain";
+  const subject = `Payout settled (${params.referenceId}) — $${params.amountUsd} paid`;
+
+  const html = renderHafnirEmailShell({
+    eyebrow: "Payout Settled",
+    heading: "Your HAFNIR payout has been settled",
+    greeting: `Hello ${params.name},`,
+    body: `Your payout ${params.referenceId} for $${params.amountUsd} (0% HAFNIR platform fee) has been verified and settled on ${networkLabel}. Transaction reference: ${params.txSignature}. Certificate verification code: ${params.verificationCode}.`,
+    ctaLabel: "View Payout Certificate",
+    ctaUrl: certUrl,
+    securityNote:
+      "Your official HAFNIR Payout Certificate is now available to view, download, and verify using the link above.",
+  });
+
+  const text = [
+    `HAFNIR — Payout Settled (${params.referenceId})`,
+    ``,
+    `Amount Paid: $${params.amountUsd} (0% HAFNIR platform fee)`,
+    `Network: ${networkLabel}`,
+    `Transaction Reference: ${params.txSignature}`,
+    `Verification Code: ${params.verificationCode}`,
+    `View Certificate: ${certUrl}`,
+  ].join("\n");
+
+  return { subject, html, text };
+}
+
+export function buildPayoutFailedEmail(params: {
+  name: string;
+  referenceId: string;
+  amountUsd: string;
+  reason: string;
+}): BrandedEmailContent {
+  const baseUrl = getAppBaseUrl();
+  const rewardsUrl = `${baseUrl}/rewards`;
+  const subject = `Payout failed (${params.referenceId}) — $${params.amountUsd}`;
+
+  const html = renderHafnirEmailShell({
+    eyebrow: "Payout Failed",
+    heading: "Your HAFNIR payout could not be completed",
+    greeting: `Hello ${params.name},`,
+    body: `Payout ${params.referenceId} for $${params.amountUsd} did not complete (${params.reason}). Your reserved reward balance has been released back to your confirmed available balance.`,
+    ctaLabel: "Return to Rewards",
+    ctaUrl: rewardsUrl,
+    securityNote:
+      "Your confirmed rewards remain intact. Review your destination address and submit a new payout request when ready.",
+  });
+
+  const text = [
+    `HAFNIR — Payout Failed (${params.referenceId})`,
+    ``,
+    `Amount: $${params.amountUsd}`,
+    `Reason: ${params.reason}`,
+    `Your reserved balance has been released back to your available rewards: ${rewardsUrl}`,
+  ].join("\n");
+
+  return { subject, html, text };
+}
