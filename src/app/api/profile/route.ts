@@ -284,8 +284,68 @@ export async function PATCH(request: NextRequest) {
     }
   }
 
-  return NextResponse.json({
+  const response = NextResponse.json({
     user: serializeProfileUser(updated),
     verificationSent,
   });
+
+  // Refresh Better Auth's signed session_data cookie cache so subsequent
+  // server/client reads see the updated username and onboardingCompleted=true.
+  const auth = getAuth();
+  if (typeof auth.api.getSession === "function") {
+    let refreshed: Response;
+    try {
+      refreshed = await auth.api.getSession({
+        headers: request.headers,
+        query: { disableCookieCache: true },
+        asResponse: true,
+      });
+    } catch {
+      return NextResponse.json(
+        { error: "Unable to refresh authenticated session" },
+        { status: 500 },
+      );
+    }
+
+    if (!refreshed.ok) {
+      return NextResponse.json(
+        { error: "Unable to refresh authenticated session" },
+        { status: refreshed.status >= 400 ? refreshed.status : 500 },
+      );
+    }
+
+    let refreshedPayload: { session?: unknown; user?: unknown } | null = null;
+    try {
+      refreshedPayload = (await refreshed.clone().json()) as {
+        session?: unknown;
+        user?: unknown;
+      } | null;
+    } catch {
+      refreshedPayload = null;
+    }
+
+    if (!refreshedPayload?.session || !refreshedPayload?.user) {
+      return NextResponse.json(
+        { error: "Session is no longer valid. Please sign in again." },
+        { status: 401 },
+      );
+    }
+
+    const setCookies =
+      typeof refreshed.headers.getSetCookie === "function"
+        ? refreshed.headers.getSetCookie()
+        : [];
+    if (setCookies.length > 0) {
+      for (const cookie of setCookies) {
+        response.headers.append("Set-Cookie", cookie);
+      }
+    } else {
+      const single = refreshed.headers.get("set-cookie");
+      if (single) {
+        response.headers.append("Set-Cookie", single);
+      }
+    }
+  }
+
+  return response;
 }

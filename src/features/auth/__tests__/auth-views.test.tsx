@@ -2,6 +2,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { SignUpView } from "@/features/auth/components/SignUpView";
 import { LoginView } from "@/features/auth/components/LoginView";
+import { ProfileSetupView } from "@/features/auth/components/ProfileSetupView";
 import { VerifyEmailView } from "@/features/auth/components/VerifyEmailView";
 
 const mockPush = vi.fn();
@@ -26,8 +27,12 @@ const mockSignInEmailOtp = vi.fn();
 const mockSignInSocial = vi.fn();
 const mockVerifyEmail = vi.fn();
 const mockSendVerificationEmail = vi.fn();
+const mockClientGetSession = vi.fn();
 
 vi.mock("@/lib/auth/auth-client", () => ({
+  authClient: {
+    getSession: (...args: unknown[]) => mockClientGetSession(...args),
+  },
   emailOtp: {
     sendVerificationOtp: (...args: unknown[]) => mockSendVerificationOtp(...args),
   },
@@ -173,6 +178,95 @@ describe("HAFNIR Passwordless Authentication Views", () => {
 
     await waitFor(() => {
       expect(mockSendVerificationEmail).toHaveBeenCalled();
+    });
+  });
+
+  it("refreshes client session and routes to /dashboard after ProfileSetupView completion (Email/Google/Wallet)", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/profile/username-available")) {
+        return new Response(JSON.stringify({ available: true }), { status: 200 });
+      }
+      if (url.includes("/api/profile")) {
+        return new Response(
+          JSON.stringify({
+            user: { username: "hafnir_pro", onboardingCompleted: true },
+            verificationSent: false,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+    mockClientGetSession.mockResolvedValueOnce({
+      data: { user: { username: "hafnir_pro", onboardingCompleted: true } },
+    });
+
+    render(
+      <ProfileSetupView
+        initialName="HAFNIR Trader"
+        initialEmail="trader@hafnir.io"
+        emailVerified
+      />,
+    );
+
+    fireEvent.change(screen.getByLabelText("Username (Required)"), {
+      target: { value: "hafnir_pro" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue to Dashboard" }),
+    );
+
+    await waitFor(() => {
+      expect(mockClientGetSession).toHaveBeenCalledWith({
+        query: { disableCookieCache: true },
+      });
+      expect(mockPush).toHaveBeenCalledWith("/dashboard");
+      expect(mockRefresh).toHaveBeenCalled();
+    });
+  });
+
+  it("preserves pending-verification redirect when wallet user adds an unverified email", async () => {
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = String(input);
+      if (url.includes("/api/profile/username-available")) {
+        return new Response(JSON.stringify({ available: true }), { status: 200 });
+      }
+      if (url.includes("/api/profile")) {
+        return new Response(
+          JSON.stringify({
+            user: { username: "wallet_pro", onboardingCompleted: true },
+            verificationSent: true,
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response("{}", { status: 404 });
+    });
+    mockClientGetSession.mockResolvedValueOnce({
+      data: { user: { username: "wallet_pro", onboardingCompleted: true } },
+    });
+
+    render(<ProfileSetupView initialName="HAFNIR Trader" emailVerified={false} />);
+
+    fireEvent.change(screen.getByLabelText("Username (Required)"), {
+      target: { value: "wallet_pro" },
+    });
+    fireEvent.change(screen.getByLabelText("Email Address (Optional)"), {
+      target: { value: "wallet@hafnir.io" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: "Continue to Dashboard" }),
+    );
+
+    await waitFor(() => {
+      expect(mockClientGetSession).toHaveBeenCalledWith({
+        query: { disableCookieCache: true },
+      });
+      expect(mockPush).toHaveBeenCalledWith(
+        "/verify-email?pending=1&email=wallet%40hafnir.io",
+      );
+      expect(mockRefresh).toHaveBeenCalled();
     });
   });
 });

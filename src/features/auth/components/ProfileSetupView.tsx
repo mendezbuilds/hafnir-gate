@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { HafnirLogo } from "@/components/brand/HafnirLogo";
 import { Badge, Button, GlassPanel, Input } from "@/components/ui";
+import { authClient } from "@/lib/auth/auth-client";
 import { profileUpdateSchema, usernameSchema } from "@/lib/profile/validation";
 
 interface ProfileSetupViewProps {
@@ -145,11 +146,28 @@ export function ProfileSetupView({
       const data = (await res.json()) as {
         error?: string;
         verificationSent?: boolean;
+        user?: {
+          username?: string | null;
+          onboardingCompleted?: boolean;
+        };
       };
 
       if (!res.ok) {
         setFormError(data.error ?? "Unable to save profile. Please try again.");
         return;
+      }
+
+      if (!data.user?.username?.trim() || data.user.onboardingCompleted === false) {
+        setFormError("Profile completion could not be confirmed. Please try again.");
+        return;
+      }
+
+      // Refresh client-side Better Auth session store and browser cookie cache
+      // before navigating so useSession() and server components agree.
+      try {
+        await authClient.getSession({ query: { disableCookieCache: true } });
+      } catch {
+        // Non-fatal: PATCH /api/profile already refreshed Set-Cookie and server checks DB.
       }
 
       if (data.verificationSent && parsed.data.email) {

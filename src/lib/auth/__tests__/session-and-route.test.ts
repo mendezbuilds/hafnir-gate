@@ -40,14 +40,16 @@ describe("Server session protection and auth route handler", () => {
     );
   });
 
-  it("returns authenticated session when Better Auth resolves a user", async () => {
+  it("returns authenticated session without extra uncached lookup when profile is completed", async () => {
     process.env.DATABASE_URL = "postgresql://user:pass@localhost:5432/hafnir";
     mockGetSession.mockResolvedValueOnce({
       user: {
         id: "user_1",
         name: "Alex Mercer",
+        username: "alex_mercer",
         email: "alex@hafnir.io",
         emailVerified: true,
+        onboardingCompleted: true,
       },
       session: {
         id: "sess_1",
@@ -60,7 +62,116 @@ describe("Server session protection and auth route handler", () => {
     const result = await requireServerSession("/dashboard");
 
     expect(result.user.email).toBe("alex@hafnir.io");
+    expect(mockGetSession).toHaveBeenCalledTimes(1);
     expect(mockRedirect).not.toHaveBeenCalled();
+  });
+
+  it("re-fetches with disableCookieCache=true when cached session has stale onboarding state", async () => {
+    process.env.DATABASE_URL = "postgresql://user:pass@localhost:5432/hafnir";
+    mockGetSession
+      .mockResolvedValueOnce({
+        user: {
+          id: "user_2",
+          name: "HAFNIR Trader",
+          username: null,
+          email: "new@hafnir.io",
+          emailVerified: true,
+          onboardingCompleted: false,
+        },
+        session: {
+          id: "sess_2",
+          userId: "user_2",
+          expiresAt: new Date(Date.now() + 3600_000),
+        },
+      })
+      .mockResolvedValueOnce({
+        user: {
+          id: "user_2",
+          name: "New Trader",
+          username: "new_trader",
+          email: "new@hafnir.io",
+          emailVerified: true,
+          onboardingCompleted: true,
+        },
+        session: {
+          id: "sess_2",
+          userId: "user_2",
+          expiresAt: new Date(Date.now() + 3600_000),
+        },
+      });
+
+    const { getServerSession, needsProfileOnboarding } = await import(
+      "@/lib/auth/session"
+    );
+    const result = await getServerSession();
+
+    expect(mockGetSession).toHaveBeenCalledTimes(2);
+    expect(mockGetSession).toHaveBeenNthCalledWith(
+      2,
+      expect.objectContaining({ query: { disableCookieCache: true } }),
+    );
+    expect(result?.user.username).toBe("new_trader");
+    expect(needsProfileOnboarding(result!.user)).toBe(false);
+  });
+
+  it("keeps incomplete profiles protected when authoritative lookup still lacks username", async () => {
+    process.env.DATABASE_URL = "postgresql://user:pass@localhost:5432/hafnir";
+    const incompleteSession = {
+      user: {
+        id: "user_3",
+        name: "HAFNIR Trader",
+        username: null,
+        email: null,
+        emailVerified: false,
+        onboardingCompleted: false,
+      },
+      session: {
+        id: "sess_3",
+        userId: "user_3",
+        expiresAt: new Date(Date.now() + 3600_000),
+      },
+    };
+    mockGetSession
+      .mockResolvedValueOnce(incompleteSession)
+      .mockResolvedValueOnce(incompleteSession);
+
+    const { getServerSession, needsProfileOnboarding } = await import(
+      "@/lib/auth/session"
+    );
+    const result = await getServerSession();
+
+    expect(result).not.toBeNull();
+    expect(needsProfileOnboarding(result!.user)).toBe(true);
+  });
+
+  it("returns null and redirects when authoritative lookup fails or session is revoked", async () => {
+    process.env.DATABASE_URL = "postgresql://user:pass@localhost:5432/hafnir";
+    mockGetSession
+      .mockResolvedValueOnce({
+        user: {
+          id: "user_4",
+          name: "Stale",
+          username: null,
+          emailVerified: false,
+          onboardingCompleted: false,
+        },
+        session: {
+          id: "sess_4",
+          userId: "user_4",
+          expiresAt: new Date(Date.now() + 3600_000),
+        },
+      })
+      .mockResolvedValueOnce(null);
+
+    const { requireServerSession } = await import("@/lib/auth/session");
+    await expect(requireServerSession("/dashboard")).rejects.toThrow(
+      "NEXT_REDIRECT:/login?callbackUrl=%2Fdashboard",
+    );
+
+    mockGetSession.mockRejectedValueOnce(new Error("DB offline"));
+    await expect(requireServerSession("/dashboard")).rejects.toThrow(
+      "NEXT_REDIRECT:/login?callbackUrl=%2Fdashboard",
+    );
   });
 
   it("identifies incomplete profiles requiring onboarding when username is missing", async () => {

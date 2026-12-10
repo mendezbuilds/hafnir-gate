@@ -41,11 +41,23 @@ export async function getServerSession(): Promise<ServerAuthSession | null> {
 
   try {
     const auth = getAuth();
+    const reqHeaders = await headers();
     const result = await auth.api.getSession({
-      headers: await headers(),
+      headers: reqHeaders,
     });
     if (!result) return null;
-    return result as ServerAuthSession;
+
+    const session = result as ServerAuthSession;
+    if (needsProfileOnboarding(session.user)) {
+      const freshResult = await auth.api.getSession({
+        headers: reqHeaders,
+        query: { disableCookieCache: true },
+      });
+      if (!freshResult) return null;
+      return freshResult as ServerAuthSession;
+    }
+
+    return session;
   } catch {
     return null;
   }

@@ -3,6 +3,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest";
 
 const {
   mockGetServerSession,
+  mockAuthGetSession,
   mockSendVerificationEmail,
   mockRecordPlatformActivity,
   mockDb,
@@ -55,6 +56,16 @@ const {
     mockGetServerSession: vi.fn(async () =>
       s.sessionUser ? { user: s.sessionUser } : null,
     ),
+    mockAuthGetSession: vi.fn(
+      async () =>
+        new Response(JSON.stringify({ session: {}, user: {} }), {
+          status: 200,
+          headers: {
+            "set-cookie":
+              "better-auth.session_data=refreshed_cookie; Path=/; HttpOnly",
+          },
+        }),
+    ),
     mockSendVerificationEmail: vi.fn(async () => ({})),
     mockRecordPlatformActivity: vi.fn(async () => undefined),
     mockDb: db,
@@ -70,6 +81,7 @@ vi.mock("@/lib/auth/auth", () => ({
   getAuth: () => ({
     api: {
       sendVerificationEmail: mockSendVerificationEmail,
+      getSession: mockAuthGetSession,
     },
   }),
 }));
@@ -257,5 +269,87 @@ describe("Milestone 2.2: GET & PATCH /api/profile", () => {
       name: "new_trader",
       onboardingCompleted: true,
     });
+    expect(mockAuthGetSession).toHaveBeenCalledWith(
+      expect.objectContaining({
+        query: { disableCookieCache: true },
+        asResponse: true,
+      }),
+    );
+    expect(res.headers.get("set-cookie")).toContain(
+      "better-auth.session_data=refreshed_cookie",
+    );
+  });
+
+  it("preserves multiple Set-Cookie headers and attributes on successful refresh", async () => {
+    const multiHeaders = new Headers();
+    multiHeaders.append(
+      "Set-Cookie",
+      "better-auth.session_data.0=chunk0; Path=/; HttpOnly; SameSite=Lax; Max-Age=300",
+    );
+    multiHeaders.append(
+      "Set-Cookie",
+      "better-auth.session_data.1=chunk1; Path=/; HttpOnly; SameSite=Lax; Max-Age=300",
+    );
+    mockAuthGetSession.mockResolvedValueOnce(
+      new Response(
+        JSON.stringify({ session: { id: "s1" }, user: { id: "u1" } }),
+        { status: 200, headers: multiHeaders },
+      ),
+    );
+
+    const res = await PATCH(makePatchReq({ username: "multi_cookie_user" }));
+    expect(res.status).toBe(200);
+    const cookies = res.headers.getSetCookie();
+    expect(cookies).toHaveLength(2);
+    expect(cookies[0]).toBe(
+      "better-auth.session_data.0=chunk0; Path=/; HttpOnly; SameSite=Lax; Max-Age=300",
+    );
+    expect(cookies[1]).toBe(
+      "better-auth.session_data.1=chunk1; Path=/; HttpOnly; SameSite=Lax; Max-Age=300",
+    );
+  });
+
+  it("does not forward cookies or return 200 when authoritative refresh returns non-2xx", async () => {
+    const errHeaders = new Headers();
+    errHeaders.append(
+      "Set-Cookie",
+      "better-auth.session_data=stale; Path=/; HttpOnly",
+    );
+    mockAuthGetSession.mockResolvedValueOnce(
+      new Response(JSON.stringify({ error: "Session store error" }), {
+        status: 500,
+        headers: errHeaders,
+      }),
+    );
+
+    const res = await PATCH(makePatchReq({ username: "err_refresh_user" }));
+    expect(res.status).toBe(500);
+    expect(res.headers.getSetCookie()).toHaveLength(0);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain("Unable to refresh");
+  });
+
+  it("does not forward deletion cookies or return 200 when authoritative refresh returns null session", async () => {
+    const delHeaders = new Headers();
+    delHeaders.append(
+      "Set-Cookie",
+      "better-auth.session_token=; Path=/; Max-Age=0; HttpOnly",
+    );
+    delHeaders.append(
+      "Set-Cookie",
+      "better-auth.session_data=; Path=/; Max-Age=0; HttpOnly",
+    );
+    mockAuthGetSession.mockResolvedValueOnce(
+      new Response(JSON.stringify(null), {
+        status: 200,
+        headers: delHeaders,
+      }),
+    );
+
+    const res = await PATCH(makePatchReq({ username: "revoked_user" }));
+    expect(res.status).toBe(401);
+    expect(res.headers.getSetCookie()).toHaveLength(0);
+    const body = (await res.json()) as { error: string };
+    expect(body.error).toContain("no longer valid");
   });
 });
