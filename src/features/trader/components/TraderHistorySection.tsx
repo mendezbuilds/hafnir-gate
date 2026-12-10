@@ -25,7 +25,7 @@ interface TraderHistorySectionProps {
 }
 
 const SELECT_CLASS =
-  "rounded-xl border border-white/[0.12] bg-[#0a1318] px-3 py-2 text-xs text-[#f3f7f9] outline-none transition-colors focus:border-[#19e6a2]/50";
+  "rounded-xl border border-white/[0.12] bg-[#0a1318] px-3 py-2 text-base md:text-xs text-[#f3f7f9] outline-none transition-colors focus:border-[#19e6a2]/50";
 
 function TokenAvatar({ item }: { item: TraderHistoryItem }) {
   const label = item.token.symbol ?? item.token.name ?? item.token.address;

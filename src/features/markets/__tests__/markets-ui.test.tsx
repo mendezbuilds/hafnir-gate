@@ -168,4 +168,56 @@ describe("MarketsDiscoveryClient (Spots / Trenches / Perps tabs)", () => {
       expect(screen.getByText("Hyperliquid Perpetual Markets")).toBeInTheDocument();
     });
   });
+
+  it("syncs active tab when initialTab prop changes between Spots and Trenches", async () => {
+    vi.spyOn(globalThis, "fetch").mockResolvedValue(
+      new Response(
+        JSON.stringify({
+          ecosystem: "all",
+          page: 1,
+          limit: 20,
+          totalSpot: 0,
+          spotAssets: [],
+          providerStatus: {
+            robinhood: { status: "live", reason: null },
+            solana: { status: "live", reason: null },
+          },
+          fetchedAt: 1000,
+        }),
+        { status: 200 },
+      ),
+    );
+
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
+    });
+
+    const { rerender } = render(
+      <QueryClientProvider client={qc}>
+        <MarketsDiscoveryClient
+          initialEcosystem="all"
+          initialTab="spots"
+          isAuthenticated={false}
+          initialWatchlist={[]}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByText(/Spot Markets \(Robinhood Chain/i)).toBeInTheDocument();
+
+    rerender(
+      <QueryClientProvider client={qc}>
+        <MarketsDiscoveryClient
+          initialEcosystem="all"
+          initialTab="trenches"
+          isAuthenticated={false}
+          initialWatchlist={[]}
+        />
+      </QueryClientProvider>,
+    );
+
+    await waitFor(() => {
+      expect(screen.getByText("Solana Trenches")).toBeInTheDocument();
+    });
+  });
 });

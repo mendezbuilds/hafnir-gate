@@ -40,7 +40,7 @@ export function Modal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center p-4"
+      className="fixed inset-0 z-50 flex items-center justify-center p-2.5 sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-labelledby={title ? "hafnir-modal-title" : undefined}
@@ -54,7 +54,7 @@ export function Modal({
         variant="elevated"
         padding="lg"
         className={cn(
-          "relative z-10 max-h-[90dvh] w-full max-w-md overflow-y-auto",
+          "relative z-10 max-h-[90dvh] w-full max-w-md overflow-x-hidden overflow-y-auto",
           className,
         )}
       >

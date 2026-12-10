@@ -61,6 +61,16 @@ body {
   -moz-osx-font-smoothing: grayscale;
 }
 
+@layer base {
+  @media (max-width: 767px) {
+    input:not([type="checkbox"]):not([type="radio"]):not([type="range"]),
+    textarea,
+    select {
+      font-size: 16px;
+    }
+  }
+}
+
 /* Deep obsidian backdrop with directional emerald-ice & silver light planes */
 .hafnir-ambient-bg {
   background-color: #020406;

@@ -1,12 +1,13 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter } from "next/navigation";
+import { usePathname, useRouter, useSearchParams } from "next/navigation";
 import {
   Activity,
   ArrowLeftRight,
   Briefcase,
   Coins,
+  Flame,
   History,
   LayoutDashboard,
   PanelLeftClose,
@@ -14,6 +15,7 @@ import {
   PlusCircle,
   Rocket,
   Settings,
+  TrendingUp,
   Trophy,
   UserCircle2,
   Users,
@@ -35,6 +37,8 @@ const NAV_ICONS: Record<NavSectionId, typeof LayoutDashboard> = {
   launchpad: Rocket,
   "create-token": PlusCircle,
   assets: Coins,
+  trenches: Flame,
+  perps: TrendingUp,
   competition: Trophy,
   referrals: Users,
   profile: UserCircle2,
@@ -73,6 +77,8 @@ export function Sidebar({
   wallets = [],
 }: SidebarProps) {
   const pathname = usePathname();
+  const searchParams = useSearchParams();
+  const activeTab = searchParams.get("tab");
   const router = useRouter();
   const { openWalletModal } = useWalletModal();
   const primaryWallet = wallets[0];
@@ -131,7 +137,13 @@ export function Sidebar({
             {PLATFORM_NAV_ITEMS.map((item) => {
               const Icon = NAV_ICONS[item.id];
               const isActive =
-                pathname === item.href || pathname.startsWith(`${item.href}/`);
+                item.id === "assets"
+                  ? pathname === "/assets" && activeTab !== "trenches" && activeTab !== "perps"
+                  : item.id === "trenches"
+                    ? pathname === "/assets" && activeTab === "trenches"
+                    : item.id === "perps"
+                      ? pathname === "/perps" || (pathname === "/assets" && activeTab === "perps")
+                      : pathname === item.href || pathname.startsWith(`${item.href}/`);
 
               return (
                 <Link
@@ -162,7 +174,16 @@ export function Sidebar({
                         : "text-[#5d707b] group-hover:text-[#cfdce3]",
                     )}
                   />
-                  {!isCompact ? <span>{item.label}</span> : null}
+                  {!isCompact ? (
+                    <span className="flex flex-1 items-center justify-between gap-2">
+                      <span>{item.label}</span>
+                      {item.badge ? (
+                        <span className="rounded-md border border-white/[0.12] bg-white/[0.04] px-1.5 py-0.5 font-mono text-[9px] uppercase tracking-wider text-[#96aab6]">
+                          {item.badge}
+                        </span>
+                      ) : null}
+                    </span>
+                  ) : null}
                 </Link>
               );
             })}

@@ -45,7 +45,7 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
           ref={ref}
           id={inputId}
           className={cn(
-            "w-full bg-transparent text-sm text-[#f4f8fa] placeholder:text-[#5e727e] focus:outline-none",
+            "w-full bg-transparent text-base md:text-sm text-[#f4f8fa] placeholder:text-[#5e727e] focus:outline-none",
             className,
           )}
           {...props}

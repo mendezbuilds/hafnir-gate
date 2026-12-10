@@ -260,7 +260,7 @@ export function OhlcCandlestickChart({
               value={assetOrPool}
               onChange={(e) => onSelectPool(e.target.value)}
               aria-label="Select liquidity pool"
-              className="max-w-[210px] truncate rounded-lg border border-white/[0.1] bg-[#0a1317] px-2 py-1 font-mono text-[11px] text-[#d2e2eb] outline-none"
+              className="max-w-[210px] truncate rounded-lg border border-white/[0.1] bg-[#0a1317] px-2 py-1 font-mono text-base md:text-[11px] text-[#d2e2eb] outline-none"
             >
               {pools.map((p) => (
                 <option key={p.poolAddress} value={p.poolAddress}>

@@ -275,7 +275,7 @@ export function TrenchesSection({
                   step="0.1"
                   value={buyAmountSol}
                   onChange={(e) => setBuyAmountSol(e.target.value)}
-                  className="w-20 rounded-lg border border-white/[0.1] bg-[#0a1317] px-2 py-1 font-mono text-xs text-[#f4f8fa]"
+                  className="w-20 rounded-lg border border-white/[0.1] bg-[#0a1317] px-2 py-1 font-mono text-base md:text-xs text-[#f4f8fa]"
                 />
               </label>
               <label className="flex items-center gap-2 cursor-pointer">
@@ -424,7 +424,7 @@ export function TrenchesSection({
               value={search}
               onChange={(e) => setSearch(e.target.value)}
               placeholder="Filter Solana tokens..."
-              className="pl-8 text-xs"
+              className="pl-8 text-base md:text-xs"
               aria-label="Filter Trenches tokens"
             />
           </div>
@@ -443,7 +443,7 @@ export function TrenchesSection({
               value={mintInput}
               onChange={(e) => setMintInput(e.target.value)}
               placeholder="Paste SPL mint address for bonding-curve PDA..."
-              className="font-mono text-xs"
+              className="font-mono text-base md:text-xs"
               aria-label="Inspect Solana SPL mint"
             />
             <button

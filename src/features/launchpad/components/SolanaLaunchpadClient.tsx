@@ -213,7 +213,7 @@ export function SolanaLaunchpadClient() {
                 value={mintInput}
                 onChange={(e) => setMintInput(e.target.value)}
                 placeholder="Paste SPL token mint address..."
-                className="pl-9 font-mono text-xs"
+                className="pl-9 font-mono text-base md:text-xs"
                 aria-label="Solana SPL mint address"
               />
             </div>
@@ -272,11 +272,11 @@ export function SolanaLaunchpadClient() {
           {activeMint ? (
             <GlassPanel padding="lg" className="flex flex-col gap-4">
               <div className="flex flex-wrap items-center justify-between gap-2">
-                <div>
+                <div className="min-w-0">
                   <h3 className="text-sm font-semibold text-[#f4f8fa]">
                     SPL Mint Inspection
                   </h3>
-                  <p className="font-mono text-xs text-[#8fa3ae]">
+                  <p className="break-all font-mono text-xs text-[#8fa3ae]">
                     {activeMint}
                   </p>
                 </div>
@@ -389,11 +389,11 @@ export function SolanaLaunchpadClient() {
                     className="flex flex-col gap-2"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div>
-                        <p className="text-sm font-semibold text-[#f4f8fa]">
+                      <div className="min-w-0">
+                        <p className="truncate text-sm font-semibold text-[#f4f8fa]">
                           {asset.symbol}
                         </p>
-                        <p className="text-[11px] text-[#8fa3ae]">
+                        <p className="truncate text-[11px] text-[#8fa3ae]">
                           {asset.name}
                         </p>
                       </div>

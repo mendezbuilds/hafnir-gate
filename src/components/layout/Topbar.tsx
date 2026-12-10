@@ -137,7 +137,7 @@ export function Topbar({
             onChange={(e) => setQuickQuery(e.target.value)}
             placeholder="Search tokens or markets..."
             aria-label="Quick market search"
-            className="w-44 bg-transparent text-xs text-[#f4f8fa] placeholder:text-[#5e727e] focus:outline-none"
+            className="w-44 bg-transparent text-base md:text-xs text-[#f4f8fa] placeholder:text-[#5e727e] focus:outline-none"
           />
         </form>
 

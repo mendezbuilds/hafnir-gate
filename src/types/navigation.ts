@@ -6,6 +6,8 @@ export type NavSectionId =
   | "launchpad"
   | "create-token"
   | "assets"
+  | "trenches"
+  | "perps"
   | "competition"
   | "referrals"
   | "profile"

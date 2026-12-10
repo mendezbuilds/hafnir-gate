@@ -92,9 +92,15 @@ export function MarketsDiscoveryClient({
     isSaving,
   } = useGlobalNetwork(initialEcosystem);
 
-  const [activeTab, setActiveTab] = useState<AssetsTab>(
-    initialTab ?? (initialEcosystem === "hyperliquid" ? "perps" : "spots"),
-  );
+  const defaultTab: AssetsTab =
+    initialTab ?? (initialEcosystem === "hyperliquid" ? "perps" : "spots");
+  const [activeTab, setActiveTab] = useState<AssetsTab>(defaultTab);
+  const [prevInitialTab, setPrevInitialTab] = useState(initialTab);
+
+  if (initialTab !== prevInitialTab) {
+    setPrevInitialTab(initialTab);
+    setActiveTab(defaultTab);
+  }
   const spotEcosystem: EcosystemId =
     activeNetwork === "robinhood" || activeNetwork === "solana"
       ? activeNetwork
@@ -389,8 +395,8 @@ export function MarketsDiscoveryClient({
               onChange={handleSpotEcosystemChange}
             />
 
-            <div className="flex flex-wrap items-center gap-3 border-t border-white/[0.06] pt-4">
-              <div className="relative min-w-[220px] flex-1">
+            <div className="flex flex-col gap-3 border-t border-white/[0.06] pt-4 sm:flex-row sm:flex-wrap sm:items-center">
+              <div className="relative min-w-0 w-full sm:min-w-[220px] sm:flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#5e727e]" />
                 <Input
                   value={spotSearch}
@@ -412,7 +418,7 @@ export function MarketsDiscoveryClient({
                   )
                 }
                 aria-label="Sort spot assets"
-                className="rounded-xl border border-white/[0.1] bg-[#0a1317] px-3 py-2 text-xs text-[#d2e2eb] outline-none"
+                className="rounded-xl border border-white/[0.1] bg-[#0a1317] px-3 py-2 text-base md:text-xs text-[#d2e2eb] outline-none"
               >
                 <option value="volume">Sort: 24h Volume</option>
                 <option value="liquidity">Sort: Liquidity</option>
@@ -685,12 +691,20 @@ export function MarketsDiscoveryClient({
                 <h3 className="text-sm font-semibold text-[#f4f8fa]">
                   Hyperliquid Perpetual Markets
                 </h3>
-                <Badge variant="silver">Read-Only · Perps</Badge>
+                <Badge variant="silver">Coming Soon · Read-Only</Badge>
               </div>
             </div>
 
-            <div className="flex flex-wrap items-center gap-3">
-              <div className="relative min-w-[220px] flex-1">
+            <div className="flex items-start gap-2 rounded-xl border border-[#19e6a2]/25 bg-[#19e6a2]/[0.06] px-3 py-2.5 text-xs text-[#c8d6de]">
+              <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-[#84fbe0]" />
+              <span>
+                Perpetuals trading is currently unavailable (coming soon). Market
+                data below is read-only.
+              </span>
+            </div>
+
+            <div className="flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
+              <div className="relative min-w-0 w-full sm:min-w-[220px] sm:flex-1">
                 <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#5e727e]" />
                 <Input
                   value={perpSearch}
@@ -714,7 +728,7 @@ export function MarketsDiscoveryClient({
                   )
                 }
                 aria-label="Sort perpetual markets"
-                className="rounded-xl border border-white/[0.1] bg-[#0a1317] px-3 py-2 text-xs text-[#d2e2eb] outline-none"
+                className="rounded-xl border border-white/[0.1] bg-[#0a1317] px-3 py-2 text-base md:text-xs text-[#d2e2eb] outline-none"
               >
                 <option value="volume">Sort: 24h Volume</option>
                 <option value="oi">Sort: Open Interest</option>

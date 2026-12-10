@@ -136,48 +136,59 @@ export function MarketDetailModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-center justify-center bg-black/75 p-4 backdrop-blur-sm"
+      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-2 backdrop-blur-sm sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Market instrument details"
     >
-      <div className="max-h-[90vh] w-full max-w-4xl overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#081014]/95 p-5 shadow-2xl">
+      <div className="max-h-[92dvh] w-full max-w-4xl overflow-x-hidden overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#081014]/95 p-4 shadow-2xl sm:max-h-[90dvh] sm:p-5">
         {/* Header */}
-        <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/[0.08] pb-4">
-          <div className="flex flex-col gap-1.5">
-            <div className="flex flex-wrap items-center gap-2">
-              <h2 className="text-xl font-semibold text-[#f4f8fa]">
-                {spot
-                  ? `${spot.name} (${spot.symbol})`
-                  : `${perp!.symbol}-PERP`}
-              </h2>
-              <Badge variant={spot ? "emerald" : "silver"}>
-                {spot
-                  ? spot.network === "robinhood"
-                    ? "Robinhood Chain"
-                    : "Solana Spot"
-                  : "Hyperliquid Perp"}
-              </Badge>
-              {spot?.dexId ? (
-                <Badge variant="neutral">{spot.dexId}</Badge>
-              ) : null}
-              {perp ? (
-                <Badge variant={perp.isActive ? "positive" : "warning"}>
-                  {perp.isActive ? `${perp.maxLeverage}x Max` : "Delisted"}
+        <div className="flex flex-col gap-3 border-b border-white/[0.08] pb-4 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
+          <div className="flex min-w-0 flex-1 flex-col gap-1.5">
+            <div className="flex items-start justify-between gap-2 sm:justify-start">
+              <div className="flex min-w-0 flex-wrap items-center gap-2">
+                <h2 className="break-words text-lg font-semibold text-[#f4f8fa] sm:text-xl">
+                  {spot
+                    ? `${spot.name} (${spot.symbol})`
+                    : `${perp!.symbol}-PERP`}
+                </h2>
+                <Badge variant={spot ? "emerald" : "silver"}>
+                  {spot
+                    ? spot.network === "robinhood"
+                      ? "Robinhood Chain"
+                      : "Solana Spot"
+                    : "Hyperliquid Perp"}
                 </Badge>
-              ) : null}
+                {spot?.dexId ? (
+                  <Badge variant="neutral">{spot.dexId}</Badge>
+                ) : null}
+                {perp ? (
+                  <Badge variant={perp.isActive ? "positive" : "warning"}>
+                    {perp.isActive ? `${perp.maxLeverage}x Max` : "Delisted"}
+                  </Badge>
+                ) : null}
+              </div>
+
+              <button
+                type="button"
+                onClick={onClose}
+                aria-label="Close detail view mobile"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/[0.12] bg-white/[0.04] text-[#96aab6] hover:text-[#f4f8fa] sm:hidden cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
             </div>
 
             {spot ? (
-              <div className="flex items-center gap-2 font-mono text-xs text-[#8fa3ae]">
-                <span className="truncate max-w-[340px] sm:max-w-none">
+              <div className="flex flex-wrap items-center gap-2 font-mono text-xs text-[#8fa3ae]">
+                <span className="min-w-0 break-all sm:break-normal">
                   {spot.address}
                 </span>
                 <button
                   type="button"
                   onClick={() => void handleCopyAddress(spot.address)}
                   aria-label="Copy contract address"
-                  className="inline-flex items-center gap-1 rounded-md border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-[11px] text-[#c8d6de] hover:text-[#f4f8fa] cursor-pointer"
+                  className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/[0.1] bg-white/[0.04] px-2 py-0.5 text-[11px] text-[#c8d6de] hover:text-[#f4f8fa] cursor-pointer"
                 >
                   {copied ? (
                     <>
@@ -193,14 +204,14 @@ export function MarketDetailModal({
                 </button>
               </div>
             ) : (
-              <p className="font-mono text-xs text-[#8fa3ae]">
+              <p className="break-words font-mono text-xs text-[#8fa3ae]">
                 Canonical ID: {perp!.canonicalId} · Size Decimals:{" "}
                 {perp!.szDecimals}
               </p>
             )}
           </div>
 
-          <div className="flex items-center gap-2">
+          <div className="flex shrink-0 items-center gap-2">
             {isAuthenticated ? (
               <button
                 type="button"
@@ -230,7 +241,7 @@ export function MarketDetailModal({
               type="button"
               onClick={onClose}
               aria-label="Close detail view"
-              className="inline-flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.12] bg-white/[0.04] text-[#96aab6] hover:text-[#f4f8fa] cursor-pointer"
+              className="hidden h-8 w-8 items-center justify-center rounded-full border border-white/[0.12] bg-white/[0.04] text-[#96aab6] hover:text-[#f4f8fa] sm:inline-flex cursor-pointer"
             >
               <X className="h-4 w-4" />
             </button>
@@ -345,7 +356,7 @@ export function MarketDetailModal({
                 {formatUsd(perp!.openInterestUsd)}
               </p>
             </GlassPanel>
-            <GlassPanel variant="nested" padding="sm">
+            <GlassPanel variant="nested" padding="sm" className="col-span-2 sm:col-span-1">
               <p className="font-mono text-[10px] uppercase tracking-wider text-[#5e727e]">
                 24h Volume
               </p>
@@ -388,12 +399,12 @@ export function MarketDetailModal({
         {/* Spot Pool Breakdown + Bonding Curve OR Perp Order Book */}
         {spot ? (
           <div className="mt-5 grid grid-cols-1 gap-4 lg:grid-cols-2">
-            <GlassPanel variant="nested" padding="md">
+            <GlassPanel variant="nested" padding="md" className="min-w-0">
               <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#96aab6]">
                 Liquidity Pools ({spotDetail?.pools.length ?? 0})
               </h3>
               {spotDetail?.rpcDetails ? (
-                <p className="mt-1 font-mono text-[11px] text-[#8fa3ae]">
+                <p className="mt-1 break-words font-mono text-[11px] text-[#8fa3ae]">
                   RPC Supply: {spotDetail.rpcDetails.totalSupplyFormatted}{" "}
                   {spotDetail.rpcDetails.symbol} ({spotDetail.rpcDetails.decimals}{" "}
                   decimals)
@@ -403,13 +414,13 @@ export function MarketDetailModal({
                 {(spotDetail?.pools ?? []).slice(0, 4).map((p) => (
                   <div
                     key={p.poolAddress}
-                    className="flex items-center justify-between rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-xs"
+                    className="flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-xs"
                   >
-                    <div>
+                    <div className="min-w-0">
                       <p className="font-medium text-[#f4f8fa]">
                         {p.baseAsset.symbol}/{p.quoteAsset.symbol}
                       </p>
-                      <p className="font-mono text-[10px] text-[#5e727e]">
+                      <p className="truncate font-mono text-[10px] text-[#5e727e]">
                         {p.dexId} · {p.poolAddress.slice(0, 8)}...
                       </p>
                     </div>
@@ -422,7 +433,7 @@ export function MarketDetailModal({
                   </div>
                 ))}
                 {(spotDetail?.pools ?? []).length === 0 ? (
-                  <p className="text-xs text-[#5e727e]">
+                  <p className="break-all text-xs text-[#5e727e]">
                     {spot.primaryPoolAddress
                       ? `Primary Pool: ${spot.primaryPoolAddress}`
                       : "No pools indexed yet."}
@@ -580,7 +591,7 @@ export function MarketDetailModal({
                       </span>
                     </div>
                     {verification.quote.routeLabels.length > 0 ? (
-                      <div className="truncate text-[11px] text-[#84fbe0]">
+                      <div className="break-words text-[11px] text-[#84fbe0]">
                         DEXs: {verification.quote.routeLabels.join(" → ")}
                       </div>
                     ) : verification.quote.reason ? (

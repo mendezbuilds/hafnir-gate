@@ -4,11 +4,11 @@ import Link from "next/link";
 import { usePathname, useSearchParams } from "next/navigation";
 import {
   ArrowLeftRight,
-  Briefcase,
   Coins,
   Flame,
   LayoutDashboard,
   MoreHorizontal,
+  TrendingUp,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -35,10 +35,13 @@ export function MobileDock({ onOpenMenu }: MobileDockProps) {
     },
     {
       id: "assets",
-      label: "Markets",
+      label: "Spots",
       href: "/assets",
       icon: Coins,
-      active: pathname === "/assets" && activeTab !== "trenches",
+      active:
+        pathname === "/assets" &&
+        activeTab !== "trenches" &&
+        activeTab !== "perps",
     },
     {
       id: "trenches",
@@ -48,18 +51,20 @@ export function MobileDock({ onOpenMenu }: MobileDockProps) {
       active: pathname === "/assets" && activeTab === "trenches",
     },
     {
+      id: "perps",
+      label: "Perps",
+      href: "/perps",
+      icon: TrendingUp,
+      active:
+        pathname === "/perps" ||
+        (pathname === "/assets" && activeTab === "perps"),
+    },
+    {
       id: "trade",
       label: "Trade",
       href: "/trade",
       icon: ArrowLeftRight,
       active: pathname === "/trade",
-    },
-    {
-      id: "portfolio",
-      label: "Portfolio",
-      href: "/portfolio",
-      icon: Briefcase,
-      active: pathname === "/portfolio",
     },
   ] as const;
 
@@ -82,7 +87,7 @@ export function MobileDock({ onOpenMenu }: MobileDockProps) {
               key={item.id}
               href={item.href}
               className={cn(
-                "group flex min-w-[48px] flex-col items-center gap-1 py-1 text-[10px] font-medium transition-all duration-200",
+                "group flex min-w-0 flex-1 flex-col items-center gap-1 py-1 text-[10px] font-medium transition-all duration-200",
                 item.active ? "text-[#84fbe0]" : "text-[#96aab6] hover:text-[#f4f8fa]",
               )}
             >
@@ -105,7 +110,7 @@ export function MobileDock({ onOpenMenu }: MobileDockProps) {
           type="button"
           onClick={onOpenMenu}
           aria-label="More navigation"
-          className="group flex min-w-[48px] flex-col items-center gap-1 py-1 text-[10px] font-medium text-[#96aab6] transition-all duration-200 hover:text-[#f4f8fa] cursor-pointer"
+          className="group flex min-w-0 flex-1 flex-col items-center gap-1 py-1 text-[10px] font-medium text-[#96aab6] transition-all duration-200 hover:text-[#f4f8fa] cursor-pointer"
         >
           <span className="flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.08] bg-white/[0.03] text-[#92a7b3] transition-all duration-200 group-hover:border-[#19e6a2]/35 group-hover:text-[#84fbe0]">
             <MoreHorizontal className="h-3.5 w-3.5 shrink-0" />

@@ -147,7 +147,7 @@ export function MultiChainTradeTerminal({
           onChange={(e) => setPairSearch(e.target.value)}
           placeholder="Search token..."
           aria-label="Search terminal markets"
-          className="w-full bg-transparent text-xs text-[#f4f8fa] placeholder:text-[#5e727e] focus:outline-none"
+          className="w-full bg-transparent text-base md:text-xs text-[#f4f8fa] placeholder:text-[#5e727e] focus:outline-none"
         />
       </div>
 

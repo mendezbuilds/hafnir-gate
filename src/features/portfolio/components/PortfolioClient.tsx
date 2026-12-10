@@ -210,7 +210,55 @@ export function PortfolioClient({
                 wallet from the topbar or Settings to view balances.
               </div>
             ) : (
-              <div className="overflow-x-auto">
+              <>
+                {/* Mobile Wallet Holdings Cards (< md) */}
+                <div className="flex flex-col divide-y divide-white/[0.06] md:hidden">
+                  {filteredWallets.map((w) => (
+                    <div
+                      key={`m-${w.walletId}`}
+                      className="flex flex-col gap-2.5 p-4"
+                    >
+                      <div className="flex items-start justify-between gap-2">
+                        <div className="flex min-w-0 items-center gap-2.5">
+                          <TokenIcon symbol={w.nativeSymbol} size="sm" />
+                          <div className="min-w-0">
+                            <p className="truncate text-sm font-semibold text-[#f4f8fa]">
+                              {w.chainName} ({w.nativeSymbol})
+                            </p>
+                            <p className="text-[11px] capitalize text-[#5e727e]">
+                              {w.chainFamily} · {w.walletProvider}
+                            </p>
+                          </div>
+                        </div>
+                        <div className="shrink-0 text-right font-mono tabular-nums">
+                          <p className="text-sm font-semibold text-[#f4f8fa]">
+                            {hideBalances
+                              ? "••••"
+                              : w.balanceFormatted !== null
+                                ? `${w.balanceFormatted} ${w.nativeSymbol}`
+                                : "Unavailable"}
+                          </p>
+                          <p className="text-[11px] text-[#96aab6]">
+                            {hideBalances
+                              ? "••••"
+                              : w.usdValue !== null
+                                ? `$${w.usdValue.toLocaleString("en-US", {
+                                    minimumFractionDigits: 2,
+                                    maximumFractionDigits: 2,
+                                  })}`
+                                : "—"}
+                          </p>
+                        </div>
+                      </div>
+                      <p className="truncate font-mono text-[11px] text-[#8fa3ae]">
+                        {shortenAddress(w.address)}
+                      </p>
+                    </div>
+                  ))}
+                </div>
+
+                {/* Tablet & Desktop Holdings Table (md+) */}
+                <div className="hidden overflow-x-auto md:block">
                 <table className="w-full text-left text-xs">
                   <thead>
                     <tr className="border-b border-white/[0.07] font-mono text-[10px] uppercase tracking-[0.14em] text-[#5e727e]">
@@ -264,6 +312,7 @@ export function PortfolioClient({
                   </tbody>
                 </table>
               </div>
+              </>
             )}
           </GlassPanel>
         </>
