@@ -12,6 +12,7 @@ import {
   Zap,
 } from "lucide-react";
 import { useMemo, useState } from "react";
+import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, GlassPanel, Input } from "@/components/ui";
 import { JupiterSwapPanel } from "@/features/trading/components/JupiterSwapPanel";
 import type {
@@ -628,9 +629,16 @@ export function TrenchesSection({
                             }`}
                           >
                             <div className="flex items-center justify-between gap-2">
-                              <span className="truncate font-semibold text-[#f4f8fa]">
-                                {asset.symbol}
-                              </span>
+                              <div className="flex min-w-0 items-center gap-1.5">
+                                <TokenImage
+                                  src={asset.metadata?.logoUrl}
+                                  alt={asset.symbol}
+                                  size="xs"
+                                />
+                                <span className="truncate font-semibold text-[#f4f8fa]">
+                                  {asset.symbol}
+                                </span>
+                              </div>
                               <span className="font-mono text-[11px] text-[#f4f8fa] tabular-nums">
                                 {formatUsd(asset.priceUsd)}
                               </span>
@@ -710,6 +718,11 @@ export function TrenchesSection({
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
                         <div className="flex flex-wrap items-center gap-1.5">
+                          <TokenImage
+                            src={asset.metadata?.logoUrl}
+                            alt={asset.symbol}
+                            size="xs"
+                          />
                           <span className="text-sm font-semibold text-[#f4f8fa]">
                             {asset.symbol}
                           </span>

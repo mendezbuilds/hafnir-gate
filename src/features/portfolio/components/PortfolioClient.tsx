@@ -10,7 +10,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useState } from "react";
-import { TokenIcon } from "@/components/brand/TokenIcon";
+import { TokenImage } from "@/components/brand/TokenImage";
 import { NetworkUnavailableNotice } from "@/components/layout/NetworkUnavailableNotice";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { Badge, Button, GlassPanel, Sparkline } from "@/components/ui";
@@ -220,7 +220,7 @@ export function PortfolioClient({
                     >
                       <div className="flex items-start justify-between gap-2">
                         <div className="flex min-w-0 items-center gap-2.5">
-                          <TokenIcon symbol={w.nativeSymbol} size="sm" />
+                          <TokenImage src={null} alt={w.nativeSymbol} size="sm" />
                           <div className="min-w-0">
                             <p className="truncate text-sm font-semibold text-[#f4f8fa]">
                               {w.chainName} ({w.nativeSymbol})
@@ -276,7 +276,7 @@ export function PortfolioClient({
                       >
                         <td className="px-5 py-3.5">
                           <div className="flex items-center gap-3">
-                            <TokenIcon symbol={w.nativeSymbol} size="sm" />
+                            <TokenImage src={null} alt={w.nativeSymbol} size="sm" />
                             <div>
                               <p className="text-sm font-semibold text-[#f4f8fa]">
                                 {w.chainName} ({w.nativeSymbol})

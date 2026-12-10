@@ -23,6 +23,7 @@ import {
   useSendTransaction,
   useSwitchChain,
 } from "wagmi";
+import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, Button, GlassPanel, Input } from "@/components/ui";
 import { useOptionalWalletModal } from "@/features/wallet/components/WalletModalContext";
 import { requestEvmChainSwitch } from "@/features/wallet/lib/switch-evm-chain";
@@ -812,6 +813,7 @@ export function RobinhoodSwapPanel({
     <GlassPanel variant="nested" padding="md" className="flex flex-col gap-3">
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex items-center gap-2">
+          <TokenImage src={asset.metadata?.logoUrl} alt={asset.symbol} size="xs" />
           <ArrowDownUp className="h-4 w-4 text-[#19e6a2]" />
           <span className="text-sm font-semibold text-[#f4f8fa]">
             Robinhood Chain Swap ({asset.symbol})

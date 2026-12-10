@@ -1,6 +1,7 @@
 "use client";
 
 import { ChevronLeft, ChevronRight, ExternalLink, Filter } from "lucide-react";
+import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, Button, GlassPanel } from "@/components/ui";
 import type {
   TraderHistoryItem,
@@ -28,27 +29,13 @@ const SELECT_CLASS =
   "rounded-xl border border-white/[0.12] bg-[#0a1318] px-3 py-2 text-base md:text-xs text-[#f3f7f9] outline-none transition-colors focus:border-[#19e6a2]/50";
 
 function TokenAvatar({ item }: { item: TraderHistoryItem }) {
-  const label = item.token.symbol ?? item.token.name ?? item.token.address;
-  const initial = label.slice(0, 2).toUpperCase();
-
-  if (item.token.logoUrl) {
-    return (
-      // eslint-disable-next-line @next/next/no-img-element
-      <img
-        src={item.token.logoUrl}
-        alt={item.token.symbol ?? item.token.address}
-        className="h-8 w-8 shrink-0 rounded-full border border-white/[0.12] object-cover"
-      />
-    );
-  }
-
   return (
-    <div
-      aria-hidden="true"
-      className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full border border-white/[0.12] bg-white/[0.05] font-mono text-[11px] font-semibold text-[#c8d6de]"
-    >
-      {initial}
-    </div>
+    <TokenImage
+      src={item.token.logoUrl}
+      alt={item.token.symbol ?? item.token.address}
+      size="sm"
+      className="h-8 w-8"
+    />
   );
 }
 

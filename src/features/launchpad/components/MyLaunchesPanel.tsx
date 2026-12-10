@@ -18,6 +18,56 @@ function statusBadgeVariant(status: string) {
   return "neutral";
 }
 
+export function resolveLaunchMarketDestination(
+  launch: Pick<
+    NativeLaunchRecord,
+    | "network"
+    | "tokenMintAddress"
+    | "launchProvider"
+    | "launchMechanism"
+    | "launchStatus"
+  >,
+): { href: string; label: "View in Spots" | "View in Trenches" } | null {
+  if (
+    launch.launchStatus === "draft" ||
+    launch.launchStatus === "awaiting_signature" ||
+    launch.launchStatus === "failed"
+  ) {
+    return null;
+  }
+
+  const isMainnet =
+    launch.network === "solana" || launch.network === "robinhood";
+  const isGraduatedOrInstant =
+    launch.launchStatus === "graduated" ||
+    (launch.launchStatus === "confirmed" &&
+      (launch.launchProvider === "raydium_cpmm" ||
+        launch.launchProvider === "uniswap_v3"));
+
+  if (isMainnet && isGraduatedOrInstant) {
+    return {
+      href: `/assets?q=${encodeURIComponent(launch.tokenMintAddress)}`,
+      label: "View in Spots",
+    };
+  }
+
+  const isBondingCurve =
+    launch.launchProvider === "meteora_dbc" ||
+    launch.launchMechanism === "bonding_curve";
+  if (
+    isBondingCurve &&
+    launch.launchStatus !== "graduated" &&
+    (launch.network === "solana" || launch.network === "solana-devnet")
+  ) {
+    return {
+      href: "/trenches",
+      label: "View in Trenches",
+    };
+  }
+
+  return null;
+}
+
 export function MyLaunchesPanel({
   onSelectCreate,
 }: {
@@ -68,21 +118,23 @@ export function MyLaunchesPanel({
           Launch your first Solana token via Instant Liquidity Pool or Bonding
           Curve to track confirmation and catalog verification here.
         </p>
-        <button
-          type="button"
+        <Link
+          href="/create-token"
           onClick={onSelectCreate}
           className="inline-flex items-center gap-2 rounded-xl border border-[#19e6a2]/40 bg-[#19e6a2]/16 px-4 py-2 text-xs font-semibold text-[#84fbe0] hover:bg-[#19e6a2]/22 cursor-pointer"
         >
           <Rocket className="h-3.5 w-3.5" />
           Create Token
-        </button>
+        </Link>
       </GlassPanel>
     );
   }
 
   return (
     <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
-      {launches.map((launch) => (
+      {launches.map((launch) => {
+        const destination = resolveLaunchMarketDestination(launch);
+        return (
         <GlassPanel
           key={launch.id}
           padding="md"
@@ -149,18 +201,18 @@ export function MyLaunchesPanel({
               </a>
             ) : null}
 
-            {(launch.network === "solana" || launch.network === "robinhood") &&
-            launch.launchStatus === "confirmed" ? (
+            {destination ? (
               <Link
-                href={`/markets/${launch.network}/${launch.tokenMintAddress}`}
+                href={destination.href}
                 className="inline-flex items-center gap-1 rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/12 px-2.5 py-1 text-[11px] font-medium text-[#84fbe0]"
               >
-                Open Market Page
+                {destination.label}
               </Link>
             ) : null}
           </div>
         </GlassPanel>
-      ))}
+        );
+      })}
     </div>
   );
 }

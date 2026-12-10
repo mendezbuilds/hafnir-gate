@@ -164,6 +164,7 @@ export function mapCatalogAssetToSpotAsset(row: MarketAssetRow): SpotAsset {
     liquidityUsd: row.liquidityUsd,
     volume24hUsd: row.volume24hUsd,
     change24hPct: row.change24hPct,
+    graduated: row.graduated,
     bondingCurve:
       row.origin === "pumpfun" || row.bondingCurveProgressPct !== null
         ? {

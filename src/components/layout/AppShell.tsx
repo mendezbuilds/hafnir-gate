@@ -1,7 +1,7 @@
 "use client";
 
 import { Suspense, useState, type ReactNode } from "react";
-import { usePathname, useSearchParams } from "next/navigation";
+import { usePathname } from "next/navigation";
 import type { AuthenticatedUser } from "@/lib/auth/session";
 import { GlobalNetworkProvider } from "@/features/network/NetworkContext";
 import { PLATFORM_NAV_ITEMS } from "@/lib/navigation";
@@ -41,21 +41,10 @@ export function AppShell({ children, user, wallets = [] }: AppShellProps) {
   const [mobileOpen, setMobileOpen] = useState(false);
   const [sidebarCollapsed, setSidebarCollapsed] = useState(false);
   const pathname = usePathname();
-  const searchParams = useSearchParams();
-  const activeTab = searchParams.get("tab");
 
-  const currentSection = PLATFORM_NAV_ITEMS.find((item) => {
-    if (item.id === "assets") {
-      return pathname === "/assets" && activeTab !== "trenches" && activeTab !== "perps";
-    }
-    if (item.id === "trenches") {
-      return pathname === "/assets" && activeTab === "trenches";
-    }
-    if (item.id === "perps") {
-      return pathname === "/perps" || (pathname === "/assets" && activeTab === "perps");
-    }
-    return pathname === item.href || pathname.startsWith(`${item.href}/`);
-  });
+  const currentSection = PLATFORM_NAV_ITEMS.find(
+    (item) => pathname === item.href || pathname.startsWith(`${item.href}/`),
+  );
 
   const title = currentSection?.label ?? "HAFNIR";
   const subtitle = currentSection

@@ -68,6 +68,7 @@ export interface SpotAsset {
   liquidityUsd: number | null;
   volume24hUsd: number | null;
   change24hPct: number | null;
+  graduated?: boolean | null;
   bondingCurve?: BondingCurveState | null;
   verificationSummary?: {
     verificationStatus: string;

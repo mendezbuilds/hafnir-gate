@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
+  isConfirmedGraduatedSpotAsset,
   marketDataEngine,
   type MarketResult,
   type PerpMarket,
@@ -26,6 +27,10 @@ const querySchema = z.object({
     .default("volume"),
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(60).default(24),
+  graduatedOnly: z
+    .enum(["true", "false"])
+    .transform((v) => v === "true")
+    .optional(),
 });
 
 export interface EcosystemProviderStatus {
@@ -45,6 +50,7 @@ export async function GET(request: NextRequest) {
     sort: sp.get("sort") ?? undefined,
     page: sp.get("page") ?? undefined,
     limit: sp.get("limit") ?? undefined,
+    graduatedOnly: sp.get("graduatedOnly") ?? undefined,
   });
 
   if (!parsed.success) {
@@ -54,8 +60,17 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const { ecosystem, q, kind, minLiquidity, minVolume, sort, page, limit } =
-    parsed.data;
+  const {
+    ecosystem,
+    q,
+    kind,
+    minLiquidity,
+    minVolume,
+    sort,
+    page,
+    limit,
+    graduatedOnly,
+  } = parsed.data;
 
   const needRobinhood =
     (ecosystem === "all" || ecosystem === "robinhood") && kind !== "perp";
@@ -157,7 +172,7 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  const spotList = Array.from(spotMap.values()).sort((a, b) => {
+  const sortedSpots = Array.from(spotMap.values()).sort((a, b) => {
     switch (sort) {
       case "liquidity":
         return (b.liquidityUsd ?? -1) - (a.liquidityUsd ?? -1);
@@ -170,6 +185,10 @@ export async function GET(request: NextRequest) {
         return (b.volume24hUsd ?? -1) - (a.volume24hUsd ?? -1);
     }
   });
+
+  const spotList = graduatedOnly
+    ? sortedSpots.filter(isConfirmedGraduatedSpotAsset)
+    : sortedSpots;
 
   // Deduplicate perp markets by canonicalId
   const perpMap = new Map<string, PerpMarket>();

@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import {
   Activity,
   ArrowLeftRight,
@@ -77,8 +77,6 @@ export function Sidebar({
   wallets = [],
 }: SidebarProps) {
   const pathname = usePathname();
-  const searchParams = useSearchParams();
-  const activeTab = searchParams.get("tab");
   const router = useRouter();
   const { openWalletModal } = useWalletModal();
   const primaryWallet = wallets[0];
@@ -137,13 +135,7 @@ export function Sidebar({
             {PLATFORM_NAV_ITEMS.map((item) => {
               const Icon = NAV_ICONS[item.id];
               const isActive =
-                item.id === "assets"
-                  ? pathname === "/assets" && activeTab !== "trenches" && activeTab !== "perps"
-                  : item.id === "trenches"
-                    ? pathname === "/assets" && activeTab === "trenches"
-                    : item.id === "perps"
-                      ? pathname === "/perps" || (pathname === "/assets" && activeTab === "perps")
-                      : pathname === item.href || pathname.startsWith(`${item.href}/`);
+                pathname === item.href || pathname.startsWith(`${item.href}/`);
 
               return (
                 <Link

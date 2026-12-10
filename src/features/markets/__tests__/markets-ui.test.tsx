@@ -1,8 +1,15 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { TokenImage } from "@/components/brand/TokenImage";
+import { resolveLaunchMarketDestination } from "@/features/launchpad/components/MyLaunchesPanel";
 import { EcosystemSelector } from "@/features/markets/components/EcosystemSelector";
 import { MarketsDiscoveryClient } from "@/features/markets/components/MarketsDiscoveryClient";
+import { TrenchesPageClient } from "@/features/markets/components/TrenchesPageClient";
+import {
+  isConfirmedGraduatedSpotAsset,
+  resolveLaunchpadAssetDestination,
+} from "@/lib/market-engine";
 
 describe("EcosystemSelector", () => {
   it("renders all ecosystems and triggers onChange and onSaveDefault without reloading", () => {
@@ -30,55 +37,38 @@ describe("EcosystemSelector", () => {
     fireEvent.click(screen.getByText("Set as Default"));
     expect(onSaveDefault).toHaveBeenCalledWith("solana");
   });
+
+  it("hides Hyperliquid when spotOnly is enabled", () => {
+    render(
+      <EcosystemSelector
+        value="all"
+        spotOnly
+        onChange={vi.fn()}
+      />,
+    );
+
+    expect(screen.getByText("All Markets")).toBeInTheDocument();
+    expect(screen.getByText("Robinhood Chain")).toBeInTheDocument();
+    expect(screen.getByText("Solana")).toBeInTheDocument();
+    expect(screen.queryByText("Hyperliquid")).not.toBeInTheDocument();
+  });
 });
 
-describe("MarketsDiscoveryClient (Spots / Trenches / Perps tabs)", () => {
+describe("MarketsDiscoveryClient (Spots only)", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("switches cleanly between Spots, Trenches, and Perps and requests only the active category", async () => {
+  it("renders only Spots without internal Trenches or Perps tabs and filters out ungraduated pumpfun pools", async () => {
     const fetchSpy = vi
       .spyOn(globalThis, "fetch")
-      .mockImplementation(async (input) => {
-        const url = String(input);
-        if (url.startsWith("/api/markets/perps")) {
-          return new Response(
-            JSON.stringify({
-              status: "live",
-              providerName: "Hyperliquid",
-              unavailableReason: null,
-              markets: [
-                {
-                  kind: "perp",
-                  canonicalId: "perp:hyperliquid:BTC",
-                  venue: "hyperliquid",
-                  symbol: "BTC",
-                  markPrice: 60000,
-                  oraclePrice: 60005,
-                  midPrice: 60002,
-                  fundingRate: 0.0000125,
-                  openInterestUsd: 100000000,
-                  volume24hUsd: 2000000000,
-                  maxLeverage: 40,
-                  szDecimals: 5,
-                  isActive: true,
-                  provider: "Hyperliquid",
-                  updatedAt: 1000,
-                },
-              ],
-              fetchedAt: 1000,
-            }),
-            { status: 200 },
-          );
-        }
-
-        return new Response(
+      .mockResolvedValue(
+        new Response(
           JSON.stringify({
             ecosystem: "all",
             page: 1,
             limit: 20,
-            totalSpot: 1,
+            totalSpot: 2,
             spotAssets: [
               {
                 kind: "spot",
@@ -89,13 +79,32 @@ describe("MarketsDiscoveryClient (Spots / Trenches / Perps tabs)", () => {
                 name: "Jupiter",
                 symbol: "JUP",
                 decimals: 6,
-                metadata: { logoUrl: null },
+                metadata: { logoUrl: "https://example.com/jup.png" },
                 primaryPoolAddress: "Pool1",
-                dexId: "pumpswap",
+                dexId: "raydium",
                 priceUsd: 0.85,
                 liquidityUsd: 500000,
                 volume24hUsd: 200000,
                 change24hPct: 4.2,
+                provider: "CoinGecko Onchain",
+                updatedAt: 1000,
+              },
+              {
+                kind: "spot",
+                canonicalId: "spot:solana:PumpMint",
+                network: "solana",
+                address: "PumpMint",
+                addressNormalized: "PumpMint",
+                name: "Early Pump",
+                symbol: "EPUMP",
+                decimals: 6,
+                metadata: { logoUrl: null },
+                primaryPoolAddress: "Pool2",
+                dexId: "pumpfun",
+                priceUsd: 0.001,
+                liquidityUsd: 10000,
+                volume24hUsd: 5000,
+                change24hPct: 12.0,
                 provider: "CoinGecko Onchain",
                 updatedAt: 1000,
               },
@@ -110,8 +119,8 @@ describe("MarketsDiscoveryClient (Spots / Trenches / Perps tabs)", () => {
             fetchedAt: 1000,
           }),
           { status: 200 },
-        );
-      });
+        ),
+      );
 
     const qc = new QueryClient({
       defaultOptions: { queries: { retry: false } },
@@ -127,59 +136,189 @@ describe("MarketsDiscoveryClient (Spots / Trenches / Perps tabs)", () => {
       </QueryClientProvider>,
     );
 
-    // Secondary navigation tabs exist
-    const sectionNav = screen.getByRole("tablist", {
-      name: "Assets market sections",
-    });
-    expect(within(sectionNav).getByRole("tab", { name: /Spots/i })).toBeInTheDocument();
-    expect(within(sectionNav).getByRole("tab", { name: /Trenches/i })).toBeInTheDocument();
-    expect(within(sectionNav).getByRole("tab", { name: /Perps/i })).toBeInTheDocument();
+    // No cross-product switching tabs inside Spots
+    expect(
+      screen.queryByRole("tablist", { name: "Assets market sections" }),
+    ).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Trenches/i })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: /Perps/i })).not.toBeInTheDocument();
 
-    // Default Spots tab renders spot data & partial provider outage notice
     await waitFor(() => {
       expect(screen.getAllByText("JUP").length).toBeGreaterThanOrEqual(1);
     });
+    expect(screen.queryByText("EPUMP")).not.toBeInTheDocument();
     expect(
       screen.getByText(/Robinhood Chain: Robinhood rate limited/),
     ).toBeInTheDocument();
     expect(fetchSpy.mock.calls[0]?.[0]).toContain("kind=spot");
-
-    // Switch to Trenches tab and verify mobile Trenches menu toggle (closed by default, opens on click)
-    fireEvent.click(within(sectionNav).getByRole("tab", { name: /Trenches/i }));
-    await waitFor(() => {
-      expect(screen.getByText("Solana Trenches")).toBeInTheDocument();
-      expect(screen.getAllByText("Graduated · PumpSwap").length).toBeGreaterThanOrEqual(1);
-      expect(screen.getByRole("button", { name: /Snipe 0\.5 SOL/i })).toBeInTheDocument();
-    });
-
-    const mobileToggle = screen.getByRole("button", {
-      name: /Toggle Trenches menu and settings/i,
-    });
-    expect(mobileToggle).toHaveAttribute("aria-expanded", "false");
-    fireEvent.click(mobileToggle);
-    expect(mobileToggle).toHaveAttribute("aria-expanded", "true");
-    fireEvent.click(mobileToggle);
-    expect(mobileToggle).toHaveAttribute("aria-expanded", "false");
-
-    // Switch to Perps tab
-    fireEvent.click(within(sectionNav).getByRole("tab", { name: /Perps/i }));
-    await waitFor(() => {
-      expect(screen.getAllByText("BTC-PERP").length).toBeGreaterThanOrEqual(1);
-      expect(screen.getByText("Hyperliquid Perpetual Markets")).toBeInTheDocument();
-    });
+    expect(fetchSpy.mock.calls[0]?.[0]).toContain("graduatedOnly=true");
   });
 
-  it("syncs active tab when initialTab prop changes between Spots and Trenches", async () => {
+  it("strictly excludes pumpfun, pump-fun, meteora_dbc, unknown graduation status, and missing bonding-curve metadata from Spots", () => {
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "raydium",
+        primaryPoolAddress: "Pool1",
+      }),
+    ).toBe(true);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "pumpswap",
+        primaryPoolAddress: "Pool2",
+      }),
+    ).toBe(true);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "pumpfun",
+        primaryPoolAddress: "Pool3",
+      }),
+    ).toBe(false);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "pump-fun",
+        primaryPoolAddress: "Pool4",
+      }),
+    ).toBe(false);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "meteora_dbc",
+        primaryPoolAddress: "Pool5",
+      }),
+    ).toBe(false);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "unknown",
+        primaryPoolAddress: "Pool6",
+      }),
+    ).toBe(false);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: null,
+        primaryPoolAddress: "Pool7",
+      }),
+    ).toBe(false);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "raydium",
+        primaryPoolAddress: "Pool8",
+        graduated: false,
+      }),
+    ).toBe(false);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "pump.fun",
+        primaryPoolAddress: "Pool10",
+      }),
+    ).toBe(false);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "raydium-launchpad",
+        primaryPoolAddress: "Pool11",
+      }),
+    ).toBe(false);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "meteora-curve",
+        primaryPoolAddress: "Pool12",
+      }),
+    ).toBe(false);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "unrecognized-dex",
+        primaryPoolAddress: "Pool13",
+      }),
+    ).toBe(false);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "meteora-damm",
+        primaryPoolAddress: "Pool14",
+      }),
+    ).toBe(true);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "meteora-damm-v2",
+        primaryPoolAddress: "Pool15",
+      }),
+    ).toBe(true);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "pancakeswap-v2",
+        primaryPoolAddress: "Pool16",
+      }),
+    ).toBe(true);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "pancakeswap-v3",
+        primaryPoolAddress: "Pool17",
+      }),
+    ).toBe(true);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "sushiswap-v2",
+        primaryPoolAddress: "Pool18",
+      }),
+    ).toBe(true);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "sushiswap-v3",
+        primaryPoolAddress: "Pool19",
+      }),
+    ).toBe(true);
+    expect(
+      isConfirmedGraduatedSpotAsset({
+        dexId: "raydium",
+        primaryPoolAddress: "Pool9",
+        bondingCurve: {
+          program: "pump-fun",
+          progressPct: 80,
+          virtualSolReserves: "0",
+          virtualTokenReserves: "0",
+          realSolReserves: null,
+          realTokenReserves: null,
+          graduated: false,
+          pumpSwapPoolAddress: null,
+          updatedAt: 1000,
+        },
+      }),
+    ).toBe(false);
+  });
+});
+
+describe("TrenchesPageClient (Trenches only)", () => {
+  beforeEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it("renders dedicated Trenches discovery without internal Spots or Perps tabs", async () => {
     vi.spyOn(globalThis, "fetch").mockResolvedValue(
       new Response(
         JSON.stringify({
-          ecosystem: "all",
+          ecosystem: "solana",
           page: 1,
-          limit: 20,
-          totalSpot: 0,
-          spotAssets: [],
+          limit: 30,
+          totalSpot: 1,
+          spotAssets: [
+            {
+              kind: "spot",
+              canonicalId: "spot:solana:PumpSwapMint",
+              network: "solana",
+              address: "PumpSwapMint",
+              addressNormalized: "PumpSwapMint",
+              name: "Trench Token",
+              symbol: "TRNCH",
+              decimals: 6,
+              metadata: { logoUrl: null },
+              primaryPoolAddress: "Pool1",
+              dexId: "pumpswap",
+              priceUsd: 0.02,
+              liquidityUsd: 40000,
+              volume24hUsd: 80000,
+              change24hPct: 15.0,
+              provider: "CoinGecko Onchain",
+              updatedAt: 1000,
+            },
+          ],
           providerStatus: {
-            robinhood: { status: "live", reason: null },
             solana: { status: "live", reason: null },
           },
           fetchedAt: 1000,
@@ -192,32 +331,119 @@ describe("MarketsDiscoveryClient (Spots / Trenches / Perps tabs)", () => {
       defaultOptions: { queries: { retry: false } },
     });
 
-    const { rerender } = render(
+    render(
       <QueryClientProvider client={qc}>
-        <MarketsDiscoveryClient
+        <TrenchesPageClient
           initialEcosystem="all"
-          initialTab="spots"
           isAuthenticated={false}
           initialWatchlist={[]}
         />
       </QueryClientProvider>,
     );
 
-    expect(screen.getByText(/Spot Markets \(Robinhood Chain/i)).toBeInTheDocument();
-
-    rerender(
-      <QueryClientProvider client={qc}>
-        <MarketsDiscoveryClient
-          initialEcosystem="all"
-          initialTab="trenches"
-          isAuthenticated={false}
-          initialWatchlist={[]}
-        />
-      </QueryClientProvider>,
-    );
+    expect(
+      screen.queryByRole("tablist", { name: "Assets market sections" }),
+    ).not.toBeInTheDocument();
 
     await waitFor(() => {
       expect(screen.getByText("Solana Trenches")).toBeInTheDocument();
+      expect(screen.getAllByText("Graduated · PumpSwap").length).toBeGreaterThanOrEqual(1);
     });
+  });
+});
+
+describe("TokenImage global rendering rule", () => {
+  it("renders actual image when valid, nothing when missing, and hides on error", () => {
+    const { container, rerender } = render(
+      <TokenImage src="https://example.com/sol.png" alt="SOL" />,
+    );
+    const img = screen.getByRole("img", { name: "SOL" });
+    expect(img).toHaveAttribute("src", "https://example.com/sol.png");
+
+    // Failed image -> hides without broken-image indicator
+    fireEvent.error(img);
+    expect(screen.queryByRole("img")).not.toBeInTheDocument();
+    expect(container.firstChild).toBeNull();
+
+    // Missing image -> renders nothing (no placeholder avatar)
+    rerender(<TokenImage src={null} alt="NONE" />);
+    expect(container.firstChild).toBeNull();
+
+    // Switching to another valid URL resets and renders the new image
+    rerender(<TokenImage src="https://example.com/jup.png" alt="JUP" />);
+    expect(screen.getByRole("img", { name: "JUP" })).toHaveAttribute(
+      "src",
+      "https://example.com/jup.png",
+    );
+  });
+});
+
+describe("Launchpad destination resolution", () => {
+  it("routes early-stage and unknown-status assets to Trenches, and confirmed graduated assets to Spots", () => {
+    expect(
+      resolveLaunchpadAssetDestination({
+        address: "MintEarly",
+        dexId: "pump-fun",
+        primaryPoolAddress: "Pool1",
+      }),
+    ).toEqual({ href: "/trenches", label: "Trenches" });
+
+    expect(
+      resolveLaunchpadAssetDestination({
+        address: "MintUnknown",
+        dexId: "unknown",
+        primaryPoolAddress: "Pool2",
+      }),
+    ).toEqual({ href: "/trenches", label: "Trenches" });
+
+    expect(
+      resolveLaunchpadAssetDestination({
+        address: "MintGrad",
+        dexId: "pumpswap",
+        primaryPoolAddress: "Pool3",
+      }),
+    ).toEqual({ href: "/assets?q=MintGrad", label: "Spots" });
+  });
+
+  it("routes MyLaunchesPanel launches to Trenches or Spots without linking to nonexistent /markets routes", () => {
+    expect(
+      resolveLaunchMarketDestination({
+        network: "solana",
+        tokenMintAddress: "MintDBC",
+        launchProvider: "meteora_dbc",
+        launchMechanism: "bonding_curve",
+        launchStatus: "confirmed",
+      }),
+    ).toEqual({ href: "/trenches", label: "View in Trenches" });
+
+    expect(
+      resolveLaunchMarketDestination({
+        network: "solana",
+        tokenMintAddress: "MintGraduated",
+        launchProvider: "meteora_dbc",
+        launchMechanism: "bonding_curve",
+        launchStatus: "graduated",
+      }),
+    ).toEqual({ href: "/assets?q=MintGraduated", label: "View in Spots" });
+
+    expect(
+      resolveLaunchMarketDestination({
+        network: "robinhood",
+        tokenMintAddress: "0xabc",
+        launchProvider: "uniswap_v3",
+        launchMechanism: "instant_pool",
+        launchStatus: "confirmed",
+      }),
+    ).toEqual({ href: "/assets?q=0xabc", label: "View in Spots" });
+
+    expect(
+      resolveLaunchMarketDestination({
+        network: "solana",
+        tokenMintAddress: "MintPending",
+        launchProvider: "raydium_cpmm",
+        launchMechanism: "instant_pool",
+        launchStatus: "awaiting_signature",
+      }),
+    ).toBeNull();
   });
 });

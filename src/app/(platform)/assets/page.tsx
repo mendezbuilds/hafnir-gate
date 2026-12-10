@@ -1,7 +1,5 @@
-import {
-  MarketsDiscoveryClient,
-  type AssetsTab,
-} from "@/features/markets/components/MarketsDiscoveryClient";
+import { redirect } from "next/navigation";
+import { MarketsDiscoveryClient } from "@/features/markets/components/MarketsDiscoveryClient";
 import { getServerSession } from "@/lib/auth/session";
 import type { EcosystemId } from "@/lib/market-engine";
 import {
@@ -16,13 +14,14 @@ export default async function AssetsPage({
   searchParams?: Promise<{ tab?: string; q?: string }>;
 }) {
   const sp = searchParams ? await searchParams : {};
-  const rawTab = sp.tab;
-  const initialQuery = sp.q?.trim() ?? "";
-  const initialTab: AssetsTab | undefined =
-    rawTab === "spots" || rawTab === "trenches" || rawTab === "perps"
-      ? rawTab
-      : undefined;
+  if (sp.tab === "trenches") {
+    redirect("/trenches");
+  }
+  if (sp.tab === "perps") {
+    redirect("/perps");
+  }
 
+  const initialQuery = sp.q?.trim() ?? "";
   const session = await getServerSession();
   let initialEcosystem: EcosystemId = "all";
   let initialWatchlist: WatchlistEntryRecord[] = [];
@@ -43,7 +42,6 @@ export default async function AssetsPage({
   return (
     <MarketsDiscoveryClient
       initialEcosystem={initialEcosystem}
-      initialTab={initialTab}
       initialQuery={initialQuery}
       isAuthenticated={Boolean(session)}
       initialWatchlist={initialWatchlist}

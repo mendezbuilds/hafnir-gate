@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useRouter, useSearchParams } from "next/navigation";
+import { usePathname, useRouter } from "next/navigation";
 import { useEffect } from "react";
 import {
   Activity,
@@ -66,8 +66,6 @@ export function MobileMoreSheet({
   wallets = [],
 }: MobileMoreSheetProps) {
   const pathname = usePathname();
-  const searchParams = useSearchParams();
-  const activeTab = searchParams.get("tab");
   const router = useRouter();
   const { openWalletModal } = useWalletModal();
   const primaryWallet = wallets[0];
@@ -128,13 +126,7 @@ export function MobileMoreSheet({
           {PLATFORM_NAV_ITEMS.map((item) => {
             const Icon = SHEET_ICONS[item.id];
             const isActive =
-              item.id === "assets"
-                ? pathname === "/assets" && activeTab !== "trenches" && activeTab !== "perps"
-                : item.id === "trenches"
-                  ? pathname === "/assets" && activeTab === "trenches"
-                  : item.id === "perps"
-                    ? pathname === "/perps" || (pathname === "/assets" && activeTab === "perps")
-                    : pathname === item.href || pathname.startsWith(`${item.href}/`);
+              pathname === item.href || pathname.startsWith(`${item.href}/`);
 
             return (
               <Link

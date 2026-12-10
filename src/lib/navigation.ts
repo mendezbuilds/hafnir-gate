@@ -4,7 +4,7 @@ export const PLATFORM_NAV_ITEMS: readonly NavItem[] = [
   { id: "dashboard", label: "Dashboard", href: "/dashboard" },
   { id: "trade", label: "Trade", href: "/trade" },
   { id: "assets", label: "Spots", href: "/assets" },
-  { id: "trenches", label: "Trenches", href: "/assets?tab=trenches" },
+  { id: "trenches", label: "Trenches", href: "/trenches" },
   { id: "perps", label: "Perps", href: "/perps", badge: "Soon" },
   { id: "launchpad", label: "Launchpad", href: "/launchpad" },
   { id: "create-token", label: "Create Token", href: "/create-token" },

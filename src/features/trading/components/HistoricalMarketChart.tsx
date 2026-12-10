@@ -12,7 +12,6 @@ import {
 } from "lightweight-charts";
 import { useEffect, useRef, useState } from "react";
 import { AlertCircle, Loader2, RefreshCw } from "lucide-react";
-import { TokenIcon } from "@/components/brand/TokenIcon";
 import { Badge, GlassPanel } from "@/components/ui";
 import type {
   ChartTimeframe,
@@ -238,7 +237,6 @@ export function HistoricalMarketChart({
                       : "border border-white/[0.08] bg-white/[0.03] text-[#96aab6] hover:border-white/[0.16] hover:text-[#f4f8fa]"
                   }`}
                 >
-                  <TokenIcon symbol={item.symbol} size="sm" className="h-5 w-5 rounded-md" />
                   <span>{item.label}</span>
                 </button>
               );

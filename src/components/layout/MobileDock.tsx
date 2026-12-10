@@ -1,7 +1,7 @@
 "use client";
 
 import Link from "next/link";
-import { usePathname, useSearchParams } from "next/navigation";
+import { usePathname } from "next/navigation";
 import {
   ArrowLeftRight,
   Coins,
@@ -22,8 +22,6 @@ interface MobileDockProps {
  */
 export function MobileDock({ onOpenMenu }: MobileDockProps) {
   const pathname = usePathname();
-  const searchParams = useSearchParams();
-  const activeTab = searchParams.get("tab");
 
   const items = [
     {
@@ -38,26 +36,21 @@ export function MobileDock({ onOpenMenu }: MobileDockProps) {
       label: "Spots",
       href: "/assets",
       icon: Coins,
-      active:
-        pathname === "/assets" &&
-        activeTab !== "trenches" &&
-        activeTab !== "perps",
+      active: pathname === "/assets",
     },
     {
       id: "trenches",
       label: "Trenches",
-      href: "/assets?tab=trenches",
+      href: "/trenches",
       icon: Flame,
-      active: pathname === "/assets" && activeTab === "trenches",
+      active: pathname === "/trenches" || pathname.startsWith("/trenches/"),
     },
     {
       id: "perps",
       label: "Perps",
       href: "/perps",
       icon: TrendingUp,
-      active:
-        pathname === "/perps" ||
-        (pathname === "/assets" && activeTab === "perps"),
+      active: pathname === "/perps" || pathname.startsWith("/perps/"),
     },
     {
       id: "trade",

@@ -20,7 +20,7 @@ import {
   Wallet,
 } from "lucide-react";
 import { HafnirCrystalPrism } from "@/components/brand/HafnirCrystalPrism";
-import { TokenIcon } from "@/components/brand/TokenIcon";
+import { TokenImage } from "@/components/brand/TokenImage";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { Badge, Button, GlassPanel, Sparkline } from "@/components/ui";
 import {
@@ -74,13 +74,13 @@ const ECOSYSTEM_MODULES = [
   {
     title: "Spots",
     subtitle: "Trade with precision",
-    href: "/trade",
+    href: "/assets",
     icon: ArrowLeftRight,
   },
   {
     title: "Trenches",
     subtitle: "Discover alpha",
-    href: "/assets?tab=trenches",
+    href: "/trenches",
     icon: Flame,
   },
   {
@@ -548,7 +548,7 @@ export function DashboardClient({ initialData }: DashboardClientProps) {
                       className="flex items-center justify-between py-2 text-xs"
                     >
                       <div className="flex items-center gap-2.5">
-                        <TokenIcon symbol={perp.symbol} size="sm" />
+                        <TokenImage src={null} alt={perp.symbol} size="sm" />
                         <div>
                           <p className="font-semibold text-[#f4f8fa]">
                             {perp.symbol}-PERP
@@ -582,7 +582,7 @@ export function DashboardClient({ initialData }: DashboardClientProps) {
                       className="flex items-center justify-between py-2 text-xs"
                     >
                       <div className="flex items-center gap-2.5">
-                        <TokenIcon symbol={asset.symbol} size="sm" />
+                        <TokenImage src={asset.metadata?.logoUrl} alt={asset.symbol} size="sm" />
                         <div>
                           <p className="font-semibold text-[#f4f8fa]">
                             {asset.symbol}
@@ -622,7 +622,7 @@ export function DashboardClient({ initialData }: DashboardClientProps) {
                       className="flex items-center justify-between py-2 text-xs"
                     >
                       <div className="flex items-center gap-2.5">
-                        <TokenIcon symbol={asset.symbol} size="sm" />
+                        <TokenImage src={null} alt={asset.symbol} size="sm" />
                         <div>
                           <p className="font-semibold text-[#f4f8fa]">
                             {asset.symbol}
@@ -778,7 +778,7 @@ export function DashboardClient({ initialData }: DashboardClientProps) {
                   className="flex flex-wrap items-center justify-between gap-3"
                 >
                   <div className="flex items-center gap-3">
-                    <TokenIcon symbol={wallet.nativeSymbol} size="sm" />
+                    <TokenImage src={null} alt={wallet.nativeSymbol} size="sm" />
                     <div>
                       <p className="text-sm font-semibold text-[#f4f8fa]">
                         {wallet.chainName}

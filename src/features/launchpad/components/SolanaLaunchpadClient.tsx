@@ -5,14 +5,16 @@ import { Loader2, Rocket, Search } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { HafnirCrystalPrism } from "@/components/brand/HafnirCrystalPrism";
+import { TokenImage } from "@/components/brand/TokenImage";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { Badge, Button, GlassPanel, Input } from "@/components/ui";
 import { OhlcCandlestickChart } from "@/features/markets/components/OhlcCandlestickChart";
 import { useGlobalNetwork } from "@/features/network/NetworkContext";
-import type {
-  BondingCurveState,
-  DexPool,
-  SpotAsset,
+import {
+  resolveLaunchpadAssetDestination,
+  type BondingCurveState,
+  type DexPool,
+  type SpotAsset,
 } from "@/lib/market-engine";
 import { MyLaunchesPanel } from "./MyLaunchesPanel";
 
@@ -389,13 +391,20 @@ export function SolanaLaunchpadClient() {
                     className="flex flex-col gap-2"
                   >
                     <div className="flex items-center justify-between gap-2">
-                      <div className="min-w-0">
-                        <p className="truncate text-sm font-semibold text-[#f4f8fa]">
-                          {asset.symbol}
-                        </p>
-                        <p className="truncate text-[11px] text-[#8fa3ae]">
-                          {asset.name}
-                        </p>
+                      <div className="flex min-w-0 items-center gap-2">
+                        <TokenImage
+                          src={asset.metadata?.logoUrl}
+                          alt={asset.symbol}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-[#f4f8fa]">
+                            {asset.symbol}
+                          </p>
+                          <p className="truncate text-[11px] text-[#8fa3ae]">
+                            {asset.name}
+                          </p>
+                        </div>
                       </div>
                       <Badge
                         variant={
@@ -424,12 +433,17 @@ export function SolanaLaunchpadClient() {
                       >
                         Inspect
                       </button>
-                      <Link
-                        href={`/markets/${asset.network}/${asset.address}`}
-                        className="rounded-lg border border-[#19e6a2]/30 bg-[#19e6a2]/10 px-2.5 py-1 text-[11px] text-[#84fbe0] hover:bg-[#19e6a2]/18"
-                      >
-                        Detail
-                      </Link>
+                      {(() => {
+                        const dest = resolveLaunchpadAssetDestination(asset);
+                        return (
+                          <Link
+                            href={dest.href}
+                            className="rounded-lg border border-[#19e6a2]/30 bg-[#19e6a2]/10 px-2.5 py-1 text-[11px] text-[#84fbe0] hover:bg-[#19e6a2]/18"
+                          >
+                            {dest.label}
+                          </Link>
+                        );
+                      })()}
                     </div>
                   </GlassPanel>
                 ))}

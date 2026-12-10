@@ -1,7 +1,6 @@
-import Link from "next/link";
-import { ArrowLeftRight, Clock, Coins, Flame, ShieldCheck, TrendingUp } from "lucide-react";
+import { Clock, ShieldCheck, TrendingUp } from "lucide-react";
 import { PageContainer } from "@/components/layout/PageContainer";
-import { Badge, Button, GlassPanel } from "@/components/ui";
+import { Badge, GlassPanel } from "@/components/ui";
 
 export default function PerpsPage() {
   return (
@@ -36,22 +35,34 @@ export default function PerpsPage() {
         </div>
 
         <p className="max-w-2xl text-sm leading-relaxed text-[#a8bdc9]">
-          Perpetual futures trading is not yet active on HAFNIR. Order
-          execution, margin accounts, and leveraged perpetuals are currently
-          unavailable while we finalize non-custodial risk and settlement
-          infrastructure.
+          Perpetual futures trading is not yet active on HAFNIR. Long/short
+          derivatives execution, margin accounts, funding telemetry, and
+          liquidation controls remain unavailable until the underlying
+          perpetuals infrastructure is activated.
         </p>
 
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
           <GlassPanel variant="nested" padding="md" className="flex flex-col gap-1.5">
             <span className="font-mono text-[10px] uppercase tracking-wider text-[#5e727e]">
-              Execution Status
+              Long / Short Interface
             </span>
             <span className="text-sm font-semibold text-[#f4f8fa]">
-              Not Activated
+              Coming Soon
             </span>
             <span className="text-xs text-[#96aab6]">
-              Live order placement and margin positions are disabled.
+              Order entry and position sizing are disabled until launch.
+            </span>
+          </GlassPanel>
+
+          <GlassPanel variant="nested" padding="md" className="flex flex-col gap-1.5">
+            <span className="font-mono text-[10px] uppercase tracking-wider text-[#5e727e]">
+              Margin, Leverage &amp; Funding
+            </span>
+            <span className="text-sm font-semibold text-[#f4f8fa]">
+              Unavailable
+            </span>
+            <span className="text-xs text-[#96aab6]">
+              Leverage tiers, funding rates, and liquidation thresholds are not active.
             </span>
           </GlassPanel>
 
@@ -64,43 +75,9 @@ export default function PerpsPage() {
               Non-Custodial
             </span>
             <span className="text-xs text-[#96aab6]">
-              All future perpetuals will settle directly from connected wallets.
+              Perpetual settlement will remain wallet-signed when enabled.
             </span>
           </GlassPanel>
-
-          <GlassPanel variant="nested" padding="md" className="flex flex-col gap-1.5">
-            <span className="font-mono text-[10px] uppercase tracking-wider text-[#5e727e]">
-              Available Now
-            </span>
-            <span className="text-sm font-semibold text-[#f4f8fa]">
-              Spots &amp; Trenches
-            </span>
-            <span className="text-xs text-[#96aab6]">
-              Explore live spot markets and Solana Trenches discovery today.
-            </span>
-          </GlassPanel>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-2.5 border-t border-white/[0.08] pt-4">
-          <Link href="/assets">
-            <Button variant="primary" size="sm" leftIcon={<Coins className="h-4 w-4" />}>
-              Explore Spots
-            </Button>
-          </Link>
-          <Link href="/assets?tab=trenches">
-            <Button variant="glass" size="sm" leftIcon={<Flame className="h-4 w-4" />}>
-              Open Trenches
-            </Button>
-          </Link>
-          <Link href="/trade">
-            <Button
-              variant="glass"
-              size="sm"
-              leftIcon={<ArrowLeftRight className="h-4 w-4" />}
-            >
-              Spot Trade Terminal
-            </Button>
-          </Link>
         </div>
       </GlassPanel>
     </PageContainer>

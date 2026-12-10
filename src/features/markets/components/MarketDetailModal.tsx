@@ -3,6 +3,7 @@
 import { useQuery } from "@tanstack/react-query";
 import { Bookmark, BookmarkCheck, Check, Copy, X } from "lucide-react";
 import { useState } from "react";
+import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, GlassPanel } from "@/components/ui";
 import type {
   BondingCurveState,
@@ -147,6 +148,13 @@ export function MarketDetailModal({
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">
             <div className="flex items-start justify-between gap-2 sm:justify-start">
               <div className="flex min-w-0 flex-wrap items-center gap-2">
+                {spot ? (
+                  <TokenImage
+                    src={spot.metadata?.logoUrl}
+                    alt={spot.symbol}
+                    size="sm"
+                  />
+                ) : null}
                 <h2 className="break-words text-lg font-semibold text-[#f4f8fa] sm:text-xl">
                   {spot
                     ? `${spot.name} (${spot.symbol})`

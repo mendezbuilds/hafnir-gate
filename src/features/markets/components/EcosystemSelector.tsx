@@ -8,6 +8,7 @@ interface EcosystemSelectorProps {
   preferredChain?: EcosystemId;
   isAuthenticated?: boolean;
   isSavingPreference?: boolean;
+  spotOnly?: boolean;
   onChange: (ecosystem: EcosystemId) => void;
   onSaveDefault?: (ecosystem: EcosystemId) => void;
 }
@@ -28,10 +29,13 @@ export function EcosystemSelector({
   preferredChain,
   isAuthenticated = false,
   isSavingPreference = false,
+  spotOnly = false,
   onChange,
   onSaveDefault,
 }: EcosystemSelectorProps) {
-  const ecosystems = listEnabledEcosystems();
+  const ecosystems = listEnabledEcosystems().filter(
+    (eco) => !spotOnly || eco.id !== "hyperliquid",
+  );
   const isCurrentDefault = preferredChain === value;
 
   return (
@@ -58,7 +62,7 @@ export function EcosystemSelector({
             >
               <span>{eco.displayName}</span>
               <span className="font-mono text-[10px] uppercase tracking-wider opacity-70">
-                {ECOSYSTEM_TAG[eco.id]}
+                {spotOnly && eco.id === "all" ? "All Spot" : ECOSYSTEM_TAG[eco.id]}
               </span>
             </button>
           );

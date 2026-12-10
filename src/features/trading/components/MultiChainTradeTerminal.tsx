@@ -4,17 +4,16 @@ import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Loader2, Search, ShieldCheck } from "lucide-react";
 import { useMemo, useState } from "react";
 import { useAccount, useSwitchChain } from "wagmi";
-import { TokenIcon } from "@/components/brand/TokenIcon";
+import { TokenImage } from "@/components/brand/TokenImage";
+import { NetworkUnavailableNotice } from "@/components/layout/NetworkUnavailableNotice";
 import { Badge, Button, GlassPanel } from "@/components/ui";
 import { EcosystemSelector } from "@/features/markets/components/EcosystemSelector";
 import { OhlcCandlestickChart } from "@/features/markets/components/OhlcCandlestickChart";
-import { OrderBookPanel } from "@/features/markets/components/OrderBookPanel";
 import { useGlobalNetwork } from "@/features/network/NetworkContext";
 import { requestEvmChainSwitch } from "@/features/wallet/lib/switch-evm-chain";
 import type {
   EcosystemId,
   MarketInstrument,
-  PerpMarket,
   SpotAsset,
 } from "@/lib/market-engine";
 import { ROBINHOOD_CHAIN_ID } from "@/lib/market-engine/providers/robinhood-rpc";
@@ -23,7 +22,6 @@ import { RobinhoodSwapPanel } from "./RobinhoodSwapPanel";
 
 interface DiscoverResponse {
   spotAssets: SpotAsset[];
-  perpMarkets: PerpMarket[];
 }
 
 interface MultiChainTradeTerminalProps {
@@ -56,6 +54,8 @@ export function MultiChainTradeTerminal({
   const {
     activeNetwork: ecosystem,
     setActiveNetwork,
+    supports,
+    unavailableReason,
     isSaving,
   } = useGlobalNetwork(initialEcosystem);
   const [selected, setSelected] = useState<{
@@ -63,7 +63,6 @@ export function MultiChainTradeTerminal({
     instrument: MarketInstrument;
   } | null>(null);
   const [pairSearch, setPairSearch] = useState("");
-  const [pickerTab, setPickerTab] = useState<"all" | "spot" | "perp">("all");
   const [rightTab, setRightTab] = useState<"trade" | "info">("trade");
   const [mobilePane, setMobilePane] = useState<MobilePane>("trade");
   const [mobilePairPickerOpen, setMobilePairPickerOpen] = useState(false);
@@ -73,15 +72,17 @@ export function MultiChainTradeTerminal({
   const { isConnected: evmConnected, chainId: evmChainId } = useAccount();
   const { switchChainAsync } = useSwitchChain();
 
+  const swapSupported = supports("token_discovery");
   const { data, isLoading } = useQuery<DiscoverResponse>({
     queryKey: ["trade-markets", ecosystem],
     queryFn: async () => {
       const res = await fetch(
-        `/api/markets/discover?ecosystem=${encodeURIComponent(ecosystem)}&limit=20`,
+        `/api/markets/discover?ecosystem=${encodeURIComponent(ecosystem)}&kind=spot&limit=20`,
       );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return (await res.json()) as DiscoverResponse;
     },
+    enabled: swapSupported,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
@@ -96,18 +97,10 @@ export function MultiChainTradeTerminal({
     );
   }, [data?.spotAssets, pairSearch]);
 
-  const perpList = useMemo(() => {
-    const raw = data?.perpMarkets ?? [];
-    if (!pairSearch.trim()) return raw;
-    const q = pairSearch.trim().toLowerCase();
-    return raw.filter((p) => p.symbol.toLowerCase().includes(q));
-  }, [data?.perpMarkets, pairSearch]);
-
   const activeInstrument =
     (selected?.ecosystem === ecosystem ? selected.instrument : null) ??
-    (ecosystem === "hyperliquid"
-      ? (perpList[0] ?? null)
-      : (spotList[0] ?? perpList[0] ?? null));
+    spotList[0] ??
+    null;
 
   const handleEcosystemChange = (next: EcosystemId) => {
     setActiveNetwork(next);
@@ -151,26 +144,8 @@ export function MultiChainTradeTerminal({
         />
       </div>
 
-      <div className="grid grid-cols-3 gap-1 rounded-xl border border-white/[0.06] bg-white/[0.02] p-1">
-        {(["all", "spot", "perp"] as const).map((t) => (
-          <button
-            key={t}
-            type="button"
-            onClick={() => setPickerTab(t)}
-            className={`rounded-lg py-1 font-mono text-[10px] uppercase tracking-wider transition-colors cursor-pointer ${
-              pickerTab === t
-                ? "bg-[#19e6a2]/18 text-[#84fbe0]"
-                : "text-[#96aab6] hover:text-[#f4f8fa]"
-            }`}
-          >
-            {t}
-          </button>
-        ))}
-      </div>
-
       <div className={`${maxHeightClass} space-y-1 overflow-y-auto pr-1`}>
-        {(pickerTab === "all" || pickerTab === "spot") &&
-          spotList.map((item) => {
+        {spotList.map((item) => {
             const active = activeInstrument?.canonicalId === item.canonicalId;
             const positive = (item.change24hPct ?? 0) >= 0;
             return (
@@ -188,7 +163,7 @@ export function MultiChainTradeTerminal({
                 }`}
               >
                 <div className="flex min-w-0 items-center gap-2">
-                  <TokenIcon symbol={item.symbol} size="sm" />
+                  <TokenImage src={item.metadata?.logoUrl} alt={item.symbol} size="sm" />
                   <div className="min-w-0">
                     <p className="truncate font-semibold">{item.symbol}</p>
                     <p className="text-[10px] capitalize text-[#5e727e]">
@@ -209,39 +184,6 @@ export function MultiChainTradeTerminal({
                     </p>
                   ) : null}
                 </div>
-              </button>
-            );
-          })}
-
-        {(pickerTab === "all" || pickerTab === "perp") &&
-          perpList.map((item) => {
-            const active = activeInstrument?.canonicalId === item.canonicalId;
-            return (
-              <button
-                key={item.canonicalId}
-                type="button"
-                onClick={() => {
-                  setSelected({ ecosystem, instrument: item });
-                  setMobilePairPickerOpen(false);
-                }}
-                className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs transition-all cursor-pointer ${
-                  active
-                    ? "border border-[#19e6a2]/40 bg-[#19e6a2]/14 text-[#f4f8fa]"
-                    : "border border-transparent text-[#d2e2eb] hover:bg-white/[0.04]"
-                }`}
-              >
-                <div className="flex min-w-0 items-center gap-2">
-                  <TokenIcon symbol={item.symbol} size="sm" />
-                  <div className="min-w-0">
-                    <p className="truncate font-semibold">{item.symbol}-PERP</p>
-                    <p className="font-mono text-[10px] text-[#5e727e]">
-                      {item.maxLeverage}x
-                    </p>
-                  </div>
-                </div>
-                <span className="font-mono font-medium tabular-nums">
-                  {formatUsd(item.markPrice)}
-                </span>
               </button>
             );
           })}
@@ -270,7 +212,7 @@ export function MultiChainTradeTerminal({
       }
       return null;
     }
-    return <OrderBookPanel symbol={activeInstrument.symbol} depth={12} />;
+    return null;
   };
 
   const renderChart = () => {
@@ -363,6 +305,7 @@ export function MultiChainTradeTerminal({
             preferredChain={ecosystem}
             isAuthenticated={isAuthenticated}
             isSavingPreference={isSaving}
+            spotOnly
             onChange={handleEcosystemChange}
           />
         </div>
@@ -407,7 +350,14 @@ export function MultiChainTradeTerminal({
         </GlassPanel>
       ) : null}
 
-      {isLoading ? (
+      {!swapSupported ? (
+        <NetworkUnavailableNotice
+          title="Token Swap Unavailable on Hyperliquid"
+          reason={unavailableReason("token_discovery")}
+          suggestedNetwork="solana"
+          suggestedLabel="Switch to Solana"
+        />
+      ) : isLoading ? (
         <GlassPanel
           padding="lg"
           className="flex items-center justify-center py-16 text-xs text-[#96aab6]"
@@ -430,7 +380,15 @@ export function MultiChainTradeTerminal({
                   onClick={() => setMobilePairPickerOpen((v) => !v)}
                   className="flex min-w-0 items-center gap-2.5 text-left cursor-pointer"
                 >
-                  <TokenIcon symbol={activeInstrument.symbol} size="sm" />
+                  <TokenImage
+                    src={
+                      activeInstrument.kind === "spot"
+                        ? activeInstrument.metadata?.logoUrl
+                        : null
+                    }
+                    alt={activeInstrument.symbol}
+                    size="sm"
+                  />
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className="truncate text-sm font-bold text-[#f4f8fa]">
@@ -546,7 +504,7 @@ export function MultiChainTradeTerminal({
                   HAFNIR MARKETS
                 </span>
                 <span className="font-mono text-[10px] text-[#5e727e]">
-                  {spotList.length + perpList.length}
+                  {spotList.length}
                 </span>
               </div>
               {renderPairPickerList("max-h-[480px]")}
@@ -561,7 +519,15 @@ export function MultiChainTradeTerminal({
                     className="flex flex-wrap items-center justify-between gap-4"
                   >
                     <div className="flex items-center gap-3">
-                      <TokenIcon symbol={activeInstrument.symbol} size="md" />
+                      <TokenImage
+                        src={
+                          activeInstrument.kind === "spot"
+                            ? activeInstrument.metadata?.logoUrl
+                            : null
+                        }
+                        alt={activeInstrument.symbol}
+                        size="md"
+                      />
                       <div>
                         <div className="flex items-center gap-2">
                           <h2 className="text-lg font-bold tracking-tight text-[#f4f8fa]">

@@ -26,7 +26,7 @@ describe("AppShell", () => {
     expect(screen.getByRole("heading", { name: "Dashboard" })).toBeInTheDocument();
     expect(screen.getAllByRole("link", { name: "Trade" })[0]).toHaveAttribute("href", "/trade");
     expect(screen.getAllByRole("link", { name: "Spots" })[0]).toHaveAttribute("href", "/assets");
-    expect(screen.getAllByRole("link", { name: "Trenches" })[0]).toHaveAttribute("href", "/assets?tab=trenches");
+    expect(screen.getAllByRole("link", { name: "Trenches" })[0]).toHaveAttribute("href", "/trenches");
     expect(screen.getAllByRole("link", { name: /Perps/i })[0]).toHaveAttribute("href", "/perps");
     expect(screen.getAllByRole("link", { name: "Portfolio" })[0]).toHaveAttribute("href", "/portfolio");
     expect(screen.getByRole("navigation", { name: "Mobile dock navigation" })).toBeInTheDocument();
