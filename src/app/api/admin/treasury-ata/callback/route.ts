@@ -114,6 +114,13 @@ export async function GET(request: NextRequest) {
     );
 
     if (!verifiedTx.ok) {
+      console.warn(
+        "[treasury-ata] Signed transaction rejected:",
+        JSON.stringify({
+          error: verifiedTx.error,
+          diagnostics: verifiedTx.diagnostics ?? null,
+        }),
+      );
       const clearedSign = {
         ...session,
         solflare: { ...sf, pendingSign: undefined },

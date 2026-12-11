@@ -17,6 +17,35 @@ import { APPROVED_TREASURY_WALLET } from "./solflare-ul";
 
 export const EXPECTED_WSOL_ATA = "A9BYBJGg6SVZtZDQPDpiLUCDPdJW7fZZ79vnuQScKtHS";
 
+export interface V0StructuralDiagnostics {
+  version: number | "legacy";
+  numRequiredSignatures: number;
+  numReadonlySignedAccounts: number;
+  numReadonlyUnsignedAccounts: number;
+  addressTableLookupCount: number;
+  compiledInstructionCount: number;
+  programIds: string[];
+}
+
+function extractStructuralDiagnostics(
+  tx: VersionedTransaction,
+): V0StructuralDiagnostics {
+  const msg = tx.message;
+  const staticKeys = msg.staticAccountKeys.map((k) => k.toBase58());
+  return {
+    version: msg.version,
+    numRequiredSignatures: msg.header.numRequiredSignatures,
+    numReadonlySignedAccounts: msg.header.numReadonlySignedAccounts,
+    numReadonlyUnsignedAccounts: msg.header.numReadonlyUnsignedAccounts,
+    addressTableLookupCount:
+      msg.version === 0 ? (msg.addressTableLookups || []).length : 0,
+    compiledInstructionCount: msg.compiledInstructions.length,
+    programIds: msg.compiledInstructions.map(
+      (ix) => staticKeys[ix.programIdIndex] ?? `unknown:${ix.programIdIndex}`,
+    ),
+  };
+}
+
 export function buildWsolAtaCreateV0Transaction(
   recentBlockhash: string,
 ): VersionedTransaction {
@@ -55,7 +84,12 @@ export function validateSignedWsolAtaV0Transaction(
       signatureBase58: string;
       blockhash: string;
     }
-  | { ok: false; status: 400 | 403; error: string } {
+  | {
+      ok: false;
+      status: 400 | 403;
+      error: string;
+      diagnostics?: V0StructuralDiagnostics;
+    } {
   let tx: VersionedTransaction;
   try {
     tx = VersionedTransaction.deserialize(rawSignedBytes);
@@ -67,12 +101,14 @@ export function validateSignedWsolAtaV0Transaction(
     };
   }
 
+  const diagnostics = extractStructuralDiagnostics(tx);
   const msg = tx.message;
   if (msg.version !== 0) {
     return {
       ok: false,
       status: 403,
       error: "Expected v0 VersionedTransaction.",
+      diagnostics,
     };
   }
   if ((msg.addressTableLookups || []).length !== 0) {
@@ -80,6 +116,7 @@ export function validateSignedWsolAtaV0Transaction(
       ok: false,
       status: 403,
       error: "Address lookup tables are not permitted.",
+      diagnostics,
     };
   }
 
@@ -93,6 +130,7 @@ export function validateSignedWsolAtaV0Transaction(
       ok: false,
       status: 403,
       error: "Unexpected v0 message header privileges.",
+      diagnostics,
     };
   }
 
@@ -110,6 +148,7 @@ export function validateSignedWsolAtaV0Transaction(
       ok: false,
       status: 403,
       error: `Unexpected static account count: ${keys.length}.`,
+      diagnostics,
     };
   }
   for (let i = 0; i < expectedStatic.length; i++) {
@@ -118,6 +157,7 @@ export function validateSignedWsolAtaV0Transaction(
         ok: false,
         status: 403,
         error: `Static account mismatch at index ${i}.`,
+        diagnostics,
       };
     }
   }
@@ -127,6 +167,7 @@ export function validateSignedWsolAtaV0Transaction(
       ok: false,
       status: 403,
       error: "Transaction recentBlockhash does not match server-issued blockhash.",
+      diagnostics,
     };
   }
 
@@ -135,12 +176,18 @@ export function validateSignedWsolAtaV0Transaction(
       ok: false,
       status: 403,
       error: `Expected 1 compiled instruction, got ${msg.compiledInstructions.length}.`,
+      diagnostics,
     };
   }
 
   const ix = msg.compiledInstructions[0];
   if (keys[ix.programIdIndex] !== ASSOCIATED_TOKEN_PROGRAM_ID.toBase58()) {
-    return { ok: false, status: 403, error: "Unexpected program ID." };
+    return {
+      ok: false,
+      status: 403,
+      error: "Unexpected program ID.",
+      diagnostics,
+    };
   }
 
   const expectedKeyIndices = [0, 1, 0, 3, 4, 5];
@@ -153,6 +200,7 @@ export function validateSignedWsolAtaV0Transaction(
       ok: false,
       status: 403,
       error: "Instruction accountKeyIndexes mismatch.",
+      diagnostics,
     };
   }
 
@@ -162,6 +210,7 @@ export function validateSignedWsolAtaV0Transaction(
       ok: false,
       status: 403,
       error: "Instruction data is not CreateIdempotent [1].",
+      diagnostics,
     };
   }
 
@@ -170,12 +219,18 @@ export function validateSignedWsolAtaV0Transaction(
       ok: false,
       status: 403,
       error: "Unexpected signature count or length.",
+      diagnostics,
     };
   }
 
   const sig = new Uint8Array(tx.signatures[0]);
   if (sig.every((b) => b === 0)) {
-    return { ok: false, status: 403, error: "Missing treasury signature." };
+    return {
+      ok: false,
+      status: 403,
+      error: "Missing treasury signature.",
+      diagnostics,
+    };
   }
 
   const treasuryBytes = new Uint8Array(
@@ -188,6 +243,7 @@ export function validateSignedWsolAtaV0Transaction(
       ok: false,
       status: 403,
       error: "Invalid Ed25519 signature for treasury public key.",
+      diagnostics,
     };
   }
 

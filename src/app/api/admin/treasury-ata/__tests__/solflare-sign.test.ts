@@ -603,4 +603,77 @@ describe("Solflare Official /ul/v1/signTransaction & Verification (Step 3)", () 
       validateSignedWsolAtaV0Transaction(staleTx.serialize(), TEST_BLOCKHASH).ok,
     ).toBe(false);
   });
+
+  it("logs only non-sensitive structural diagnostics server-side and never exposes them in API responses", async () => {
+    const { signCookie, signRedirect, dappPub, solflareKp } =
+      await setupConnectedAndSignRequest();
+
+    const treasury = new PublicKey(APPROVED_TREASURY_WALLET);
+    const ata = new PublicKey(EXPECTED_WSOL_ATA);
+    const wsol = new PublicKey(WSOL_MINT);
+    const computeBudgetProgram = new PublicKey(
+      "ComputeBudget111111111111111111111111111111",
+    );
+    const msgWithExtraProgram = new TransactionMessage({
+      payerKey: treasury,
+      recentBlockhash: TEST_BLOCKHASH,
+      instructions: [
+        new TransactionInstruction({
+          programId: computeBudgetProgram,
+          keys: [],
+          data: Buffer.from([2, 0, 0, 0, 0]),
+        }),
+        new TransactionInstruction({
+          programId: ASSOCIATED_TOKEN_PROGRAM_ID,
+          keys: [
+            { pubkey: treasury, isSigner: true, isWritable: true },
+            { pubkey: ata, isSigner: false, isWritable: true },
+            { pubkey: treasury, isSigner: false, isWritable: false },
+            { pubkey: wsol, isSigner: false, isWritable: false },
+            { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+            { pubkey: SPL_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+          ],
+          data: Buffer.from([1]),
+        }),
+      ],
+    }).compileToV0Message();
+    const v0Tx = new VersionedTransaction(msgWithExtraProgram);
+    const fakeSig = new Uint8Array(64).fill(9);
+    v0Tx.signatures[0] = fakeSig;
+    const serializedTxB58 = bs58.encode(v0Tx.serialize());
+
+    const warnSpy = vi.spyOn(console, "warn").mockImplementation(() => {});
+
+    const enc = encryptSignResponse({
+      dappPub,
+      solflareSecretKey: solflareKp.secretKey,
+      payload: { transaction: serializedTxB58 },
+    });
+    const cbUrl = new URL(signRedirect.toString());
+    cbUrl.searchParams.set("nonce", enc.nonce);
+    cbUrl.searchParams.set("data", enc.data);
+
+    const cbRes = await getCallback(
+      new NextRequest(cbUrl.toString(), {
+        headers: { cookie: `${TREASURY_ATA_SESSION_COOKIE}=${signCookie}` },
+      }),
+    );
+    expect(cbRes.status).toBe(403);
+    const bodyText = await cbRes.text();
+    expect(bodyText).not.toContain("diagnostics");
+    expect(bodyText).not.toContain("ComputeBudget");
+
+    expect(warnSpy).toHaveBeenCalledTimes(1);
+    const loggedText = warnSpy.mock.calls[0].join(" ");
+    expect(loggedText).toContain("ComputeBudget111111111111111111111111111111");
+    expect(loggedText).toContain('"numReadonlyUnsignedAccounts":5');
+    expect(loggedText).toContain('"compiledInstructionCount":2');
+    // Must never contain sensitive material
+    expect(loggedText).not.toContain(TEST_BLOCKHASH);
+    expect(loggedText).not.toContain(bs58.encode(fakeSig));
+    expect(loggedText).not.toContain(serializedTxB58);
+    expect(loggedText).not.toContain("solflare-session-token-123");
+    expect(loggedText).not.toContain(enc.nonce);
+    expect(loggedText).not.toContain(signRedirect.searchParams.get("state")!);
+  });
 });
