@@ -1105,3 +1105,26 @@ export const rewardNotificationCycle = pgTable("reward_notification_cycle", {
     .$onUpdate(() => new Date())
     .notNull(),
 });
+
+/**
+ * One-time callback states for admin Solflare Universal Link treasury ATA ceremonies.
+ * Consumed atomically via single-statement UPDATE ... RETURNING across all serverless instances.
+ */
+export const treasuryAtaCallbackStates = pgTable(
+  "treasury_ata_callback_states",
+  {
+    stateHash: text("state_hash").primaryKey(),
+    sessionId: text("session_id").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("treasury_ata_cb_session_exp_idx").on(
+      table.sessionId,
+      table.expiresAt,
+    ),
+  ],
+);
