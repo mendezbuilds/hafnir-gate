@@ -251,6 +251,10 @@ export function getCanonicalAppOrigin(request: NextRequest): string {
     return "https://www.hafnir.systems";
   }
 
+  if (rawHost === "ata-gate.hafnir.systems") {
+    return "https://ata-gate.hafnir.systems";
+  }
+
   const vercelHost = process.env.VERCEL_URL?.trim().toLowerCase();
   const vercelBranchHost = process.env.VERCEL_BRANCH_URL?.trim().toLowerCase();
   if (

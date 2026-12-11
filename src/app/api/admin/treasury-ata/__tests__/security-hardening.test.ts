@@ -163,6 +163,20 @@ describe("Security Review Regression Tests (Steps 1-3)", () => {
     expect(
       getCanonicalAppOrigin(
         new NextRequest(
+          "https://ata-gate.hafnir.systems/api/admin/treasury-ata/connect",
+          {
+            headers: {
+              "x-forwarded-host": "ata-gate.hafnir.systems",
+              "x-forwarded-proto": "https",
+            },
+          },
+        ),
+      ),
+    ).toBe("https://ata-gate.hafnir.systems");
+
+    expect(
+      getCanonicalAppOrigin(
+        new NextRequest(
           "https://hafnir-preview-123.vercel.app/api/admin/treasury-ata/connect",
           {
             headers: {
@@ -184,6 +198,8 @@ describe("Security Review Regression Tests (Steps 1-3)", () => {
 
     for (const badHost of [
       "evil.attacker.com",
+      "evil.hafnir.systems",
+      "staging.hafnir.systems",
       "www.hafnir.systems.evil.com",
       "192.168.1.50:3000",
     ]) {
