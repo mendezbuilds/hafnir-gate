@@ -56,6 +56,7 @@ export interface SolflareConnectSession {
 export interface TreasuryAtaBroadcastSummary {
   signatureBase58: string;
   blockhash?: string;
+  lastValidBlockHeight?: number;
   status: "ambiguous" | "finalized" | "failed";
   updatedAt: number;
 }
@@ -265,6 +266,9 @@ export function decryptSessionCookie(
         signatureBase58: parsed.ataBroadcast.signatureBase58,
         ...(typeof parsed.ataBroadcast.blockhash === "string"
           ? { blockhash: parsed.ataBroadcast.blockhash }
+          : {}),
+        ...(typeof parsed.ataBroadcast.lastValidBlockHeight === "number"
+          ? { lastValidBlockHeight: parsed.ataBroadcast.lastValidBlockHeight }
           : {}),
         status: parsed.ataBroadcast.status,
         updatedAt: parsed.ataBroadcast.updatedAt,

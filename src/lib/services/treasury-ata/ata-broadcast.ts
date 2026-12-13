@@ -14,10 +14,18 @@ import type {
   TreasuryAtaBroadcastSummary,
   VerifiedSignedTxSummary,
 } from "./auth";
+import {
+  type BroadcastAttemptRecord,
+  claimPendingBroadcastAttempt,
+  findBroadcastAttemptBySignature,
+  listUnresolvedOrFinalizedAttempts,
+  transitionBroadcastAttempt,
+} from "./broadcast-ledger";
 import { APPROVED_TREASURY_WALLET } from "./solflare-ul";
 
 export const MAINNET_GENESIS_HASH =
   "5eykt4UsFv8P8NJdTREpY1vzqKqZKvdpKuc147dw2N9d";
+export const MAX_REBROADCAST_ATTEMPTS = 2;
 const MAX_SIGNED_TX_BYTES = 2048;
 const BASE64_RE = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
@@ -61,8 +69,10 @@ export type TreasuryAtaBroadcastResult =
 type GuardRecordStatus = "ambiguous" | "finalized" | "rejected" | "failed";
 
 interface AmbiguousOperationRecord {
+  id?: string;
   signature: string;
   blockhash: string;
+  lastValidBlockHeight: number | null;
 }
 
 let broadcastInFlight = false;
@@ -174,8 +184,13 @@ function verifyExistingWsolAtaAccount(params: {
   >;
   signature: string;
   blockhash: string;
+  lastValidBlockHeight?: number | null;
   now: number;
 }): TreasuryAtaBroadcastResult {
+  const lvbhProp =
+    typeof params.lastValidBlockHeight === "number"
+      ? { lastValidBlockHeight: params.lastValidBlockHeight }
+      : {};
   const parsed = parseTokenAccountInfo(params.accountValue);
   if (parsed.program !== SPL_TOKEN_PROGRAM_ID.toBase58()) {
     return {
@@ -189,6 +204,7 @@ function verifyExistingWsolAtaAccount(params: {
       sessionSummary: {
         signatureBase58: params.signature,
         blockhash: params.blockhash,
+        ...lvbhProp,
         status: "failed",
         updatedAt: params.now,
       },
@@ -207,6 +223,7 @@ function verifyExistingWsolAtaAccount(params: {
       sessionSummary: {
         signatureBase58: params.signature,
         blockhash: params.blockhash,
+        ...lvbhProp,
         status: "failed",
         updatedAt: params.now,
       },
@@ -225,6 +242,7 @@ function verifyExistingWsolAtaAccount(params: {
       sessionSummary: {
         signatureBase58: params.signature,
         blockhash: params.blockhash,
+        ...lvbhProp,
         status: "failed",
         updatedAt: params.now,
       },
@@ -243,6 +261,7 @@ function verifyExistingWsolAtaAccount(params: {
       sessionSummary: {
         signatureBase58: params.signature,
         blockhash: params.blockhash,
+        ...lvbhProp,
         status: "failed",
         updatedAt: params.now,
       },
@@ -265,6 +284,7 @@ function verifyExistingWsolAtaAccount(params: {
     sessionSummary: {
       signatureBase58: params.signature,
       blockhash: params.blockhash,
+      ...lvbhProp,
       status: "finalized",
       updatedAt: params.now,
     },
@@ -284,21 +304,60 @@ function resolveVerificationRpcUrls(
   return Array.from(new Set(candidates.filter((u) => u.length > 0)));
 }
 
-async function reconcilePreviousAmbiguousOperation(params: {
+async function safeTransitionAttempt(
+  params: Parameters<typeof transitionBroadcastAttempt>[0],
+): Promise<void> {
+  await transitionBroadcastAttempt(params);
+}
+
+async function reconcileSingleUnresolvedAttempt(params: {
   rpcUrls: string[];
-  prevSignature: string;
-  prevBlockhash: string;
+  attempt: AmbiguousOperationRecord;
   currentSignature: string;
   now: number;
 }): Promise<
   | { action: "proceed" }
   | { action: "stop"; result: TreasuryAtaBroadcastResult }
 > {
+  const { attempt } = params;
+  if (
+    !attempt.blockhash ||
+    attempt.lastValidBlockHeight === null ||
+    !Number.isSafeInteger(attempt.lastValidBlockHeight) ||
+    attempt.lastValidBlockHeight <= 0
+  ) {
+    if (attempt.id) {
+      await safeTransitionAttempt({
+        id: attempt.id,
+        fromStatuses: ["pending", "ambiguous"],
+        status: "ambiguous",
+        reconciliationOutcome: "missing_metadata",
+        reconciledAt: new Date(params.now),
+        errorCode: "MISSING_METADATA",
+        errorMessage:
+          "Unresolved broadcast attempt lacks complete blockhash/lastValidBlockHeight metadata.",
+        now: params.now,
+      });
+    }
+    return {
+      action: "stop",
+      result: {
+        ok: false,
+        status: 409,
+        broadcastStatus: "conflict",
+        signature: params.currentSignature,
+        error:
+          "A conflicting or ambiguous treasury ATA broadcast lacks complete blockhash metadata for safe reconciliation.",
+      },
+    };
+  }
+
   const ataPubkey = new PublicKey(EXPECTED_WSOL_ATA);
   let snapshots: Array<{
     ataValue: Awaited<ReturnType<Connection["getParsedAccountInfo"]>>["value"];
     sigStatus: Awaited<ReturnType<Connection["getSignatureStatuses"]>>["value"][0];
     blockhashValid: boolean;
+    blockHeight: number;
   }>;
 
   try {
@@ -309,19 +368,23 @@ async function reconcilePreviousAmbiguousOperation(params: {
         if (genesis !== MAINNET_GENESIS_HASH) {
           throw new Error("RPC not connected to mainnet-beta");
         }
-        const [ataResp, sigResp, bhResp] = await Promise.all([
+        const [ataResp, sigResp, bhResp, bhHeight] = await Promise.all([
           conn.getParsedAccountInfo(ataPubkey, "confirmed"),
-          conn.getSignatureStatuses([params.prevSignature], {
+          conn.getSignatureStatuses([attempt.signature], {
             searchTransactionHistory: true,
           }),
-          conn.isBlockhashValid(params.prevBlockhash as Blockhash, {
+          conn.isBlockhashValid(attempt.blockhash as Blockhash, {
             commitment: "confirmed",
           }),
+          typeof conn.getBlockHeight === "function"
+            ? conn.getBlockHeight("confirmed")
+            : Promise.resolve(Number.MAX_SAFE_INTEGER),
         ]);
         return {
           ataValue: ataResp.value,
           sigStatus: sigResp.value?.[0] ?? null,
           blockhashValid: Boolean(bhResp?.value),
+          blockHeight: Number(bhHeight),
         };
       }),
     );
@@ -339,7 +402,6 @@ async function reconcilePreviousAmbiguousOperation(params: {
     };
   }
 
-  // Fail closed if multiple RPCs disagree on ATA existence, signature status, or blockhash validity.
   const first = snapshots[0]!;
   for (let i = 1; i < snapshots.length; i++) {
     const cur = snapshots[i]!;
@@ -349,6 +411,18 @@ async function reconcilePreviousAmbiguousOperation(params: {
       Boolean(cur.sigStatus?.err) === Boolean(first.sigStatus?.err);
     const bhAgree = cur.blockhashValid === first.blockhashValid;
     if (!ataAgree || !sigAgree || !bhAgree) {
+      if (attempt.id) {
+        await safeTransitionAttempt({
+          id: attempt.id,
+          fromStatuses: ["pending", "ambiguous"],
+          status: "ambiguous",
+          reconciliationOutcome: "rpc_disagreement",
+          reconciledAt: new Date(params.now),
+          errorCode: "RPC_DISAGREEMENT",
+          errorMessage: "RPC providers disagreed during reconciliation.",
+          now: params.now,
+        });
+      }
       return {
         action: "stop",
         result: {
@@ -366,22 +440,54 @@ async function reconcilePreviousAmbiguousOperation(params: {
   if (first.ataValue) {
     const verified = verifyExistingWsolAtaAccount({
       accountValue: first.ataValue,
-      signature: params.prevSignature,
-      blockhash: params.prevBlockhash,
+      signature: attempt.signature,
+      blockhash: attempt.blockhash,
+      lastValidBlockHeight: attempt.lastValidBlockHeight,
       now: params.now,
     });
     if (verified.ok) {
-      signatureOutcomes.set(params.prevSignature, "finalized");
-      finalizedSignature = params.prevSignature;
-      activeAmbiguousOperation = null;
+      signatureOutcomes.set(attempt.signature, "finalized");
+      finalizedSignature = attempt.signature;
+      if (attempt.id) {
+        await safeTransitionAttempt({
+          id: attempt.id,
+          fromStatuses: ["pending", "ambiguous"],
+          status: "finalized",
+          reconciliationOutcome: "confirmed_success",
+          reconciledAt: new Date(params.now),
+          now: params.now,
+        });
+      }
     } else {
-      signatureOutcomes.set(params.prevSignature, "failed");
+      signatureOutcomes.set(attempt.signature, "failed");
+      if (attempt.id) {
+        await safeTransitionAttempt({
+          id: attempt.id,
+          fromStatuses: ["pending", "ambiguous"],
+          status: "failed",
+          reconciliationOutcome: "ata_invalid",
+          reconciledAt: new Date(params.now),
+          errorCode: "ATA_INVALID",
+          errorMessage: verified.error,
+          now: params.now,
+        });
+      }
     }
     return { action: "stop", result: verified };
   }
 
   if (first.sigStatus) {
     if (!first.sigStatus.err) {
+      if (attempt.id) {
+        await safeTransitionAttempt({
+          id: attempt.id,
+          fromStatuses: ["pending", "ambiguous"],
+          status: "ambiguous",
+          reconciliationOutcome: "confirmed_success",
+          reconciledAt: new Date(params.now),
+          now: params.now,
+        });
+      }
       return {
         action: "stop",
         result: {
@@ -394,14 +500,35 @@ async function reconcilePreviousAmbiguousOperation(params: {
         },
       };
     }
-    // Previous signature landed and failed deterministically; ATA does not exist.
-    signatureOutcomes.set(params.prevSignature, "failed");
-    activeAmbiguousOperation = null;
+    signatureOutcomes.set(attempt.signature, "failed");
+    if (attempt.id) {
+      await safeTransitionAttempt({
+        id: attempt.id,
+        fromStatuses: ["pending", "ambiguous"],
+        status: "failed",
+        reconciliationOutcome: "confirmed_failed",
+        reconciledAt: new Date(params.now),
+        errorCode: "ON_CHAIN_FAILED",
+        errorMessage: "Previous transaction failed on-chain.",
+        now: params.now,
+      });
+    }
     return { action: "proceed" };
   }
 
-  // Previous signature status is null: only release if its blockhash is confirmed expired/invalid.
-  if (first.blockhashValid) {
+  const stillWithinBlockHeight =
+    snapshots.some((s) => s.blockHeight <= attempt.lastValidBlockHeight!);
+  if (first.blockhashValid || stillWithinBlockHeight) {
+    if (attempt.id) {
+      await safeTransitionAttempt({
+        id: attempt.id,
+        fromStatuses: ["pending", "ambiguous"],
+        status: "ambiguous",
+        reconciliationOutcome: "still_valid_blocked",
+        reconciledAt: new Date(params.now),
+        now: params.now,
+      });
+    }
     return {
       action: "stop",
       result: {
@@ -415,8 +542,19 @@ async function reconcilePreviousAmbiguousOperation(params: {
     };
   }
 
-  signatureOutcomes.set(params.prevSignature, "failed");
-  activeAmbiguousOperation = null;
+  signatureOutcomes.set(attempt.signature, "failed");
+  if (attempt.id) {
+    await safeTransitionAttempt({
+      id: attempt.id,
+      fromStatuses: ["pending", "ambiguous"],
+      status: "failed",
+      reconciliationOutcome: "expired_absent",
+      reconciledAt: new Date(params.now),
+      errorCode: "BLOCKHASH_EXPIRED",
+      errorMessage: "Original blockhash expired with signature absent and ATA absent.",
+      now: params.now,
+    });
+  }
   return { action: "proceed" };
 }
 
@@ -425,6 +563,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
   encoding?: SignedTxEncoding;
   rpcUrl: string;
   verificationRpcUrls?: string[];
+  sessionId?: string;
   verifiedSignedTx?: VerifiedSignedTxSummary;
   sessionBroadcast?: TreasuryAtaBroadcastSummary;
   now?: number;
@@ -553,44 +692,85 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
     params.verificationRpcUrls,
   );
 
-  // Determine if there is an unresolved ambiguous previous operation (different signature)
-  // from either the session cookie (cross-instance) or in-process memory.
-  const prevAmbiguous: AmbiguousOperationRecord | null =
-    params.sessionBroadcast?.status === "ambiguous" &&
-    params.sessionBroadcast.signatureBase58 !== signature
-      ? params.sessionBroadcast.blockhash
-        ? {
-            signature: params.sessionBroadcast.signatureBase58,
-            blockhash: params.sessionBroadcast.blockhash,
-          }
-        : null
-      : activeAmbiguousOperation &&
-          activeAmbiguousOperation.signature !== signature
-        ? activeAmbiguousOperation
-        : null;
-
-  if (
-    params.sessionBroadcast?.status === "ambiguous" &&
-    params.sessionBroadcast.signatureBase58 !== signature &&
-    !params.sessionBroadcast.blockhash
-  ) {
-    return {
-      ok: false,
-      status: 409,
-      broadcastStatus: "conflict",
-      signature,
-      error:
-        "A conflicting or ambiguous treasury ATA broadcast has already occurred and lacks blockhash metadata for reconciliation.",
-    };
-  }
-
   broadcastInFlight = true;
+  let claimedAttempt: BroadcastAttemptRecord | null = null;
   try {
-    if (prevAmbiguous) {
-      const reconciled = await reconcilePreviousAmbiguousOperation({
+    let dbAttempts: BroadcastAttemptRecord[];
+    let existingForSig: BroadcastAttemptRecord | null;
+    try {
+      [dbAttempts, existingForSig] = await Promise.all([
+        listUnresolvedOrFinalizedAttempts(EXPECTED_WSOL_ATA),
+        findBroadcastAttemptBySignature(signature),
+      ]);
+    } catch {
+      return {
+        ok: false,
+        status: 503,
+        broadcastStatus: "rpc_unavailable",
+        signature,
+        error: "Unable to query durable treasury ATA broadcast ledger.",
+      };
+    }
+
+    if (dbAttempts.some((a) => a.status === "finalized")) {
+      finalizedSignature =
+        dbAttempts.find((a) => a.status === "finalized")?.signature ??
+        signature;
+      return {
+        ok: false,
+        status: 409,
+        broadcastStatus: "conflict",
+        signature,
+        error: "Treasury WSOL ATA broadcast has already been finalized.",
+      };
+    }
+
+    if (existingForSig) {
+      return {
+        ok: false,
+        status: 409,
+        broadcastStatus: "conflict",
+        signature,
+        error: "This signed transaction has already been submitted.",
+      };
+    }
+
+    const unresolvedMap = new Map<string, AmbiguousOperationRecord>();
+    for (const row of dbAttempts) {
+      if (row.status === "pending" || row.status === "ambiguous") {
+        unresolvedMap.set(row.signature, {
+          id: row.id,
+          signature: row.signature,
+          blockhash: row.blockhash,
+          lastValidBlockHeight: row.lastValidBlockHeight,
+        });
+      }
+    }
+    if (
+      params.sessionBroadcast?.status === "ambiguous" &&
+      !unresolvedMap.has(params.sessionBroadcast.signatureBase58)
+    ) {
+      unresolvedMap.set(params.sessionBroadcast.signatureBase58, {
+        signature: params.sessionBroadcast.signatureBase58,
+        blockhash: params.sessionBroadcast.blockhash ?? "",
+        lastValidBlockHeight:
+          params.sessionBroadcast.lastValidBlockHeight ?? null,
+      });
+    }
+    if (
+      activeAmbiguousOperation &&
+      !unresolvedMap.has(activeAmbiguousOperation.signature)
+    ) {
+      unresolvedMap.set(
+        activeAmbiguousOperation.signature,
+        activeAmbiguousOperation,
+      );
+    }
+
+    for (const unresolved of unresolvedMap.values()) {
+      const reconciled = await reconcileSingleUnresolvedAttempt({
         rpcUrls,
-        prevSignature: prevAmbiguous.signature,
-        prevBlockhash: prevAmbiguous.blockhash,
+        attempt: unresolved,
         currentSignature: signature,
         now,
       });
@@ -598,6 +778,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
         return reconciled.result;
       }
     }
+    activeAmbiguousOperation = null;
 
     const connection = new Connection(params.rpcUrl, "confirmed");
 
@@ -655,12 +836,14 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
         accountValue: existingAta.value,
         signature,
         blockhash: currentBlockhash,
+        lastValidBlockHeight:
+          params.verifiedSignedTx.lastValidBlockHeight ??
+          Number(latestBlockhash.lastValidBlockHeight),
         now,
       });
       if (verifiedExisting.ok) {
         signatureOutcomes.set(signature, "finalized");
         finalizedSignature = signature;
-        activeAmbiguousOperation = null;
       } else {
         signatureOutcomes.set(signature, "failed");
       }
@@ -680,7 +863,14 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
 
     if (existingSigStatus?.value?.[0]) {
       signatureOutcomes.set(signature, "ambiguous");
-      activeAmbiguousOperation = { signature, blockhash: currentBlockhash };
+      const lvbh =
+        params.verifiedSignedTx.lastValidBlockHeight ??
+        Number(latestBlockhash.lastValidBlockHeight);
+      activeAmbiguousOperation = {
+        signature,
+        blockhash: currentBlockhash,
+        lastValidBlockHeight: lvbh,
+      };
       return {
         ok: false,
         status: 409,
@@ -691,11 +881,38 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
         sessionSummary: {
           signatureBase58: signature,
           blockhash: currentBlockhash,
+          lastValidBlockHeight: lvbh,
           status: "ambiguous",
           updatedAt: now,
         },
       };
     }
+
+    const confirmLastValidBlockHeight =
+      params.verifiedSignedTx.lastValidBlockHeight !== undefined
+        ? BigInt(params.verifiedSignedTx.lastValidBlockHeight)
+        : latestBlockhash.lastValidBlockHeight;
+    const lvbhNumber = Number(confirmLastValidBlockHeight);
+
+    const claim = await claimPendingBroadcastAttempt({
+      ataAddress: EXPECTED_WSOL_ATA,
+      signature,
+      blockhash: currentBlockhash,
+      lastValidBlockHeight: lvbhNumber,
+      sessionId: params.sessionId,
+      now,
+    });
+    if (!claim.claimed) {
+      return {
+        ok: false,
+        status: 409,
+        broadcastStatus: "conflict",
+        signature,
+        error:
+          "A conflicting or duplicate treasury ATA broadcast is already in progress.",
+      };
+    }
+    claimedAttempt = claim.attempt;
 
     let submittedSignature: string;
     try {
@@ -707,6 +924,14 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
     } catch (err) {
       if (isDeterministicRejectionError(err)) {
         signatureOutcomes.set(signature, "rejected");
+        await safeTransitionAttempt({
+          id: claimedAttempt.id,
+          fromStatuses: ["pending"],
+          status: "rejected",
+          errorCode: "RPC_REJECTED",
+          errorMessage: "Solana mainnet RPC rejected the signed transaction.",
+          now,
+        });
         return {
           ok: false,
           status: 502,
@@ -718,7 +943,20 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
       }
 
       signatureOutcomes.set(signature, "ambiguous");
-      activeAmbiguousOperation = { signature, blockhash: currentBlockhash };
+      activeAmbiguousOperation = {
+        id: claimedAttempt.id,
+        signature,
+        blockhash: currentBlockhash,
+        lastValidBlockHeight: lvbhNumber,
+      };
+      await safeTransitionAttempt({
+        id: claimedAttempt.id,
+        fromStatuses: ["pending"],
+        status: "ambiguous",
+        errorCode: "SUBMIT_AMBIGUOUS",
+        errorMessage: "RPC submission timed out or produced an ambiguous outcome.",
+        now,
+      });
       return {
         ok: false,
         status: 504,
@@ -730,6 +968,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
         sessionSummary: {
           signatureBase58: signature,
           blockhash: currentBlockhash,
+          lastValidBlockHeight: lvbhNumber,
           status: "ambiguous",
           updatedAt: now,
         },
@@ -738,7 +977,20 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
 
     if (submittedSignature !== signature) {
       signatureOutcomes.set(signature, "ambiguous");
-      activeAmbiguousOperation = { signature, blockhash: currentBlockhash };
+      activeAmbiguousOperation = {
+        id: claimedAttempt.id,
+        signature,
+        blockhash: currentBlockhash,
+        lastValidBlockHeight: lvbhNumber,
+      };
+      await safeTransitionAttempt({
+        id: claimedAttempt.id,
+        fromStatuses: ["pending"],
+        status: "ambiguous",
+        errorCode: "SIGNATURE_MISMATCH",
+        errorMessage: "RPC returned an unexpected transaction signature.",
+        now,
+      });
       return {
         ok: false,
         status: 502,
@@ -749,60 +1001,234 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
         sessionSummary: {
           signatureBase58: signature,
           blockhash: currentBlockhash,
+          lastValidBlockHeight: lvbhNumber,
           status: "ambiguous",
           updatedAt: now,
         },
       };
     }
 
-    const confirmLastValidBlockHeight =
-      params.verifiedSignedTx.lastValidBlockHeight !== undefined
-        ? BigInt(params.verifiedSignedTx.lastValidBlockHeight)
-        : latestBlockhash.lastValidBlockHeight;
-
-    try {
-      const confirmedRes = await connection.confirmTransaction(
-        {
-          signature: submittedSignature,
-          blockhash: validation.blockhash as Blockhash,
-          lastValidBlockHeight: confirmLastValidBlockHeight,
-        },
-        "confirmed",
-      );
-      if (confirmedRes.value.err) {
-        signatureOutcomes.set(signature, "failed");
-        return {
-          ok: false,
-          status: 502,
-          broadcastStatus: "failed",
-          signature: submittedSignature,
-          confirmationStatus: "failed",
-          error: "Transaction failed during confirmed-level execution.",
-          sessionSummary: {
-            signatureBase58: submittedSignature,
-            status: "failed",
-            updatedAt: now,
+    // Bounded exact-byte rebroadcast loop for confirmed-level confirmation timeouts
+    let confirmedOk = false;
+    let retriesUsed = 0;
+    while (!confirmedOk) {
+      try {
+        const confirmedRes = await connection.confirmTransaction(
+          {
+            signature: submittedSignature,
+            blockhash: validation.blockhash as Blockhash,
+            lastValidBlockHeight: confirmLastValidBlockHeight,
           },
-        };
+          "confirmed",
+        );
+        if (confirmedRes.value.err) {
+          signatureOutcomes.set(signature, "failed");
+          await safeTransitionAttempt({
+            id: claimedAttempt.id,
+            fromStatuses: ["pending"],
+            status: "failed",
+            reconciliationOutcome: "confirmed_failed",
+            reconciledAt: new Date(now),
+            errorCode: "CONFIRMED_FAILED",
+            errorMessage: "Transaction failed during confirmed-level execution.",
+            retryCount: retriesUsed,
+            now,
+          });
+          return {
+            ok: false,
+            status: 502,
+            broadcastStatus: "failed",
+            signature: submittedSignature,
+            confirmationStatus: "failed",
+            error: "Transaction failed during confirmed-level execution.",
+            sessionSummary: {
+              signatureBase58: submittedSignature,
+              blockhash: currentBlockhash,
+              lastValidBlockHeight: lvbhNumber,
+              status: "failed",
+              updatedAt: now,
+            },
+          };
+        }
+        confirmedOk = true;
+      } catch {
+        if (retriesUsed >= MAX_REBROADCAST_ATTEMPTS) {
+          signatureOutcomes.set(signature, "ambiguous");
+          activeAmbiguousOperation = {
+            id: claimedAttempt.id,
+            signature,
+            blockhash: currentBlockhash,
+            lastValidBlockHeight: lvbhNumber,
+          };
+          await safeTransitionAttempt({
+            id: claimedAttempt.id,
+            fromStatuses: ["pending"],
+            status: "ambiguous",
+            errorCode: "CONFIRM_TIMEOUT",
+            errorMessage:
+              "Transaction confirmation timed out before reaching confirmed status.",
+            retryCount: retriesUsed,
+            now,
+          });
+          return {
+            ok: false,
+            status: 504,
+            broadcastStatus: "ambiguous",
+            signature: submittedSignature,
+            confirmationStatus: "unconfirmed",
+            error:
+              "Transaction confirmation timed out before reaching confirmed status.",
+            sessionSummary: {
+              signatureBase58: submittedSignature,
+              blockhash: currentBlockhash,
+              lastValidBlockHeight: lvbhNumber,
+              status: "ambiguous",
+              updatedAt: now,
+            },
+          };
+        }
+
+        // Before rebroadcasting exact same signed bytes, check if already on-chain or blockhash expired
+        let canRebroadcast = false;
+        try {
+          const [sigCheck, bhCheck] = await Promise.all([
+            connection.getSignatureStatuses([submittedSignature], {
+              searchTransactionHistory: true,
+            }),
+            connection.isBlockhashValid(validation.blockhash as Blockhash, {
+              commitment: "confirmed",
+            }),
+          ]);
+          const found = sigCheck.value?.[0];
+          if (found) {
+            if (!found.err) {
+              confirmedOk = true;
+              break;
+            }
+            signatureOutcomes.set(signature, "failed");
+            await safeTransitionAttempt({
+              id: claimedAttempt.id,
+              fromStatuses: ["pending"],
+              status: "failed",
+              reconciliationOutcome: "confirmed_failed",
+              reconciledAt: new Date(now),
+              errorCode: "CONFIRMED_FAILED",
+              errorMessage: "Transaction failed on-chain before rebroadcast.",
+              retryCount: retriesUsed,
+              now,
+            });
+            return {
+              ok: false,
+              status: 502,
+              broadcastStatus: "failed",
+              signature: submittedSignature,
+              confirmationStatus: "failed",
+              error: "Transaction failed during confirmed-level execution.",
+              sessionSummary: {
+                signatureBase58: submittedSignature,
+                blockhash: currentBlockhash,
+                lastValidBlockHeight: lvbhNumber,
+                status: "failed",
+                updatedAt: now,
+              },
+            };
+          }
+          canRebroadcast = Boolean(bhCheck?.value);
+        } catch {
+          canRebroadcast = false;
+        }
+
+        if (!canRebroadcast) {
+          signatureOutcomes.set(signature, "ambiguous");
+          activeAmbiguousOperation = {
+            id: claimedAttempt.id,
+            signature,
+            blockhash: currentBlockhash,
+            lastValidBlockHeight: lvbhNumber,
+          };
+          await safeTransitionAttempt({
+            id: claimedAttempt.id,
+            fromStatuses: ["pending"],
+            status: "ambiguous",
+            errorCode: "CONFIRM_TIMEOUT",
+            errorMessage:
+              "Transaction confirmation timed out and could not be safely rebroadcast.",
+            retryCount: retriesUsed,
+            now,
+          });
+          return {
+            ok: false,
+            status: 504,
+            broadcastStatus: "ambiguous",
+            signature: submittedSignature,
+            confirmationStatus: "unconfirmed",
+            error:
+              "Transaction confirmation timed out before reaching confirmed status.",
+            sessionSummary: {
+              signatureBase58: submittedSignature,
+              blockhash: currentBlockhash,
+              lastValidBlockHeight: lvbhNumber,
+              status: "ambiguous",
+              updatedAt: now,
+            },
+          };
+        }
+
+        retriesUsed += 1;
+        await safeTransitionAttempt({
+          id: claimedAttempt.id,
+          fromStatuses: ["pending"],
+          status: "pending",
+          retryCount: retriesUsed,
+          now,
+        });
+        try {
+          const rebroadcastSig = await connection.sendRawTransaction(
+            decoded.bytes,
+            {
+              skipPreflight: false,
+              preflightCommitment: "confirmed",
+              maxRetries: BigInt(0),
+            },
+          );
+          if (rebroadcastSig !== signature) {
+            throw new Error("Unexpected rebroadcast signature");
+          }
+        } catch {
+          signatureOutcomes.set(signature, "ambiguous");
+          activeAmbiguousOperation = {
+            id: claimedAttempt.id,
+            signature,
+            blockhash: currentBlockhash,
+            lastValidBlockHeight: lvbhNumber,
+          };
+          await safeTransitionAttempt({
+            id: claimedAttempt.id,
+            fromStatuses: ["pending"],
+            status: "ambiguous",
+            errorCode: "REBROADCAST_AMBIGUOUS",
+            errorMessage: "Exact-byte rebroadcast failed or timed out.",
+            retryCount: retriesUsed,
+            now,
+          });
+          return {
+            ok: false,
+            status: 504,
+            broadcastStatus: "ambiguous",
+            signature: submittedSignature,
+            confirmationStatus: "unconfirmed",
+            error:
+              "Transaction confirmation timed out before reaching confirmed status.",
+            sessionSummary: {
+              signatureBase58: submittedSignature,
+              blockhash: currentBlockhash,
+              lastValidBlockHeight: lvbhNumber,
+              status: "ambiguous",
+              updatedAt: now,
+            },
+          };
+        }
       }
-    } catch {
-      signatureOutcomes.set(signature, "ambiguous");
-      activeAmbiguousOperation = { signature, blockhash: currentBlockhash };
-      return {
-        ok: false,
-        status: 504,
-        broadcastStatus: "ambiguous",
-        signature: submittedSignature,
-        confirmationStatus: "unconfirmed",
-        error:
-          "Transaction confirmation timed out before reaching confirmed status.",
-        sessionSummary: {
-          signatureBase58: submittedSignature,
-          blockhash: currentBlockhash,
-          status: "ambiguous",
-          updatedAt: now,
-        },
-      };
     }
 
     try {
@@ -816,6 +1242,17 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
       );
       if (finalizedRes.value.err) {
         signatureOutcomes.set(signature, "failed");
+        await safeTransitionAttempt({
+          id: claimedAttempt.id,
+          fromStatuses: ["pending"],
+          status: "failed",
+          reconciliationOutcome: "confirmed_failed",
+          reconciledAt: new Date(now),
+          errorCode: "FINALIZED_FAILED",
+          errorMessage: "Transaction failed before reaching finalized status.",
+          retryCount: retriesUsed,
+          now,
+        });
         return {
           ok: false,
           status: 502,
@@ -825,6 +1262,8 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
           error: "Transaction failed before reaching finalized status.",
           sessionSummary: {
             signatureBase58: submittedSignature,
+            blockhash: currentBlockhash,
+            lastValidBlockHeight: lvbhNumber,
             status: "failed",
             updatedAt: now,
           },
@@ -832,7 +1271,22 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
       }
     } catch {
       signatureOutcomes.set(signature, "ambiguous");
-      activeAmbiguousOperation = { signature, blockhash: currentBlockhash };
+      activeAmbiguousOperation = {
+        id: claimedAttempt.id,
+        signature,
+        blockhash: currentBlockhash,
+        lastValidBlockHeight: lvbhNumber,
+      };
+      await safeTransitionAttempt({
+        id: claimedAttempt.id,
+        fromStatuses: ["pending"],
+        status: "ambiguous",
+        errorCode: "FINALIZE_TIMEOUT",
+        errorMessage:
+          "Transaction reached confirmed status but timed out waiting for finalization.",
+        retryCount: retriesUsed,
+        now,
+      });
       return {
         ok: false,
         status: 504,
@@ -844,6 +1298,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
         sessionSummary: {
           signatureBase58: submittedSignature,
           blockhash: currentBlockhash,
+          lastValidBlockHeight: lvbhNumber,
           status: "ambiguous",
           updatedAt: now,
         },
@@ -858,7 +1313,22 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
       );
     } catch {
       signatureOutcomes.set(signature, "ambiguous");
-      activeAmbiguousOperation = { signature, blockhash: currentBlockhash };
+      activeAmbiguousOperation = {
+        id: claimedAttempt.id,
+        signature,
+        blockhash: currentBlockhash,
+        lastValidBlockHeight: lvbhNumber,
+      };
+      await safeTransitionAttempt({
+        id: claimedAttempt.id,
+        fromStatuses: ["pending"],
+        status: "ambiguous",
+        errorCode: "ATA_VERIFY_RPC_ERROR",
+        errorMessage:
+          "Transaction finalized, but on-chain WSOL ATA verification query failed.",
+        retryCount: retriesUsed,
+        now,
+      });
       return {
         ok: false,
         status: 503,
@@ -871,6 +1341,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
         sessionSummary: {
           signatureBase58: submittedSignature,
           blockhash: currentBlockhash,
+          lastValidBlockHeight: lvbhNumber,
           status: "ambiguous",
           updatedAt: now,
         },
@@ -879,6 +1350,18 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
 
     if (!ataAccount.value) {
       signatureOutcomes.set(signature, "failed");
+      await safeTransitionAttempt({
+        id: claimedAttempt.id,
+        fromStatuses: ["pending"],
+        status: "failed",
+        reconciliationOutcome: "ata_invalid",
+        reconciledAt: new Date(now),
+        errorCode: "ATA_MISSING",
+        errorMessage:
+          "Transaction finalized, but expected WSOL ATA does not exist on-chain.",
+        retryCount: retriesUsed,
+        now,
+      });
       return {
         ok: false,
         status: 502,
@@ -891,6 +1374,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
         sessionSummary: {
           signatureBase58: submittedSignature,
           blockhash: currentBlockhash,
+          lastValidBlockHeight: lvbhNumber,
           status: "failed",
           updatedAt: now,
         },
@@ -901,16 +1385,37 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
       accountValue: ataAccount.value,
       signature: submittedSignature,
       blockhash: currentBlockhash,
+      lastValidBlockHeight: lvbhNumber,
       now,
     });
     if (!verifiedFinal.ok) {
       signatureOutcomes.set(signature, "failed");
+      await safeTransitionAttempt({
+        id: claimedAttempt.id,
+        fromStatuses: ["pending"],
+        status: "failed",
+        reconciliationOutcome: "ata_invalid",
+        reconciledAt: new Date(now),
+        errorCode: "ATA_INVALID",
+        errorMessage: verifiedFinal.error,
+        retryCount: retriesUsed,
+        now,
+      });
       return verifiedFinal;
     }
 
     signatureOutcomes.set(signature, "finalized");
     finalizedSignature = signature;
     activeAmbiguousOperation = null;
+    await safeTransitionAttempt({
+      id: claimedAttempt.id,
+      fromStatuses: ["pending"],
+      status: "finalized",
+      reconciliationOutcome: "confirmed_success",
+      reconciledAt: new Date(now),
+      retryCount: retriesUsed,
+      now,
+    });
 
     return verifiedFinal;
   } finally {

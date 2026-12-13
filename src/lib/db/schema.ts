@@ -1128,3 +1128,44 @@ export const treasuryAtaCallbackStates = pgTable(
     ),
   ],
 );
+
+/**
+ * Durable broadcast ledger for Solana treasury WSOL ATA initialization attempts.
+ * Preserves every historical attempt and enforces DB-level uniqueness/concurrency
+ * across serverless instances via unique signature and partial active-attempt indexes.
+ */
+export const treasuryAtaBroadcastAttempts = pgTable(
+  "treasury_ata_broadcast_attempts",
+  {
+    id: text("id").primaryKey(),
+    ataAddress: text("ata_address").notNull(),
+    signature: text("signature").notNull(),
+    blockhash: text("blockhash").notNull(),
+    lastValidBlockHeight: bigint("last_valid_block_height", { mode: "number" }),
+    sessionId: text("session_id"),
+    status: text("status").notNull(), // pending | ambiguous | finalized | failed | rejected
+    reconciliationOutcome: text("reconciliation_outcome"),
+    reconciledAt: timestamp("reconciled_at", { withTimezone: true }),
+    errorCode: text("error_code"),
+    errorMessage: text("error_message"),
+    retryCount: integer("retry_count").default(0).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("treasury_ata_ba_signature_uidx").on(table.signature),
+    uniqueIndex("treasury_ata_ba_active_attempt_uidx")
+      .on(table.ataAddress)
+      .where(sql`${table.status} IN ('pending', 'finalized')`),
+    index("treasury_ata_ba_ata_status_idx").on(
+      table.ataAddress,
+      table.status,
+      table.createdAt,
+    ),
+  ],
+);

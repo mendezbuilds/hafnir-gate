@@ -126,6 +126,7 @@ export async function POST(request: NextRequest) {
     signedTransaction,
     encoding,
     rpcUrl,
+    sessionId: session.sid,
     verifiedSignedTx: sf.verifiedSignedTx,
     sessionBroadcast: session.ataBroadcast,
     now,

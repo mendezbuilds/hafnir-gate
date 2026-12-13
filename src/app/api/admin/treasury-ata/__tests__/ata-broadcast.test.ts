@@ -41,6 +41,7 @@ const mockIsBlockhashValid = vi.fn();
 const mockGetParsedAccountInfo = vi.fn();
 const mockGetSignatureStatuses = vi.fn();
 const mockGetLatestBlockhash = vi.fn();
+const mockGetBlockHeight = vi.fn();
 const mockSendRawTransaction = vi.fn();
 const mockConfirmTransaction = vi.fn();
 
@@ -55,12 +56,122 @@ vi.mock("@solana/web3.js", async (importOriginal) => {
         getParsedAccountInfo: mockGetParsedAccountInfo,
         getSignatureStatuses: mockGetSignatureStatuses,
         getLatestBlockhash: mockGetLatestBlockhash,
+        getBlockHeight: mockGetBlockHeight,
         sendRawTransaction: mockSendRawTransaction,
         confirmTransaction: mockConfirmTransaction,
       };
     }),
   };
 });
+
+interface MockLedgerRow {
+  id: string;
+  ataAddress: string;
+  signature: string;
+  blockhash: string;
+  lastValidBlockHeight: number | null;
+  sessionId: string | null;
+  status: "pending" | "ambiguous" | "finalized" | "failed" | "rejected";
+  reconciliationOutcome: string | null;
+  reconciledAt: Date | null;
+  errorCode: string | null;
+  errorMessage: string | null;
+  retryCount: number;
+  createdAt: Date;
+  updatedAt: Date;
+}
+
+const mockLedgerRows = new Map<string, MockLedgerRow>();
+
+vi.mock("@/lib/services/treasury-ata/broadcast-ledger", () => ({
+  listUnresolvedOrFinalizedAttempts: vi.fn(async (ataAddress: string) =>
+    Array.from(mockLedgerRows.values())
+      .filter(
+        (r) =>
+          r.ataAddress === ataAddress &&
+          (r.status === "pending" ||
+            r.status === "ambiguous" ||
+            r.status === "finalized"),
+      )
+      .sort((a, b) => a.createdAt.getTime() - b.createdAt.getTime()),
+  ),
+  findBroadcastAttemptBySignature: vi.fn(async (signature: string) => {
+    for (const r of mockLedgerRows.values()) {
+      if (r.signature === signature) return r;
+    }
+    return null;
+  }),
+  claimPendingBroadcastAttempt: vi.fn(
+    async (params: {
+      ataAddress: string;
+      signature: string;
+      blockhash: string;
+      lastValidBlockHeight: number;
+      sessionId?: string;
+      now?: number;
+    }) => {
+      for (const r of mockLedgerRows.values()) {
+        if (r.signature === params.signature) return { claimed: false };
+        if (
+          r.ataAddress === params.ataAddress &&
+          (r.status === "pending" || r.status === "finalized")
+        ) {
+          return { claimed: false };
+        }
+      }
+      const id = `attempt-${mockLedgerRows.size + 1}`;
+      const nowDate = new Date(params.now ?? Date.now());
+      const row: MockLedgerRow = {
+        id,
+        ataAddress: params.ataAddress,
+        signature: params.signature,
+        blockhash: params.blockhash,
+        lastValidBlockHeight: params.lastValidBlockHeight,
+        sessionId: params.sessionId ?? null,
+        status: "pending",
+        reconciliationOutcome: null,
+        reconciledAt: null,
+        errorCode: null,
+        errorMessage: null,
+        retryCount: 0,
+        createdAt: nowDate,
+        updatedAt: nowDate,
+      };
+      mockLedgerRows.set(id, row);
+      return { claimed: true, attempt: row };
+    },
+  ),
+  transitionBroadcastAttempt: vi.fn(
+    async (params: {
+      id: string;
+      fromStatuses: string[];
+      status: MockLedgerRow["status"];
+      reconciliationOutcome?: string;
+      reconciledAt?: Date;
+      errorCode?: string | null;
+      errorMessage?: string | null;
+      retryCount?: number;
+      now?: number;
+    }) => {
+      const row = mockLedgerRows.get(params.id);
+      if (!row || !params.fromStatuses.includes(row.status)) return null;
+      row.status = params.status;
+      if (params.reconciliationOutcome !== undefined) {
+        row.reconciliationOutcome = params.reconciliationOutcome;
+      }
+      if (params.reconciledAt !== undefined) {
+        row.reconciledAt = params.reconciledAt;
+      }
+      if (params.errorCode !== undefined) row.errorCode = params.errorCode;
+      if (params.errorMessage !== undefined) {
+        row.errorMessage = params.errorMessage;
+      }
+      if (params.retryCount !== undefined) row.retryCount = params.retryCount;
+      row.updatedAt = new Date(params.now ?? Date.now());
+      return row;
+    },
+  ),
+}));
 
 const TEST_SECRET = "test-hafnir-treasury-admin-secret-32chars-minimum-ok";
 const TEST_BLOCKHASH =
@@ -179,6 +290,7 @@ describe("Controlled Solana Treasury ATA Broadcast (Step 4)", () => {
     process.env.HAFNIR_TREASURY_ADMIN_SECRET = TEST_SECRET;
     process.env.SOLANA_RPC_URL = "https://rpc.test.local/?api-key=SECRET_RPC_KEY";
     resetBroadcastGuardForTests();
+    mockLedgerRows.clear();
     vi.clearAllMocks();
 
     mockGetGenesisHash.mockResolvedValue(MAINNET_GENESIS_HASH);
@@ -195,6 +307,7 @@ describe("Controlled Solana Treasury ATA Broadcast (Step 4)", () => {
       blockhash: TEST_BLOCKHASH,
       lastValidBlockHeight: BigInt(458_164_764),
     });
+    mockGetBlockHeight.mockResolvedValue(458_164_900);
     mockConfirmTransaction.mockResolvedValue({
       context: { slot: 2 },
       value: { err: null },
@@ -1446,5 +1559,217 @@ describe("Controlled Solana Treasury ATA Broadcast (Step 4)", () => {
       buildBroadcastRequest({ body: {}, cookie: badCookie, csrfToken: session.csrf }),
     );
     expect(badRes.status).toBe(409);
+  });
+
+  it("reconciles multiple unresolved DB attempts across a cold start and fresh session", async () => {
+    // Seed two historical unresolved ambiguous attempts in DB ledger (cold start + fresh session with no cookie history)
+    mockLedgerRows.set("old-1", {
+      id: "old-1",
+      ataAddress: EXPECTED_WSOL_ATA,
+      signature: "4z9D5R9rr7acUNcRVkjpFR2gH1cDozMUZrhubRNAqXQMqP1cBu7GYdGxvEm6ZFFwnzv1NQvsTnBa7yuWRsRfCKJN",
+      blockhash: TEST_BLOCKHASH,
+      lastValidBlockHeight: 458_164_000,
+      sessionId: "old-session-1",
+      status: "ambiguous",
+      reconciliationOutcome: null,
+      reconciledAt: null,
+      errorCode: "CONFIRM_TIMEOUT",
+      errorMessage: "Timed out",
+      retryCount: 0,
+      createdAt: new Date(Date.now() - 120_000),
+      updatedAt: new Date(Date.now() - 120_000),
+    });
+    mockLedgerRows.set("old-2", {
+      id: "old-2",
+      ataAddress: EXPECTED_WSOL_ATA,
+      signature: "p7QmMFE3SQg9cJNnJG23UUHx3qZDhgrhb16iteWdCgQDm5HYgjnxCtcVoTFhnBTu5JfLn2uGmipADkYKaeAc6ua",
+      blockhash: "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM",
+      lastValidBlockHeight: 458_164_500,
+      sessionId: "old-session-2",
+      status: "ambiguous",
+      reconciliationOutcome: null,
+      reconciledAt: null,
+      errorCode: "CONFIRM_TIMEOUT",
+      errorMessage: "Timed out",
+      retryCount: 0,
+      createdAt: new Date(Date.now() - 60_000),
+      updatedAt: new Date(Date.now() - 60_000),
+    });
+
+    const fresh = makeFakeSignedV0Tx(TEST_BLOCKHASH, 81);
+    const { csrfToken, cookie } = await createVerifiedSession(fresh);
+    vi.spyOn(nacl.sign.detached, "verify").mockReturnValue(true);
+
+    // If old-2 is still within blockHeight window (458_164_400 <= 458_164_500), block even if old-1 expired!
+    mockGetParsedAccountInfo.mockResolvedValue({ value: null });
+    mockGetSignatureStatuses.mockResolvedValue({ context: { slot: 1 }, value: [null] });
+    mockIsBlockhashValid.mockResolvedValue({ context: { slot: 1 }, value: false });
+    mockGetBlockHeight.mockResolvedValue(458_164_400);
+
+    const blockedRes = await postBroadcast(
+      buildBroadcastRequest({ body: {}, cookie, csrfToken }),
+    );
+    expect(blockedRes.status).toBe(409);
+    expect(mockLedgerRows.get("old-1")?.status).toBe("failed");
+    expect(mockLedgerRows.get("old-1")?.reconciliationOutcome).toBe("expired_absent");
+    expect(mockLedgerRows.get("old-2")?.status).toBe("ambiguous");
+    expect(mockSendRawTransaction).not.toHaveBeenCalled();
+
+    // Once blockHeight advances past old-2's lastValidBlockHeight, fresh attempt reconciles old-2 and succeeds!
+    mockGetBlockHeight.mockResolvedValue(458_164_900);
+    mockGetParsedAccountInfo
+      .mockReset()
+      .mockResolvedValueOnce({ value: null }) // reconcile old-2
+      .mockResolvedValueOnce({ value: null }) // preflight fresh
+      .mockResolvedValueOnce(makeFinalizedAtaAccount()); // post-finalization
+    mockIsBlockhashValid
+      .mockReset()
+      .mockResolvedValueOnce({ context: { slot: 1 }, value: false }) // reconcile old-2 expired
+      .mockResolvedValueOnce({ context: { slot: 2 }, value: true }); // fresh valid
+    mockSendRawTransaction.mockResolvedValueOnce(fresh.signatureBase58);
+
+    const okRes = await postBroadcast(
+      buildBroadcastRequest({ body: {}, cookie, csrfToken }),
+    );
+    expect(okRes.status).toBe(200);
+    expect(mockLedgerRows.get("old-2")?.status).toBe("failed");
+    expect(mockLedgerRows.get("old-2")?.reconciliationOutcome).toBe("expired_absent");
+  });
+
+  it("blocks concurrent broadcast requests across separate instances via atomic DB claim", async () => {
+    const s1Tx = makeFakeSignedV0Tx(TEST_BLOCKHASH, 82);
+    const s2Tx = makeFakeSignedV0Tx(TEST_BLOCKHASH, 83);
+    const s1 = await createVerifiedSession(s1Tx);
+    const s2 = await createVerifiedSession(s2Tx);
+    vi.spyOn(nacl.sign.detached, "verify").mockReturnValue(true);
+
+    // Instance 1 holds a pending row in DB while broadcasting; Instance 2's claim fails (409)
+    let releaseFirst!: () => void;
+    const firstSendBlocked = new Promise<string>((resolve) => {
+      releaseFirst = () => resolve(s1Tx.signatureBase58);
+    });
+    mockSendRawTransaction.mockImplementationOnce(() => firstSendBlocked);
+
+    const p1 = postBroadcast(
+      buildBroadcastRequest({ body: {}, cookie: s1.cookie, csrfToken: s1.csrfToken }),
+    );
+    // Reset in-memory guard to simulate a second serverless instance racing while p1's DB row is pending
+    await new Promise((r) => setTimeout(r, 15));
+    resetBroadcastGuardForTests();
+    const p2 = postBroadcast(
+      buildBroadcastRequest({ body: {}, cookie: s2.cookie, csrfToken: s2.csrfToken }),
+    );
+
+    const res2 = await p2;
+    expect(res2.status).toBe(409);
+    releaseFirst();
+    const res1 = await p1;
+    expect(res1.status).toBe(200);
+    expect(mockSendRawTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("fails closed on legacy or DB unresolved attempts with missing lastValidBlockHeight metadata", async () => {
+    mockLedgerRows.set("legacy-1", {
+      id: "legacy-1",
+      ataAddress: EXPECTED_WSOL_ATA,
+      signature: "legacySig111111111111111111111111111111111111111111111111111111111111111111111111111111",
+      blockhash: TEST_BLOCKHASH,
+      lastValidBlockHeight: null,
+      sessionId: "legacy-sess",
+      status: "ambiguous",
+      reconciliationOutcome: null,
+      reconciledAt: null,
+      errorCode: null,
+      errorMessage: null,
+      retryCount: 0,
+      createdAt: new Date(Date.now() - 60_000),
+      updatedAt: new Date(Date.now() - 60_000),
+    });
+
+    const fresh = makeFakeSignedV0Tx(TEST_BLOCKHASH, 84);
+    const { csrfToken, cookie } = await createVerifiedSession(fresh);
+    vi.spyOn(nacl.sign.detached, "verify").mockReturnValue(true);
+
+    const res = await postBroadcast(
+      buildBroadcastRequest({ body: {}, cookie, csrfToken }),
+    );
+    expect(res.status).toBe(409);
+    // Legacy attempt is preserved, not discarded or overwritten
+    expect(mockLedgerRows.get("legacy-1")?.status).toBe("ambiguous");
+    expect(mockLedgerRows.get("legacy-1")?.reconciliationOutcome).toBe("missing_metadata");
+    expect(mockSendRawTransaction).not.toHaveBeenCalled();
+  });
+
+  it("reconciles historical on-chain failed vs successful previous signatures", async () => {
+    mockLedgerRows.set("hist-fail", {
+      id: "hist-fail",
+      ataAddress: EXPECTED_WSOL_ATA,
+      signature: "failedSig111111111111111111111111111111111111111111111111111111111111111111111111111111",
+      blockhash: TEST_BLOCKHASH,
+      lastValidBlockHeight: 458_164_999,
+      sessionId: "s-hist",
+      status: "ambiguous",
+      reconciliationOutcome: null,
+      reconciledAt: null,
+      errorCode: null,
+      errorMessage: null,
+      retryCount: 0,
+      createdAt: new Date(Date.now() - 30_000),
+      updatedAt: new Date(Date.now() - 30_000),
+    });
+
+    const fresh = makeFakeSignedV0Tx(TEST_BLOCKHASH, 85);
+    const { csrfToken, cookie } = await createVerifiedSession(fresh);
+    vi.spyOn(nacl.sign.detached, "verify").mockReturnValue(true);
+
+    // Historical sig found with err -> reconciled to confirmed_failed, allows fresh broadcast!
+    mockGetParsedAccountInfo
+      .mockReset()
+      .mockResolvedValueOnce({ value: null }) // reconcile hist-fail ATA
+      .mockResolvedValueOnce({ value: null }) // preflight fresh ATA
+      .mockResolvedValueOnce(makeFinalizedAtaAccount()); // post-finalization
+    mockGetSignatureStatuses
+      .mockReset()
+      .mockResolvedValueOnce({
+        context: { slot: 10 },
+        value: [{ slot: 9, confirmations: null, err: { InstructionError: [0, "Custom"] }, confirmationStatus: "finalized" }],
+      })
+      .mockResolvedValueOnce({ context: { slot: 11 }, value: [null] });
+    mockSendRawTransaction.mockResolvedValueOnce(fresh.signatureBase58);
+
+    const res = await postBroadcast(
+      buildBroadcastRequest({ body: {}, cookie, csrfToken }),
+    );
+    expect(res.status).toBe(200);
+    expect(mockLedgerRows.get("hist-fail")?.status).toBe("failed");
+    expect(mockLedgerRows.get("hist-fail")?.reconciliationOutcome).toBe("confirmed_failed");
+  });
+
+  it("rebroadcasts the exact same signed bytes up to MAX_REBROADCAST_ATTEMPTS on confirmation timeout", async () => {
+    const signed = makeFakeSignedV0Tx(TEST_BLOCKHASH, 86);
+    const { csrfToken, cookie } = await createVerifiedSession(signed);
+    vi.spyOn(nacl.sign.detached, "verify").mockReturnValue(true);
+
+    mockSendRawTransaction.mockResolvedValue(signed.signatureBase58);
+    // Timeout on initial confirm, timeout on 1st rebroadcast confirm, succeed on 2nd rebroadcast confirm
+    mockConfirmTransaction
+      .mockRejectedValueOnce(new Error("Confirm timeout 1"))
+      .mockRejectedValueOnce(new Error("Confirm timeout 2"))
+      .mockResolvedValueOnce({ context: { slot: 5 }, value: { err: null } }) // confirmed
+      .mockResolvedValueOnce({ context: { slot: 6 }, value: { err: null } }); // finalized
+
+    const res = await postBroadcast(
+      buildBroadcastRequest({ body: {}, cookie, csrfToken }),
+    );
+    expect(res.status).toBe(200);
+    expect(mockSendRawTransaction).toHaveBeenCalledTimes(3); // 1 initial + 2 rebroadcasts
+    for (const call of mockSendRawTransaction.mock.calls) {
+      expect(call[0]).toEqual(signed.rawBytes);
+    }
+    const finalizedRow = Array.from(mockLedgerRows.values()).find(
+      (r) => r.signature === signed.signatureBase58,
+    );
+    expect(finalizedRow?.status).toBe("finalized");
+    expect(finalizedRow?.retryCount).toBe(2);
   });
 });
