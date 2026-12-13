@@ -491,6 +491,20 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
     };
   }
 
+  if (
+    params.verifiedSignedTx.lastValidBlockHeight !== undefined &&
+    (!Number.isSafeInteger(params.verifiedSignedTx.lastValidBlockHeight) ||
+      params.verifiedSignedTx.lastValidBlockHeight <= 0)
+  ) {
+    return {
+      ok: false,
+      status: 409,
+      broadcastStatus: "conflict",
+      error:
+        "Verified transaction blockhash metadata is invalid; please re-sign in Step 3.",
+    };
+  }
+
   const signature = validation.signatureBase58;
   const currentBlockhash = validation.blockhash;
   const priorOutcome = signatureOutcomes.get(signature);
@@ -741,12 +755,17 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
       };
     }
 
+    const confirmLastValidBlockHeight =
+      params.verifiedSignedTx.lastValidBlockHeight !== undefined
+        ? BigInt(params.verifiedSignedTx.lastValidBlockHeight)
+        : latestBlockhash.lastValidBlockHeight;
+
     try {
       const confirmedRes = await connection.confirmTransaction(
         {
           signature: submittedSignature,
           blockhash: validation.blockhash as Blockhash,
-          lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
+          lastValidBlockHeight: confirmLastValidBlockHeight,
         },
         "confirmed",
       );
@@ -791,7 +810,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
         {
           signature: submittedSignature,
           blockhash: validation.blockhash as Blockhash,
-          lastValidBlockHeight: latestBlockhash.lastValidBlockHeight,
+          lastValidBlockHeight: confirmLastValidBlockHeight,
         },
         "finalized",
       );

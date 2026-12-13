@@ -1386,4 +1386,65 @@ describe("Controlled Solana Treasury ATA Broadcast (Step 4)", () => {
       }
     }
   });
+
+  it("uses verifiedSignedTx.lastValidBlockHeight for confirmTransaction and fails closed if invalid", async () => {
+    const signed = makeFakeSignedV0Tx(TEST_BLOCKHASH, 75);
+    const now = Date.now();
+    const session = createTreasuryAtaSession(now);
+    session.solflare = {
+      connectionMode: "extension",
+      dappEncryptionSecretKey: "ext",
+      dappEncryptionPublicKey: "ext",
+      connectedWallet: APPROVED_TREASURY_WALLET,
+      connectedAt: now,
+      connectionExpiresAt: now + 600_000,
+      verifiedSignedTx: {
+        signatureBase58: signed.signatureBase58,
+        blockhash: TEST_BLOCKHASH,
+        lastValidBlockHeight: 123_456_789,
+        verifiedAt: now,
+        expiresAt: now + 180_000,
+        signedTxBase64: signed.base64,
+        ata: EXPECTED_WSOL_ATA,
+        payer: APPROVED_TREASURY_WALLET,
+        mint: WSOL_MINT,
+      },
+    };
+    const cookie = encryptSessionCookie(session)!;
+
+    vi.spyOn(nacl.sign.detached, "verify").mockReturnValueOnce(true);
+    mockSendRawTransaction.mockResolvedValueOnce(signed.signatureBase58);
+
+    const okRes = await postBroadcast(
+      buildBroadcastRequest({ body: {}, cookie, csrfToken: session.csrf }),
+    );
+    expect(okRes.status).toBe(200);
+    expect(mockConfirmTransaction).toHaveBeenNthCalledWith(
+      1,
+      {
+        signature: signed.signatureBase58,
+        blockhash: TEST_BLOCKHASH,
+        lastValidBlockHeight: BigInt(123_456_789),
+      },
+      "confirmed",
+    );
+    expect(mockConfirmTransaction).toHaveBeenNthCalledWith(
+      2,
+      {
+        signature: signed.signatureBase58,
+        blockhash: TEST_BLOCKHASH,
+        lastValidBlockHeight: BigInt(123_456_789),
+      },
+      "finalized",
+    );
+
+    resetBroadcastGuardForTests();
+    session.solflare.verifiedSignedTx!.lastValidBlockHeight = -1;
+    const badCookie = encryptSessionCookie(session)!;
+    vi.spyOn(nacl.sign.detached, "verify").mockReturnValueOnce(true);
+    const badRes = await postBroadcast(
+      buildBroadcastRequest({ body: {}, cookie: badCookie, csrfToken: session.csrf }),
+    );
+    expect(badRes.status).toBe(409);
+  });
 });

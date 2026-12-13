@@ -22,9 +22,10 @@ export async function GET(request: NextRequest) {
   const now = Date.now();
   const solflareConnected = Boolean(
     session.solflare?.connectedWallet &&
-      session.solflare?.solflareSession &&
       session.solflare?.connectionExpiresAt &&
-      session.solflare.connectionExpiresAt > now,
+      session.solflare.connectionExpiresAt > now &&
+      (session.solflare.connectionMode === "extension" ||
+        session.solflare.solflareSession),
   );
   return NextResponse.json(
     {
@@ -32,6 +33,9 @@ export async function GET(request: NextRequest) {
       expiresAt: session.exp,
       csrfToken: session.csrf,
       solflareConnected,
+      connectionMode: solflareConnected
+        ? (session.solflare!.connectionMode ?? "universal_link")
+        : null,
       connectedWallet: solflareConnected
         ? session.solflare!.connectedWallet
         : null,

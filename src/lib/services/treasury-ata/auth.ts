@@ -15,13 +15,21 @@ export const VERIFIED_TX_TTL_MS = 3 * 60 * 1000; // 3 minutes
 
 export interface PendingSignRequest {
   expectedBlockhash: string;
+  lastValidBlockHeight?: number;
   stateHash: string;
+  expiresAt: number;
+}
+
+export interface PendingExtensionConnect {
+  stateHash: string;
+  challengeMessage: string;
   expiresAt: number;
 }
 
 export interface VerifiedSignedTxSummary {
   signatureBase58: string;
   blockhash: string;
+  lastValidBlockHeight?: number;
   verifiedAt: number;
   expiresAt: number;
   signedTxBase64: string;
@@ -31,9 +39,11 @@ export interface VerifiedSignedTxSummary {
 }
 
 export interface SolflareConnectSession {
+  connectionMode?: "universal_link" | "extension";
   dappEncryptionSecretKey: string;
   dappEncryptionPublicKey: string;
   pendingConnectStateHash?: string;
+  pendingExtensionConnect?: PendingExtensionConnect;
   solflareEncryptionPublicKey?: string;
   solflareSession?: string;
   connectedWallet?: string;
@@ -187,10 +197,21 @@ export function decryptSessionCookie(
         typeof sf.dappEncryptionPublicKey === "string"
       ) {
         solflare = {
+          ...(sf.connectionMode === "extension" || sf.connectionMode === "universal_link"
+            ? { connectionMode: sf.connectionMode }
+            : {}),
           dappEncryptionSecretKey: sf.dappEncryptionSecretKey,
           dappEncryptionPublicKey: sf.dappEncryptionPublicKey,
           ...(typeof sf.pendingConnectStateHash === "string"
             ? { pendingConnectStateHash: sf.pendingConnectStateHash }
+            : {}),
+          ...(sf.pendingExtensionConnect &&
+          typeof sf.pendingExtensionConnect === "object" &&
+          typeof sf.pendingExtensionConnect.stateHash === "string" &&
+          typeof sf.pendingExtensionConnect.challengeMessage === "string" &&
+          typeof sf.pendingExtensionConnect.expiresAt === "number" &&
+          sf.pendingExtensionConnect.expiresAt > now
+            ? { pendingExtensionConnect: sf.pendingExtensionConnect }
             : {}),
           ...(typeof sf.solflareEncryptionPublicKey === "string"
             ? { solflareEncryptionPublicKey: sf.solflareEncryptionPublicKey }

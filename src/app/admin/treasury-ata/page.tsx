@@ -1,6 +1,10 @@
 "use client";
 
-import { useEffect, useState } from "react";
+import { WalletReadyState } from "@solana/wallet-adapter-base";
+import { useWallet } from "@solana/wallet-adapter-react";
+import { VersionedTransaction } from "@solana/web3.js";
+import bs58 from "bs58";
+import { useEffect, useState, useSyncExternalStore } from "react";
 
 interface VerifiedSignedTxSummary {
   signatureBase58: string;
@@ -36,6 +40,7 @@ interface SessionState {
   expiresAt: number | null;
   csrfToken: string | null;
   solflareConnected: boolean;
+  connectionMode: "universal_link" | "extension" | null;
   connectedWallet: string | null;
   connectionExpiresAt: number | null;
   verifiedSignedTx: VerifiedSignedTxSummary | null;
@@ -43,12 +48,33 @@ interface SessionState {
 }
 
 export default function TreasuryAtaAdminPage() {
+  const { wallets, select } = useWallet();
+  const solflareWallet = wallets.find(
+    (w) => w.adapter.name.toLowerCase() === "solflare",
+  );
+  const windowSolflareDetected = useSyncExternalStore(
+    () => () => {},
+    () =>
+      Boolean(
+        (window as unknown as { solflare?: { isSolflare?: boolean } }).solflare
+          ?.isSolflare,
+      ),
+    () => false,
+  );
+
+  const extensionDetected = Boolean(
+    solflareWallet &&
+      (solflareWallet.readyState === WalletReadyState.Installed ||
+        windowSolflareDetected),
+  );
+
   const [secret, setSecret] = useState("");
   const [session, setSession] = useState<SessionState>({
     authenticated: false,
     expiresAt: null,
     csrfToken: null,
     solflareConnected: false,
+    connectionMode: null,
     connectedWallet: null,
     connectionExpiresAt: null,
     verifiedSignedTx: null,
@@ -78,6 +104,7 @@ export default function TreasuryAtaAdminPage() {
           expiresAt?: number;
           csrfToken?: string;
           solflareConnected?: boolean;
+          connectionMode?: "universal_link" | "extension" | null;
           connectedWallet?: string | null;
           connectionExpiresAt?: number | null;
           verifiedSignedTx?: VerifiedSignedTxSummary | null;
@@ -88,6 +115,7 @@ export default function TreasuryAtaAdminPage() {
           expiresAt: data.expiresAt ?? null,
           csrfToken: data.csrfToken ?? null,
           solflareConnected: Boolean(data.solflareConnected),
+          connectionMode: data.connectionMode ?? null,
           connectedWallet: data.connectedWallet ?? null,
           connectionExpiresAt: data.connectionExpiresAt ?? null,
           verifiedSignedTx: data.verifiedSignedTx ?? null,
@@ -140,6 +168,7 @@ export default function TreasuryAtaAdminPage() {
       expiresAt: data.expiresAt ?? null,
       csrfToken: data.csrfToken ?? null,
       solflareConnected: false,
+      connectionMode: null,
       connectedWallet: null,
       connectionExpiresAt: null,
       verifiedSignedTx: null,
@@ -149,11 +178,115 @@ export default function TreasuryAtaAdminPage() {
     setStatus("Authenticated. Ready to connect Solflare iOS via Universal Link.");
   }
 
+  async function refreshSession() {
+    const res = await fetch("/api/admin/treasury-ata/session", {
+      cache: "no-store",
+      credentials: "same-origin",
+    });
+    if (!res.ok) return;
+    const data = (await res.json()) as Partial<SessionState>;
+    setSession((prev) => ({
+      ...prev,
+      authenticated: Boolean(data.authenticated),
+      expiresAt: data.expiresAt ?? null,
+      csrfToken: data.csrfToken ?? prev.csrfToken,
+      solflareConnected: Boolean(data.solflareConnected),
+      connectionMode: data.connectionMode ?? null,
+      connectedWallet: data.connectedWallet ?? null,
+      connectionExpiresAt: data.connectionExpiresAt ?? null,
+      verifiedSignedTx: data.verifiedSignedTx ?? null,
+      ataBroadcast: data.ataBroadcast ?? null,
+    }));
+  }
+
   async function handleConnectSolflare() {
     if (!session.csrfToken) return;
     setBusy(true);
-    setStatus("Preparing Solflare Universal Link handshake...");
     try {
+      if (extensionDetected && solflareWallet) {
+        setStatus("Requesting Solflare extension verification challenge...");
+        const initRes = await fetch("/api/admin/treasury-ata/connect", {
+          method: "POST",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": session.csrfToken,
+          },
+          body: JSON.stringify({ mode: "extension" }),
+        });
+        const initData = (await initRes.json()) as {
+          ok?: boolean;
+          challengeMessage?: string;
+          state?: string;
+          expectedWallet?: string;
+          error?: string;
+        };
+        if (
+          !initRes.ok ||
+          !initData.ok ||
+          !initData.challengeMessage ||
+          !initData.state
+        ) {
+          setStatus(initData.error ?? "Failed to initiate extension challenge.");
+          return;
+        }
+
+        setStatus("Opening Solflare browser extension...");
+        select(solflareWallet.adapter.name);
+        await solflareWallet.adapter.connect();
+        const pk = solflareWallet.adapter.publicKey?.toBase58();
+        if (!pk) {
+          setStatus("Solflare extension did not return a public key.");
+          return;
+        }
+        if (initData.expectedWallet && pk !== initData.expectedWallet) {
+          await solflareWallet.adapter.disconnect();
+          setStatus(
+            `Connected wallet ${pk} does not match approved treasury wallet.`,
+          );
+          return;
+        }
+
+        const adapterWithMsg = solflareWallet.adapter as typeof solflareWallet.adapter & {
+          signMessage?: (message: Uint8Array) => Promise<Uint8Array>;
+        };
+        if (typeof adapterWithMsg.signMessage !== "function") {
+          setStatus("Solflare extension does not support signMessage verification.");
+          return;
+        }
+
+        setStatus("Approve verification message in Solflare extension...");
+        const sigBytes = await adapterWithMsg.signMessage(
+          new TextEncoder().encode(initData.challengeMessage),
+        );
+
+        const verifyRes = await fetch("/api/admin/treasury-ata/connect", {
+          method: "PUT",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": session.csrfToken,
+          },
+          body: JSON.stringify({
+            publicKey: pk,
+            signature: bs58.encode(sigBytes),
+            state: initData.state,
+          }),
+        });
+        const verifyData = (await verifyRes.json()) as {
+          ok?: boolean;
+          error?: string;
+        };
+        if (!verifyRes.ok || !verifyData.ok) {
+          setStatus(verifyData.error ?? "Failed to verify Solflare extension.");
+          return;
+        }
+        await refreshSession();
+        setStatus("Solflare extension connected and verified. Ready to sign WSOL ATA.");
+        return;
+      }
+
+      setStatus("Preparing Solflare Universal Link handshake...");
       const res = await fetch("/api/admin/treasury-ata/connect", {
         method: "POST",
         credentials: "same-origin",
@@ -169,8 +302,12 @@ export default function TreasuryAtaAdminPage() {
         return;
       }
       window.location.assign(data.connectUrl);
-    } catch {
-      setStatus("Failed to initiate Solflare connection.");
+    } catch (err) {
+      setStatus(
+        err instanceof Error
+          ? err.message
+          : "Failed to initiate Solflare connection.",
+      );
     } finally {
       setBusy(false);
     }
@@ -188,16 +325,97 @@ export default function TreasuryAtaAdminPage() {
       });
       const data = (await res.json()) as {
         ok?: boolean;
+        mode?: "universal_link" | "extension";
         signUrl?: string;
+        unsignedTxBase64?: string;
+        state?: string;
         error?: string;
       };
-      if (!res.ok || !data.ok || !data.signUrl) {
+      if (!res.ok || !data.ok) {
         setStatus(data.error ?? "Failed to prepare signing request.");
         return;
       }
+
+      if (data.mode === "extension" && data.unsignedTxBase64 && data.state) {
+        if (!solflareWallet) {
+          setStatus("Solflare browser extension is not available.");
+          return;
+        }
+        if (!solflareWallet.adapter.connected) {
+          select(solflareWallet.adapter.name);
+          await solflareWallet.adapter.connect();
+        }
+        const activePk = solflareWallet.adapter.publicKey?.toBase58();
+        if (!activePk) {
+          setStatus("Solflare extension did not return an active public key.");
+          return;
+        }
+        if (session.connectedWallet && activePk !== session.connectedWallet) {
+          setStatus(
+            `Connected Solflare account (${activePk}) does not match verified treasury wallet (${session.connectedWallet}). Please switch back or reconnect.`,
+          );
+          return;
+        }
+        const adapterWithSign = solflareWallet.adapter as typeof solflareWallet.adapter & {
+          signTransaction?: (
+            tx: VersionedTransaction,
+          ) => Promise<VersionedTransaction>;
+        };
+        if (typeof adapterWithSign.signTransaction !== "function") {
+          setStatus("Solflare extension does not support signTransaction.");
+          return;
+        }
+
+        const rawBytes = Uint8Array.from(
+          atob(data.unsignedTxBase64),
+          (c) => c.charCodeAt(0),
+        );
+        const unsignedTx = VersionedTransaction.deserialize(rawBytes);
+
+        setStatus("Approve WSOL ATA transaction in Solflare extension...");
+        const signedTx = await adapterWithSign.signTransaction(unsignedTx);
+        const signedBase64 = btoa(
+          String.fromCharCode(...signedTx.serialize()),
+        );
+
+        const verifyRes = await fetch("/api/admin/treasury-ata/sign", {
+          method: "PUT",
+          credentials: "same-origin",
+          headers: {
+            "Content-Type": "application/json",
+            "X-CSRF-Token": session.csrfToken,
+          },
+          body: JSON.stringify({
+            signedTransaction: signedBase64,
+            state: data.state,
+          }),
+        });
+        const verifyData = (await verifyRes.json()) as {
+          ok?: boolean;
+          error?: string;
+        };
+        if (!verifyRes.ok || !verifyData.ok) {
+          setStatus(verifyData.error ?? "Signed transaction verification failed.");
+          return;
+        }
+        await refreshSession();
+        setStatus(
+          "Signed transaction verified independently (NOT broadcast — awaiting Step 4).",
+        );
+        return;
+      }
+
+      if (!data.signUrl) {
+        setStatus("Failed to prepare Solflare signing URL.");
+        return;
+      }
       window.location.assign(data.signUrl);
-    } catch {
-      setStatus("Failed to prepare signing request.");
+    } catch (err) {
+      setStatus(
+        err instanceof Error
+          ? err.message
+          : "Failed to prepare signing request.",
+      );
     } finally {
       setBusy(false);
     }
@@ -244,6 +462,7 @@ export default function TreasuryAtaAdminPage() {
       expiresAt: null,
       csrfToken: null,
       solflareConnected: false,
+      connectionMode: null,
       connectedWallet: null,
       connectionExpiresAt: null,
       verifiedSignedTx: null,
@@ -344,9 +563,13 @@ export default function TreasuryAtaAdminPage() {
               disabled={busy}
               className="w-full rounded border border-amber-500/60 px-4 py-2 font-semibold text-amber-400 disabled:opacity-50"
             >
-              {session.solflareConnected
-                ? "Reconnect Solflare (iOS Universal Link)"
-                : "Connect Solflare (iOS Universal Link)"}
+              {extensionDetected
+                ? session.solflareConnected
+                  ? "Reconnect Solflare (Browser Extension)"
+                  : "Connect Solflare (Browser Extension)"
+                : session.solflareConnected
+                  ? "Reconnect Solflare (iOS Universal Link)"
+                  : "Connect Solflare (iOS Universal Link)"}
             </button>
 
             {session.solflareConnected && (
