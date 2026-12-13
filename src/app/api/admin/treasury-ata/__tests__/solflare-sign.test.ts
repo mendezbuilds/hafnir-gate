@@ -20,7 +20,9 @@ import {
 import { WSOL_MINT } from "@/lib/services/trading/types";
 import {
   buildWsolAtaCreateV0Transaction,
+  COMPUTE_BUDGET_PROGRAM_ID,
   EXPECTED_WSOL_ATA,
+  LIGHTHOUSE_PROGRAM_ID,
   validateSignedWsolAtaV0Transaction,
 } from "@/lib/services/treasury-ata/ata-transaction";
 import { TREASURY_ATA_SESSION_COOKIE } from "@/lib/services/treasury-ata/auth";
@@ -601,6 +603,350 @@ describe("Solflare Official /ul/v1/signTransaction & Verification (Step 3)", () 
     );
     expect(
       validateSignedWsolAtaV0Transaction(staleTx.serialize(), TEST_BLOCKHASH).ok,
+    ).toBe(false);
+  });
+
+  it("accepts legitimate Solflare transaction with Compute Budget and Lighthouse read-only assertions", async () => {
+    const treasury = new PublicKey(APPROVED_TREASURY_WALLET);
+    const ata = new PublicKey(EXPECTED_WSOL_ATA);
+    const wsol = new PublicKey(WSOL_MINT);
+    const computeBudget = new PublicKey(COMPUTE_BUDGET_PROGRAM_ID);
+    const lighthouse = new PublicKey(LIGHTHOUSE_PROGRAM_ID);
+
+    function makeCuLimit(units: number): Buffer {
+      const b = Buffer.alloc(5);
+      b[0] = 0x02;
+      b.writeUInt32LE(units, 1);
+      return b;
+    }
+    function makeCuPrice(microLamports: bigint): Buffer {
+      const b = Buffer.alloc(9);
+      b[0] = 0x03;
+      b.writeBigUInt64LE(microLamports, 1);
+      return b;
+    }
+
+    const msg = new TransactionMessage({
+      payerKey: treasury,
+      recentBlockhash: TEST_BLOCKHASH,
+      instructions: [
+        new TransactionInstruction({
+          programId: ASSOCIATED_TOKEN_PROGRAM_ID,
+          keys: [
+            { pubkey: treasury, isSigner: true, isWritable: true },
+            { pubkey: ata, isSigner: false, isWritable: true },
+            { pubkey: treasury, isSigner: false, isWritable: false },
+            { pubkey: wsol, isSigner: false, isWritable: false },
+            { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+            { pubkey: SPL_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+          ],
+          data: Buffer.from([1]),
+        }),
+        new TransactionInstruction({
+          programId: computeBudget,
+          keys: [],
+          data: makeCuLimit(200_000),
+        }),
+        new TransactionInstruction({
+          programId: computeBudget,
+          keys: [],
+          data: makeCuPrice(BigInt(1_250_000)), // exact 250,000 lamports
+        }),
+        new TransactionInstruction({
+          programId: lighthouse,
+          keys: [{ pubkey: treasury, isSigner: false, isWritable: false }],
+          data: Buffer.from([5, 0, 1]), // AssertAccountInfo
+        }),
+        new TransactionInstruction({
+          programId: lighthouse,
+          keys: [{ pubkey: ata, isSigner: false, isWritable: false }],
+          data: Buffer.from([9, 0, 1]), // AssertTokenAccount
+        }),
+      ],
+    }).compileToV0Message();
+
+    const tx = new VersionedTransaction(msg);
+    tx.signatures[0] = new Uint8Array(64).fill(7);
+    const spy = vi.spyOn(nacl.sign.detached, "verify").mockReturnValueOnce(true);
+
+    const res = validateSignedWsolAtaV0Transaction(
+      tx.serialize(),
+      TEST_BLOCKHASH,
+    );
+    expect(res.ok).toBe(true);
+    expect(spy).toHaveBeenCalledTimes(1);
+    expect(mockSendRawTransaction).not.toHaveBeenCalled();
+
+    // Test each permitted Lighthouse discriminator: {2, 3, 4, 5, 6, 9, 10}
+    for (const [disc, acctCount] of [
+      [2, 1],
+      [3, 1],
+      [4, 2],
+      [5, 1],
+      [6, 1],
+      [9, 1],
+      [10, 1],
+    ] as const) {
+      const lhKeys =
+        acctCount === 2
+          ? [
+              { pubkey: treasury, isSigner: false, isWritable: false },
+              { pubkey: ata, isSigner: false, isWritable: false },
+            ]
+          : [{ pubkey: ata, isSigner: false, isWritable: false }];
+      const dMsg = new TransactionMessage({
+        payerKey: treasury,
+        recentBlockhash: TEST_BLOCKHASH,
+        instructions: [
+          new TransactionInstruction({
+            programId: ASSOCIATED_TOKEN_PROGRAM_ID,
+            keys: [
+              { pubkey: treasury, isSigner: true, isWritable: true },
+              { pubkey: ata, isSigner: false, isWritable: true },
+              { pubkey: treasury, isSigner: false, isWritable: false },
+              { pubkey: wsol, isSigner: false, isWritable: false },
+              { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+              { pubkey: SPL_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+            ],
+            data: Buffer.from([1]),
+          }),
+          new TransactionInstruction({
+            programId: lighthouse,
+            keys: lhKeys,
+            data: Buffer.from([disc, 0, 1]),
+          }),
+        ],
+      }).compileToV0Message();
+      const dTx = new VersionedTransaction(dMsg);
+      dTx.signatures[0] = new Uint8Array(64).fill(3);
+      vi.spyOn(nacl.sign.detached, "verify").mockReturnValueOnce(true);
+      expect(
+        validateSignedWsolAtaV0Transaction(dTx.serialize(), TEST_BLOCKHASH).ok,
+      ).toBe(true);
+    }
+  });
+
+  it("rejects Lighthouse MemoryWrite/Close, unsupported discriminators, unapproved targets, Compute Budget abuses, and header/key tampering", async () => {
+    const treasury = new PublicKey(APPROVED_TREASURY_WALLET);
+    const ata = new PublicKey(EXPECTED_WSOL_ATA);
+    const wsol = new PublicKey(WSOL_MINT);
+    const computeBudget = new PublicKey(COMPUTE_BUDGET_PROGRAM_ID);
+    const lighthouse = new PublicKey(LIGHTHOUSE_PROGRAM_ID);
+    const rogue = (await Keypair.generate()).publicKey;
+
+    const baseAtaIx = new TransactionInstruction({
+      programId: ASSOCIATED_TOKEN_PROGRAM_ID,
+      keys: [
+        { pubkey: treasury, isSigner: true, isWritable: true },
+        { pubkey: ata, isSigner: false, isWritable: true },
+        { pubkey: treasury, isSigner: false, isWritable: false },
+        { pubkey: wsol, isSigner: false, isWritable: false },
+        { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+        { pubkey: SPL_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      ],
+      data: Buffer.from([1]),
+    });
+
+    function checkRejected(ixs: TransactionInstruction[]) {
+      const m = new TransactionMessage({
+        payerKey: treasury,
+        recentBlockhash: TEST_BLOCKHASH,
+        instructions: ixs,
+      }).compileToV0Message();
+      const t = new VersionedTransaction(m);
+      t.signatures[0] = new Uint8Array(64).fill(5);
+      return validateSignedWsolAtaV0Transaction(t.serialize(), TEST_BLOCKHASH);
+    }
+
+    // Lighthouse MemoryWrite (0) and MemoryClose (1)
+    expect(
+      checkRejected([
+        baseAtaIx,
+        new TransactionInstruction({
+          programId: lighthouse,
+          keys: [{ pubkey: treasury, isSigner: false, isWritable: false }],
+          data: Buffer.from([0, 0, 1]),
+        }),
+      ]).ok,
+    ).toBe(false);
+    expect(
+      checkRejected([
+        baseAtaIx,
+        new TransactionInstruction({
+          programId: lighthouse,
+          keys: [{ pubkey: treasury, isSigner: false, isWritable: false }],
+          data: Buffer.from([1, 0, 1]),
+        }),
+      ]).ok,
+    ).toBe(false);
+
+    // Unsupported Lighthouse discriminators (7, 8, 11..17, 99)
+    for (const badDisc of [7, 8, 11, 12, 13, 14, 15, 16, 17, 99]) {
+      expect(
+        checkRejected([
+          baseAtaIx,
+          new TransactionInstruction({
+            programId: lighthouse,
+            keys: [{ pubkey: treasury, isSigner: false, isWritable: false }],
+            data: Buffer.from([badDisc, 0, 1]),
+          }),
+        ]).ok,
+      ).toBe(false);
+    }
+
+    // Lighthouse referencing unapproved account (wsol mint or rogue)
+    expect(
+      checkRejected([
+        baseAtaIx,
+        new TransactionInstruction({
+          programId: lighthouse,
+          keys: [{ pubkey: wsol, isSigner: false, isWritable: false }],
+          data: Buffer.from([5, 0, 1]),
+        }),
+      ]).ok,
+    ).toBe(false);
+    expect(
+      checkRejected([
+        baseAtaIx,
+        new TransactionInstruction({
+          programId: lighthouse,
+          keys: [{ pubkey: rogue, isSigner: false, isWritable: false }],
+          data: Buffer.from([5, 0, 1]),
+        }),
+      ]).ok,
+    ).toBe(false);
+
+    // Duplicate Compute Budget instructions
+    const cuLim = Buffer.alloc(5);
+    cuLim[0] = 0x02;
+    cuLim.writeUInt32LE(200_000, 1);
+    expect(
+      checkRejected([
+        baseAtaIx,
+        new TransactionInstruction({ programId: computeBudget, keys: [], data: cuLim }),
+        new TransactionInstruction({ programId: computeBudget, keys: [], data: cuLim }),
+      ]).ok,
+    ).toBe(false);
+
+    // Malformed Compute Budget data (tag 0x01 / bad length / zero cuLimit)
+    expect(
+      checkRejected([
+        baseAtaIx,
+        new TransactionInstruction({
+          programId: computeBudget,
+          keys: [],
+          data: Buffer.from([1, 0, 0, 0, 0]),
+        }),
+      ]).ok,
+    ).toBe(false);
+    expect(
+      checkRejected([
+        baseAtaIx,
+        new TransactionInstruction({
+          programId: computeBudget,
+          keys: [],
+          data: Buffer.from([2, 0, 0, 0, 0]),
+        }),
+      ]).ok,
+    ).toBe(false);
+
+    // Priority fee > 250,000 lamports (250,001 via ceiling)
+    const cuPriceOver = Buffer.alloc(9);
+    cuPriceOver[0] = 0x03;
+    cuPriceOver.writeBigUInt64LE(BigInt(1_250_001), 1);
+    expect(
+      checkRejected([
+        baseAtaIx,
+        new TransactionInstruction({ programId: computeBudget, keys: [], data: cuLim }),
+        new TransactionInstruction({ programId: computeBudget, keys: [], data: cuPriceOver }),
+      ]).ok,
+    ).toBe(false);
+
+    // Zero signature
+    const zeroTx = buildWsolAtaCreateV0Transaction(TEST_BLOCKHASH);
+    expect(
+      validateSignedWsolAtaV0Transaction(zeroTx.serialize(), TEST_BLOCKHASH).ok,
+    ).toBe(false);
+
+    // Unexpected writable privilege (reduce numReadonlyUnsignedAccounts by 1)
+    const baseMsg = buildWsolAtaCreateV0Transaction(TEST_BLOCKHASH).message;
+    const writableTampered = new MessageV0({
+      header: {
+        numRequiredSignatures: 1,
+        numReadonlySignedAccounts: 0,
+        numReadonlyUnsignedAccounts: 3,
+      },
+      staticAccountKeys: baseMsg.staticAccountKeys,
+      recentBlockhash: baseMsg.recentBlockhash,
+      compiledInstructions: baseMsg.compiledInstructions,
+      addressTableLookups: [],
+    });
+    const wTx = new VersionedTransaction(writableTampered);
+    wTx.signatures[0] = new Uint8Array(64).fill(1);
+    expect(
+      validateSignedWsolAtaV0Transaction(wTx.serialize(), TEST_BLOCKHASH).ok,
+    ).toBe(false);
+
+    // Unexpected signer privilege (numReadonlySignedAccounts = 1)
+    const roSignerTampered = new MessageV0({
+      header: {
+        numRequiredSignatures: 1,
+        numReadonlySignedAccounts: 1,
+        numReadonlyUnsignedAccounts: 4,
+      },
+      staticAccountKeys: baseMsg.staticAccountKeys,
+      recentBlockhash: baseMsg.recentBlockhash,
+      compiledInstructions: baseMsg.compiledInstructions,
+      addressTableLookups: [],
+    });
+    const rsTx = new VersionedTransaction(roSignerTampered);
+    rsTx.signatures[0] = new Uint8Array(64).fill(1);
+    expect(
+      validateSignedWsolAtaV0Transaction(rsTx.serialize(), TEST_BLOCKHASH).ok,
+    ).toBe(false);
+
+    // Duplicate static keys
+    const dupStatic = new MessageV0({
+      header: baseMsg.header,
+      staticAccountKeys: [...baseMsg.staticAccountKeys.slice(0, 5), treasury],
+      recentBlockhash: baseMsg.recentBlockhash,
+      compiledInstructions: baseMsg.compiledInstructions,
+      addressTableLookups: [],
+    });
+    const dStaticTx = new VersionedTransaction(dupStatic);
+    dStaticTx.signatures[0] = new Uint8Array(64).fill(1);
+    expect(
+      validateSignedWsolAtaV0Transaction(dStaticTx.serialize(), TEST_BLOCKHASH).ok,
+    ).toBe(false);
+
+    // Incorrect ATA account ordering (swap owner & ata)
+    expect(
+      checkRejected([
+        new TransactionInstruction({
+          programId: ASSOCIATED_TOKEN_PROGRAM_ID,
+          keys: [
+            { pubkey: treasury, isSigner: true, isWritable: true },
+            { pubkey: treasury, isSigner: false, isWritable: false },
+            { pubkey: ata, isSigner: false, isWritable: true },
+            { pubkey: wsol, isSigner: false, isWritable: false },
+            { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+            { pubkey: SPL_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+          ],
+          data: Buffer.from([1]),
+        }),
+      ]).ok,
+    ).toBe(false);
+
+    // Unexpected program ID (Memo)
+    expect(
+      checkRejected([
+        baseAtaIx,
+        new TransactionInstruction({
+          programId: new PublicKey("MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr"),
+          keys: [],
+          data: Buffer.from("hi"),
+        }),
+      ]).ok,
     ).toBe(false);
   });
 
