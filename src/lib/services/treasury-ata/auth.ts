@@ -11,6 +11,7 @@ const MIN_ADMIN_SECRET_LENGTH = 32;
 
 export const SOLFLARE_CONNECTION_TTL_MS = 10 * 60 * 1000; // 10 minutes
 export const SIGN_REQUEST_TTL_MS = 2 * 60 * 1000; // 2 minutes
+export const VERIFIED_TX_TTL_MS = 3 * 60 * 1000; // 3 minutes
 
 export interface PendingSignRequest {
   expectedBlockhash: string;
@@ -22,6 +23,8 @@ export interface VerifiedSignedTxSummary {
   signatureBase58: string;
   blockhash: string;
   verifiedAt: number;
+  expiresAt: number;
+  signedTxBase64: string;
   ata: string;
   payer: string;
   mint: string;
@@ -40,12 +43,19 @@ export interface SolflareConnectSession {
   verifiedSignedTx?: VerifiedSignedTxSummary;
 }
 
+export interface TreasuryAtaBroadcastSummary {
+  signatureBase58: string;
+  status: "ambiguous" | "finalized" | "failed";
+  updatedAt: number;
+}
+
 export interface TreasuryAtaSession {
   sid: string;
   csrf: string;
   iat: number;
   exp: number;
   solflare?: SolflareConnectSession;
+  ataBroadcast?: TreasuryAtaBroadcastSummary;
 }
 
 function getAdminSecret(): string | null {
@@ -208,11 +218,28 @@ export function decryptSessionCookie(
           typeof sf.verifiedSignedTx === "object" &&
           typeof sf.verifiedSignedTx.signatureBase58 === "string" &&
           typeof sf.verifiedSignedTx.blockhash === "string" &&
-          typeof sf.verifiedSignedTx.verifiedAt === "number"
+          typeof sf.verifiedSignedTx.verifiedAt === "number" &&
+          typeof sf.verifiedSignedTx.expiresAt === "number" &&
+          sf.verifiedSignedTx.expiresAt > now &&
+          typeof sf.verifiedSignedTx.signedTxBase64 === "string" &&
+          sf.verifiedSignedTx.signedTxBase64.length > 0
             ? { verifiedSignedTx: sf.verifiedSignedTx }
             : {}),
         };
       }
+    }
+
+    let ataBroadcast: TreasuryAtaBroadcastSummary | undefined;
+    if (
+      parsed.ataBroadcast &&
+      typeof parsed.ataBroadcast === "object" &&
+      typeof parsed.ataBroadcast.signatureBase58 === "string" &&
+      (parsed.ataBroadcast.status === "ambiguous" ||
+        parsed.ataBroadcast.status === "finalized" ||
+        parsed.ataBroadcast.status === "failed") &&
+      typeof parsed.ataBroadcast.updatedAt === "number"
+    ) {
+      ataBroadcast = parsed.ataBroadcast;
     }
 
     return {
@@ -221,6 +248,7 @@ export function decryptSessionCookie(
       iat: parsed.iat,
       exp: parsed.exp,
       ...(solflare ? { solflare } : {}),
+      ...(ataBroadcast ? { ataBroadcast } : {}),
     };
   } catch {
     return null;

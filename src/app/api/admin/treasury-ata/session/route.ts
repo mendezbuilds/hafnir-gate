@@ -38,9 +38,19 @@ export async function GET(request: NextRequest) {
       connectionExpiresAt: solflareConnected
         ? session.solflare!.connectionExpiresAt
         : null,
-      verifiedSignedTx: solflareConnected
-        ? (session.solflare!.verifiedSignedTx ?? null)
-        : null,
+      verifiedSignedTx:
+        solflareConnected && session.solflare!.verifiedSignedTx
+          ? {
+              signatureBase58: session.solflare!.verifiedSignedTx.signatureBase58,
+              blockhash: session.solflare!.verifiedSignedTx.blockhash,
+              verifiedAt: session.solflare!.verifiedSignedTx.verifiedAt,
+              expiresAt: session.solflare!.verifiedSignedTx.expiresAt,
+              ata: session.solflare!.verifiedSignedTx.ata,
+              payer: session.solflare!.verifiedSignedTx.payer,
+              mint: session.solflare!.verifiedSignedTx.mint,
+            }
+          : null,
+      ataBroadcast: session.ataBroadcast ?? null,
     },
     { headers: NO_STORE_HEADERS },
   );

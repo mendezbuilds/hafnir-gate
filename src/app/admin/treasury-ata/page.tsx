@@ -11,6 +11,26 @@ interface VerifiedSignedTxSummary {
   mint: string;
 }
 
+interface AtaBroadcastSummary {
+  signatureBase58: string;
+  status: "ambiguous" | "finalized" | "failed";
+  updatedAt: number;
+}
+
+interface BroadcastResultState {
+  ok: boolean;
+  signature?: string;
+  confirmationStatus?: string;
+  ataVerification?: {
+    exists: boolean;
+    ata: string;
+    owner: string | null;
+    mint: string | null;
+    program: string | null;
+  };
+  error?: string;
+}
+
 interface SessionState {
   authenticated: boolean;
   expiresAt: number | null;
@@ -19,6 +39,7 @@ interface SessionState {
   connectedWallet: string | null;
   connectionExpiresAt: number | null;
   verifiedSignedTx: VerifiedSignedTxSummary | null;
+  ataBroadcast: AtaBroadcastSummary | null;
 }
 
 export default function TreasuryAtaAdminPage() {
@@ -31,7 +52,9 @@ export default function TreasuryAtaAdminPage() {
     connectedWallet: null,
     connectionExpiresAt: null,
     verifiedSignedTx: null,
+    ataBroadcast: null,
   });
+  const [broadcastResult, setBroadcastResult] = useState<BroadcastResultState | null>(null);
   const [status, setStatus] = useState<string>("Checking session...");
   const [busy, setBusy] = useState(false);
 
@@ -58,6 +81,7 @@ export default function TreasuryAtaAdminPage() {
           connectedWallet?: string | null;
           connectionExpiresAt?: number | null;
           verifiedSignedTx?: VerifiedSignedTxSummary | null;
+          ataBroadcast?: AtaBroadcastSummary | null;
         };
         setSession({
           authenticated: Boolean(data.authenticated),
@@ -67,6 +91,7 @@ export default function TreasuryAtaAdminPage() {
           connectedWallet: data.connectedWallet ?? null,
           connectionExpiresAt: data.connectionExpiresAt ?? null,
           verifiedSignedTx: data.verifiedSignedTx ?? null,
+          ataBroadcast: data.ataBroadcast ?? null,
         });
         if (solflareError) {
           setStatus(`Solflare cancelled/rejected: ${solflareError}`);
@@ -118,7 +143,9 @@ export default function TreasuryAtaAdminPage() {
       connectedWallet: null,
       connectionExpiresAt: null,
       verifiedSignedTx: null,
+      ataBroadcast: null,
     });
+    setBroadcastResult(null);
     setStatus("Authenticated. Ready to connect Solflare iOS via Universal Link.");
   }
 
@@ -176,6 +203,35 @@ export default function TreasuryAtaAdminPage() {
     }
   }
 
+  async function handleBroadcastAta() {
+    if (!session.csrfToken || !session.verifiedSignedTx) return;
+    setBusy(true);
+    setStatus("Validating session-bound transaction and broadcasting to Solana mainnet...");
+    try {
+      const res = await fetch("/api/admin/treasury-ata/broadcast", {
+        method: "POST",
+        credentials: "same-origin",
+        headers: {
+          "Content-Type": "application/json",
+          "X-CSRF-Token": session.csrfToken,
+        },
+        body: JSON.stringify({}),
+      });
+      const data = (await res.json()) as BroadcastResultState;
+      setBroadcastResult(data);
+      if (!res.ok || !data.ok) {
+        setStatus(data.error ?? "Broadcast failed or rejected.");
+        return;
+      }
+      setSession((s) => ({ ...s, verifiedSignedTx: null }));
+      setStatus("WSOL ATA transaction finalized and verified on-chain.");
+    } catch {
+      setStatus("Broadcast request failed.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
   async function handleLogout() {
     if (!session.csrfToken) return;
     await fetch("/api/admin/treasury-ata/session", {
@@ -191,7 +247,9 @@ export default function TreasuryAtaAdminPage() {
       connectedWallet: null,
       connectionExpiresAt: null,
       verifiedSignedTx: null,
+      ataBroadcast: null,
     });
+    setBroadcastResult(null);
     setStatus("Session cleared.");
   }
 
@@ -300,6 +358,59 @@ export default function TreasuryAtaAdminPage() {
               >
                 Prepare &amp; Sign WSOL ATA in Solflare
               </button>
+            )}
+
+            {session.verifiedSignedTx && (
+              <div className="space-y-3 rounded border border-neutral-800 bg-neutral-900/40 p-3">
+                <div className="font-semibold text-neutral-200">
+                  Step 4: Controlled Mainnet Broadcast
+                </div>
+                <p className="text-xs text-neutral-400">
+                  Broadcasts the Step 3 Solflare-signed transaction bound to your
+                  encrypted admin session.
+                </p>
+                <button
+                  type="button"
+                  onClick={handleBroadcastAta}
+                  disabled={busy}
+                  className="w-full rounded bg-emerald-500 px-4 py-2 font-semibold text-black disabled:opacity-50"
+                >
+                  Broadcast &amp; Verify WSOL ATA
+                </button>
+              </div>
+            )}
+
+            {broadcastResult && (
+              <div className="rounded border border-neutral-800 bg-neutral-900/60 p-3 text-xs space-y-1">
+                <div>
+                  <strong>Broadcast Outcome:</strong>{" "}
+                  {broadcastResult.ok ? (
+                    <span className="text-emerald-400">Finalized &amp; Verified</span>
+                  ) : (
+                    <span className="text-rose-400">
+                      {broadcastResult.error ?? "Failed"}
+                    </span>
+                  )}
+                </div>
+                {broadcastResult.signature && (
+                  <div className="font-mono break-all">
+                    <strong>Signature:</strong> {broadcastResult.signature}
+                  </div>
+                )}
+                {broadcastResult.confirmationStatus && (
+                  <div>
+                    <strong>Confirmation:</strong>{" "}
+                    {broadcastResult.confirmationStatus}
+                  </div>
+                )}
+                {broadcastResult.ataVerification && (
+                  <div className="font-mono break-all">
+                    <strong>ATA Verified:</strong>{" "}
+                    {String(broadcastResult.ataVerification.exists)} (
+                    {broadcastResult.ataVerification.ata})
+                  </div>
+                )}
+              </div>
             )}
 
             <button

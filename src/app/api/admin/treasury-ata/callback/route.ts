@@ -11,6 +11,7 @@ import {
   hashCallbackState,
   readSessionFromRequest,
   SOLFLARE_CONNECTION_TTL_MS,
+  VERIFIED_TX_TTL_MS,
 } from "@/lib/services/treasury-ata/auth";
 import {
   APPROVED_TREASURY_WALLET,
@@ -133,7 +134,11 @@ export async function GET(request: NextRequest) {
       return response;
     }
 
-    // Critical: DO NOT broadcast in Step 3. Store verified summary for review only.
+    // Critical: DO NOT broadcast in Step 3. Store verified summary + encrypted bytes in HttpOnly cookie for Step 4.
+    const verifiedExpiresAt = Math.min(
+      sf.connectionExpiresAt ?? session.exp,
+      now + VERIFIED_TX_TTL_MS,
+    );
     const verifiedSession = {
       ...session,
       solflare: {
@@ -143,6 +148,10 @@ export async function GET(request: NextRequest) {
           signatureBase58: verifiedTx.signatureBase58,
           blockhash: verifiedTx.blockhash,
           verifiedAt: now,
+          expiresAt: verifiedExpiresAt,
+          signedTxBase64: Buffer.from(
+            decryptedSign.signedTransactionBytes,
+          ).toString("base64"),
           ata: EXPECTED_WSOL_ATA,
           payer: APPROVED_TREASURY_WALLET,
           mint: WSOL_MINT,
