@@ -158,6 +158,11 @@ export async function POST(request: NextRequest) {
           : sf,
         ataBroadcast: result.sessionSummary,
       });
+    } else if (result.broadcastStatus === "rejected") {
+      attachSessionCookie(response, request, {
+        ...session,
+        solflare: { ...sf, verifiedSignedTx: undefined },
+      });
     }
     return response;
   }

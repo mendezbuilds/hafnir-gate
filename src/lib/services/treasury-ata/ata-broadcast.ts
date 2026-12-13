@@ -60,13 +60,20 @@ export type TreasuryAtaBroadcastResult =
 
 type GuardRecordStatus = "ambiguous" | "finalized" | "rejected" | "failed";
 
+interface AmbiguousOperationRecord {
+  signature: string;
+  blockhash: string;
+}
+
 let broadcastInFlight = false;
-let lockedTerminalSignature: string | null = null;
+let finalizedSignature: string | null = null;
+let activeAmbiguousOperation: AmbiguousOperationRecord | null = null;
 const signatureOutcomes = new Map<string, GuardRecordStatus>();
 
 export function resetBroadcastGuardForTests(): void {
   broadcastInFlight = false;
-  lockedTerminalSignature = null;
+  finalizedSignature = null;
+  activeAmbiguousOperation = null;
   signatureOutcomes.clear();
 }
 
@@ -161,10 +168,263 @@ function parseTokenAccountInfo(
   return { owner: null, mint: null, program, state: null };
 }
 
+function verifyExistingWsolAtaAccount(params: {
+  accountValue: NonNullable<
+    Awaited<ReturnType<Connection["getParsedAccountInfo"]>>["value"]
+  >;
+  signature: string;
+  blockhash: string;
+  now: number;
+}): TreasuryAtaBroadcastResult {
+  const parsed = parseTokenAccountInfo(params.accountValue);
+  if (parsed.program !== SPL_TOKEN_PROGRAM_ID.toBase58()) {
+    return {
+      ok: false,
+      status: 502,
+      broadcastStatus: "failed",
+      signature: params.signature,
+      confirmationStatus: "finalized",
+      ataVerified: false,
+      error: "On-chain ATA is not owned by the SPL Token Program.",
+      sessionSummary: {
+        signatureBase58: params.signature,
+        blockhash: params.blockhash,
+        status: "failed",
+        updatedAt: params.now,
+      },
+    };
+  }
+
+  if (parsed.owner !== APPROVED_TREASURY_WALLET) {
+    return {
+      ok: false,
+      status: 502,
+      broadcastStatus: "failed",
+      signature: params.signature,
+      confirmationStatus: "finalized",
+      ataVerified: false,
+      error: "On-chain WSOL ATA owner does not match approved treasury wallet.",
+      sessionSummary: {
+        signatureBase58: params.signature,
+        blockhash: params.blockhash,
+        status: "failed",
+        updatedAt: params.now,
+      },
+    };
+  }
+
+  if (parsed.mint !== WSOL_MINT) {
+    return {
+      ok: false,
+      status: 502,
+      broadcastStatus: "failed",
+      signature: params.signature,
+      confirmationStatus: "finalized",
+      ataVerified: false,
+      error: "On-chain ATA mint does not match native WSOL mint.",
+      sessionSummary: {
+        signatureBase58: params.signature,
+        blockhash: params.blockhash,
+        status: "failed",
+        updatedAt: params.now,
+      },
+    };
+  }
+
+  if (parsed.state !== "initialized") {
+    return {
+      ok: false,
+      status: 502,
+      broadcastStatus: "failed",
+      signature: params.signature,
+      confirmationStatus: "finalized",
+      ataVerified: false,
+      error: `On-chain WSOL ATA state is not initialized (${parsed.state ?? "unknown"}).`,
+      sessionSummary: {
+        signatureBase58: params.signature,
+        blockhash: params.blockhash,
+        status: "failed",
+        updatedAt: params.now,
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    status: 200,
+    signature: params.signature,
+    confirmationStatus: "finalized",
+    ataVerification: {
+      exists: true,
+      ata: EXPECTED_WSOL_ATA,
+      owner: parsed.owner,
+      mint: parsed.mint,
+      program: parsed.program,
+      state: parsed.state,
+    },
+    sessionSummary: {
+      signatureBase58: params.signature,
+      blockhash: params.blockhash,
+      status: "finalized",
+      updatedAt: params.now,
+    },
+  };
+}
+
+function resolveVerificationRpcUrls(
+  primaryRpcUrl: string,
+  extraUrls?: string[],
+): string[] {
+  const candidates = [
+    primaryRpcUrl,
+    ...(extraUrls ?? []),
+    process.env.SOLANA_FALLBACK_RPC_URL?.trim() ?? "",
+    process.env.SOLANA_SECONDARY_RPC_URL?.trim() ?? "",
+  ];
+  return Array.from(new Set(candidates.filter((u) => u.length > 0)));
+}
+
+async function reconcilePreviousAmbiguousOperation(params: {
+  rpcUrls: string[];
+  prevSignature: string;
+  prevBlockhash: string;
+  currentSignature: string;
+  now: number;
+}): Promise<
+  | { action: "proceed" }
+  | { action: "stop"; result: TreasuryAtaBroadcastResult }
+> {
+  const ataPubkey = new PublicKey(EXPECTED_WSOL_ATA);
+  let snapshots: Array<{
+    ataValue: Awaited<ReturnType<Connection["getParsedAccountInfo"]>>["value"];
+    sigStatus: Awaited<ReturnType<Connection["getSignatureStatuses"]>>["value"][0];
+    blockhashValid: boolean;
+  }>;
+
+  try {
+    snapshots = await Promise.all(
+      params.rpcUrls.map(async (url) => {
+        const conn = new Connection(url, "confirmed");
+        const genesis = await conn.getGenesisHash();
+        if (genesis !== MAINNET_GENESIS_HASH) {
+          throw new Error("RPC not connected to mainnet-beta");
+        }
+        const [ataResp, sigResp, bhResp] = await Promise.all([
+          conn.getParsedAccountInfo(ataPubkey, "confirmed"),
+          conn.getSignatureStatuses([params.prevSignature], {
+            searchTransactionHistory: true,
+          }),
+          conn.isBlockhashValid(params.prevBlockhash as Blockhash, {
+            commitment: "confirmed",
+          }),
+        ]);
+        return {
+          ataValue: ataResp.value,
+          sigStatus: sigResp.value?.[0] ?? null,
+          blockhashValid: Boolean(bhResp?.value),
+        };
+      }),
+    );
+  } catch {
+    return {
+      action: "stop",
+      result: {
+        ok: false,
+        status: 503,
+        broadcastStatus: "rpc_unavailable",
+        signature: params.currentSignature,
+        error:
+          "Unable to reconcile previous ambiguous treasury ATA broadcast across RPC.",
+      },
+    };
+  }
+
+  // Fail closed if multiple RPCs disagree on ATA existence, signature status, or blockhash validity.
+  const first = snapshots[0]!;
+  for (let i = 1; i < snapshots.length; i++) {
+    const cur = snapshots[i]!;
+    const ataAgree = Boolean(cur.ataValue) === Boolean(first.ataValue);
+    const sigAgree =
+      Boolean(cur.sigStatus) === Boolean(first.sigStatus) &&
+      Boolean(cur.sigStatus?.err) === Boolean(first.sigStatus?.err);
+    const bhAgree = cur.blockhashValid === first.blockhashValid;
+    if (!ataAgree || !sigAgree || !bhAgree) {
+      return {
+        action: "stop",
+        result: {
+          ok: false,
+          status: 409,
+          broadcastStatus: "conflict",
+          signature: params.currentSignature,
+          error:
+            "RPC providers disagreed while reconciling previous ambiguous treasury ATA broadcast; failing closed.",
+        },
+      };
+    }
+  }
+
+  if (first.ataValue) {
+    const verified = verifyExistingWsolAtaAccount({
+      accountValue: first.ataValue,
+      signature: params.prevSignature,
+      blockhash: params.prevBlockhash,
+      now: params.now,
+    });
+    if (verified.ok) {
+      signatureOutcomes.set(params.prevSignature, "finalized");
+      finalizedSignature = params.prevSignature;
+      activeAmbiguousOperation = null;
+    } else {
+      signatureOutcomes.set(params.prevSignature, "failed");
+    }
+    return { action: "stop", result: verified };
+  }
+
+  if (first.sigStatus) {
+    if (!first.sigStatus.err) {
+      return {
+        action: "stop",
+        result: {
+          ok: false,
+          status: 409,
+          broadcastStatus: "conflict",
+          signature: params.currentSignature,
+          error:
+            "Previous treasury ATA broadcast is already on-chain; do not resubmit.",
+        },
+      };
+    }
+    // Previous signature landed and failed deterministically; ATA does not exist.
+    signatureOutcomes.set(params.prevSignature, "failed");
+    activeAmbiguousOperation = null;
+    return { action: "proceed" };
+  }
+
+  // Previous signature status is null: only release if its blockhash is confirmed expired/invalid.
+  if (first.blockhashValid) {
+    return {
+      action: "stop",
+      result: {
+        ok: false,
+        status: 409,
+        broadcastStatus: "conflict",
+        signature: params.currentSignature,
+        error:
+          "A conflicting or ambiguous treasury ATA broadcast is still within its valid blockhash window; do not retry yet.",
+      },
+    };
+  }
+
+  signatureOutcomes.set(params.prevSignature, "failed");
+  activeAmbiguousOperation = null;
+  return { action: "proceed" };
+}
+
 export async function executeControlledTreasuryAtaBroadcast(params: {
   signedTransaction?: string;
   encoding?: SignedTxEncoding;
   rpcUrl: string;
+  verificationRpcUrls?: string[];
   verifiedSignedTx?: VerifiedSignedTxSummary;
   sessionBroadcast?: TreasuryAtaBroadcastSummary;
   now?: number;
@@ -232,11 +492,27 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
   }
 
   const signature = validation.signatureBase58;
+  const currentBlockhash = validation.blockhash;
+  const priorOutcome = signatureOutcomes.get(signature);
 
   if (
-    params.sessionBroadcast &&
-    (params.sessionBroadcast.status === "finalized" ||
-      params.sessionBroadcast.status === "ambiguous")
+    finalizedSignature !== null ||
+    priorOutcome === "finalized" ||
+    params.sessionBroadcast?.status === "finalized"
+  ) {
+    return {
+      ok: false,
+      status: 409,
+      broadcastStatus: "conflict",
+      signature,
+      error: "Treasury WSOL ATA broadcast has already been finalized.",
+    };
+  }
+
+  if (
+    priorOutcome === "ambiguous" ||
+    (params.sessionBroadcast?.status === "ambiguous" &&
+      params.sessionBroadcast.signatureBase58 === signature)
   ) {
     return {
       ok: false,
@@ -244,9 +520,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
       broadcastStatus: "conflict",
       signature,
       error:
-        params.sessionBroadcast.status === "finalized"
-          ? "Treasury WSOL ATA broadcast has already been finalized."
-          : "Previous broadcast attempt had an ambiguous outcome; do not retry.",
+        "Previous broadcast attempt for this signature had an ambiguous outcome; do not retry.",
     };
   }
 
@@ -260,11 +534,31 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
     };
   }
 
-  const priorOutcome = signatureOutcomes.get(signature);
+  const rpcUrls = resolveVerificationRpcUrls(
+    params.rpcUrl,
+    params.verificationRpcUrls,
+  );
+
+  // Determine if there is an unresolved ambiguous previous operation (different signature)
+  // from either the session cookie (cross-instance) or in-process memory.
+  const prevAmbiguous: AmbiguousOperationRecord | null =
+    params.sessionBroadcast?.status === "ambiguous" &&
+    params.sessionBroadcast.signatureBase58 !== signature
+      ? params.sessionBroadcast.blockhash
+        ? {
+            signature: params.sessionBroadcast.signatureBase58,
+            blockhash: params.sessionBroadcast.blockhash,
+          }
+        : null
+      : activeAmbiguousOperation &&
+          activeAmbiguousOperation.signature !== signature
+        ? activeAmbiguousOperation
+        : null;
+
   if (
-    lockedTerminalSignature !== null ||
-    priorOutcome === "ambiguous" ||
-    priorOutcome === "finalized"
+    params.sessionBroadcast?.status === "ambiguous" &&
+    params.sessionBroadcast.signatureBase58 !== signature &&
+    !params.sessionBroadcast.blockhash
   ) {
     return {
       ok: false,
@@ -272,14 +566,25 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
       broadcastStatus: "conflict",
       signature,
       error:
-        lockedTerminalSignature === signature || priorOutcome === "finalized"
-          ? "This signed transaction has already been submitted."
-          : "A conflicting or ambiguous treasury ATA broadcast has already occurred.",
+        "A conflicting or ambiguous treasury ATA broadcast has already occurred and lacks blockhash metadata for reconciliation.",
     };
   }
 
   broadcastInFlight = true;
   try {
+    if (prevAmbiguous) {
+      const reconciled = await reconcilePreviousAmbiguousOperation({
+        rpcUrls,
+        prevSignature: prevAmbiguous.signature,
+        prevBlockhash: prevAmbiguous.blockhash,
+        currentSignature: signature,
+        now,
+      });
+      if (reconciled.action === "stop") {
+        return reconciled.result;
+      }
+    }
+
     const connection = new Connection(params.rpcUrl, "confirmed");
 
     let genesisHash: string;
@@ -331,29 +636,37 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
       };
     }
 
+    if (existingAta.value) {
+      const verifiedExisting = verifyExistingWsolAtaAccount({
+        accountValue: existingAta.value,
+        signature,
+        blockhash: currentBlockhash,
+        now,
+      });
+      if (verifiedExisting.ok) {
+        signatureOutcomes.set(signature, "finalized");
+        finalizedSignature = signature;
+        activeAmbiguousOperation = null;
+      } else {
+        signatureOutcomes.set(signature, "failed");
+      }
+      return verifiedExisting;
+    }
+
     if (!blockhashValid) {
       return {
         ok: false,
         status: 409,
         broadcastStatus: "rejected",
         signature,
-        error: "Transaction recentBlockhash is expired or invalid.",
-      };
-    }
-
-    if (existingAta.value) {
-      return {
-        ok: false,
-        status: 409,
-        broadcastStatus: "conflict",
-        signature,
-        error: "WSOL ATA is already initialized on-chain.",
+        error:
+          "Transaction recentBlockhash is expired or invalid; please re-sign in Step 3.",
       };
     }
 
     if (existingSigStatus?.value?.[0]) {
       signatureOutcomes.set(signature, "ambiguous");
-      lockedTerminalSignature = signature;
+      activeAmbiguousOperation = { signature, blockhash: currentBlockhash };
       return {
         ok: false,
         status: 409,
@@ -363,6 +676,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
           "Transaction signature already exists on-chain; do not resubmit.",
         sessionSummary: {
           signatureBase58: signature,
+          blockhash: currentBlockhash,
           status: "ambiguous",
           updatedAt: now,
         },
@@ -390,7 +704,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
       }
 
       signatureOutcomes.set(signature, "ambiguous");
-      lockedTerminalSignature = signature;
+      activeAmbiguousOperation = { signature, blockhash: currentBlockhash };
       return {
         ok: false,
         status: 504,
@@ -401,6 +715,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
           "RPC submission timed out or produced an ambiguous outcome. Inspect signature on-chain; do not automatically retry.",
         sessionSummary: {
           signatureBase58: signature,
+          blockhash: currentBlockhash,
           status: "ambiguous",
           updatedAt: now,
         },
@@ -409,7 +724,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
 
     if (submittedSignature !== signature) {
       signatureOutcomes.set(signature, "ambiguous");
-      lockedTerminalSignature = signature;
+      activeAmbiguousOperation = { signature, blockhash: currentBlockhash };
       return {
         ok: false,
         status: 502,
@@ -419,6 +734,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
         error: "RPC returned an unexpected transaction signature.",
         sessionSummary: {
           signatureBase58: signature,
+          blockhash: currentBlockhash,
           status: "ambiguous",
           updatedAt: now,
         },
@@ -452,7 +768,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
       }
     } catch {
       signatureOutcomes.set(signature, "ambiguous");
-      lockedTerminalSignature = signature;
+      activeAmbiguousOperation = { signature, blockhash: currentBlockhash };
       return {
         ok: false,
         status: 504,
@@ -463,6 +779,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
           "Transaction confirmation timed out before reaching confirmed status.",
         sessionSummary: {
           signatureBase58: submittedSignature,
+          blockhash: currentBlockhash,
           status: "ambiguous",
           updatedAt: now,
         },
@@ -496,7 +813,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
       }
     } catch {
       signatureOutcomes.set(signature, "ambiguous");
-      lockedTerminalSignature = signature;
+      activeAmbiguousOperation = { signature, blockhash: currentBlockhash };
       return {
         ok: false,
         status: 504,
@@ -507,6 +824,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
           "Transaction reached confirmed status but timed out waiting for finalization.",
         sessionSummary: {
           signatureBase58: submittedSignature,
+          blockhash: currentBlockhash,
           status: "ambiguous",
           updatedAt: now,
         },
@@ -521,7 +839,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
       );
     } catch {
       signatureOutcomes.set(signature, "ambiguous");
-      lockedTerminalSignature = signature;
+      activeAmbiguousOperation = { signature, blockhash: currentBlockhash };
       return {
         ok: false,
         status: 503,
@@ -533,6 +851,7 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
           "Transaction finalized, but on-chain WSOL ATA verification query failed.",
         sessionSummary: {
           signatureBase58: submittedSignature,
+          blockhash: currentBlockhash,
           status: "ambiguous",
           updatedAt: now,
         },
@@ -552,107 +871,29 @@ export async function executeControlledTreasuryAtaBroadcast(params: {
           "Transaction finalized, but expected WSOL ATA does not exist on-chain.",
         sessionSummary: {
           signatureBase58: submittedSignature,
+          blockhash: currentBlockhash,
           status: "failed",
           updatedAt: now,
         },
       };
     }
 
-    const parsed = parseTokenAccountInfo(ataAccount.value);
-    if (parsed.program !== SPL_TOKEN_PROGRAM_ID.toBase58()) {
+    const verifiedFinal = verifyExistingWsolAtaAccount({
+      accountValue: ataAccount.value,
+      signature: submittedSignature,
+      blockhash: currentBlockhash,
+      now,
+    });
+    if (!verifiedFinal.ok) {
       signatureOutcomes.set(signature, "failed");
-      return {
-        ok: false,
-        status: 502,
-        broadcastStatus: "failed",
-        signature: submittedSignature,
-        confirmationStatus: "finalized",
-        ataVerified: false,
-        error: "On-chain ATA is not owned by the SPL Token Program.",
-        sessionSummary: {
-          signatureBase58: submittedSignature,
-          status: "failed",
-          updatedAt: now,
-        },
-      };
-    }
-
-    if (parsed.owner !== APPROVED_TREASURY_WALLET) {
-      signatureOutcomes.set(signature, "failed");
-      return {
-        ok: false,
-        status: 502,
-        broadcastStatus: "failed",
-        signature: submittedSignature,
-        confirmationStatus: "finalized",
-        ataVerified: false,
-        error: "On-chain WSOL ATA owner does not match approved treasury wallet.",
-        sessionSummary: {
-          signatureBase58: submittedSignature,
-          status: "failed",
-          updatedAt: now,
-        },
-      };
-    }
-
-    if (parsed.mint !== WSOL_MINT) {
-      signatureOutcomes.set(signature, "failed");
-      return {
-        ok: false,
-        status: 502,
-        broadcastStatus: "failed",
-        signature: submittedSignature,
-        confirmationStatus: "finalized",
-        ataVerified: false,
-        error: "On-chain ATA mint does not match native WSOL mint.",
-        sessionSummary: {
-          signatureBase58: submittedSignature,
-          status: "failed",
-          updatedAt: now,
-        },
-      };
-    }
-
-    if (parsed.state !== "initialized") {
-      signatureOutcomes.set(signature, "failed");
-      return {
-        ok: false,
-        status: 502,
-        broadcastStatus: "failed",
-        signature: submittedSignature,
-        confirmationStatus: "finalized",
-        ataVerified: false,
-        error: `On-chain WSOL ATA state is not initialized (${parsed.state ?? "unknown"}).`,
-        sessionSummary: {
-          signatureBase58: submittedSignature,
-          status: "failed",
-          updatedAt: now,
-        },
-      };
+      return verifiedFinal;
     }
 
     signatureOutcomes.set(signature, "finalized");
-    lockedTerminalSignature = signature;
+    finalizedSignature = signature;
+    activeAmbiguousOperation = null;
 
-    return {
-      ok: true,
-      status: 200,
-      signature: submittedSignature,
-      confirmationStatus: "finalized",
-      ataVerification: {
-        exists: true,
-        ata: EXPECTED_WSOL_ATA,
-        owner: parsed.owner,
-        mint: parsed.mint,
-        program: parsed.program,
-        state: parsed.state,
-      },
-      sessionSummary: {
-        signatureBase58: submittedSignature,
-        status: "finalized",
-        updatedAt: now,
-      },
-    };
+    return verifiedFinal;
   } finally {
     broadcastInFlight = false;
   }

@@ -45,6 +45,7 @@ export interface SolflareConnectSession {
 
 export interface TreasuryAtaBroadcastSummary {
   signatureBase58: string;
+  blockhash?: string;
   status: "ambiguous" | "finalized" | "failed";
   updatedAt: number;
 }
@@ -239,7 +240,14 @@ export function decryptSessionCookie(
         parsed.ataBroadcast.status === "failed") &&
       typeof parsed.ataBroadcast.updatedAt === "number"
     ) {
-      ataBroadcast = parsed.ataBroadcast;
+      ataBroadcast = {
+        signatureBase58: parsed.ataBroadcast.signatureBase58,
+        ...(typeof parsed.ataBroadcast.blockhash === "string"
+          ? { blockhash: parsed.ataBroadcast.blockhash }
+          : {}),
+        status: parsed.ataBroadcast.status,
+        updatedAt: parsed.ataBroadcast.updatedAt,
+      };
     }
 
     return {

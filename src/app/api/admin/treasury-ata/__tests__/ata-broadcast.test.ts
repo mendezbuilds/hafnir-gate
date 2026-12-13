@@ -932,4 +932,458 @@ describe("Controlled Solana Treasury ATA Broadcast (Step 4)", () => {
     expect(body.ataVerified).toBe(false);
     expect(body.error).toContain("not initialized");
   });
+
+  it("blocks a new signed transaction when a previous signature is already finalized", async () => {
+    const first = makeFakeSignedV0Tx(TEST_BLOCKHASH, 21);
+    const s1 = await createVerifiedSession(first);
+    vi.spyOn(nacl.sign.detached, "verify").mockReturnValue(true);
+    mockSendRawTransaction.mockResolvedValueOnce(first.signatureBase58);
+
+    const firstRes = await postBroadcast(
+      buildBroadcastRequest({
+        body: {},
+        cookie: s1.cookie,
+        csrfToken: s1.csrfToken,
+      }),
+    );
+    expect(firstRes.status).toBe(200);
+
+    const second = makeFakeSignedV0Tx(TEST_BLOCKHASH, 22);
+    const s2 = await createVerifiedSession(second);
+    const secondRes = await postBroadcast(
+      buildBroadcastRequest({
+        body: {},
+        cookie: s2.cookie,
+        csrfToken: s2.csrfToken,
+      }),
+    );
+    expect(secondRes.status).toBe(409);
+    expect(mockSendRawTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("keeps a still-valid ambiguous previous signature blocked and does not broadcast a new signature", async () => {
+    const first = makeFakeSignedV0Tx(TEST_BLOCKHASH, 31);
+    const s1 = await createVerifiedSession(first);
+    vi.spyOn(nacl.sign.detached, "verify").mockReturnValue(true);
+    mockSendRawTransaction.mockRejectedValueOnce(new Error("RPC timeout"));
+
+    const firstRes = await postBroadcast(
+      buildBroadcastRequest({
+        body: {},
+        cookie: s1.cookie,
+        csrfToken: s1.csrfToken,
+      }),
+    );
+    expect(firstRes.status).toBe(504);
+
+    // New signature signed while previous ambiguous blockhash is still valid
+    const second = makeFakeSignedV0Tx(TEST_BLOCKHASH, 32);
+    const s2 = await createVerifiedSession(second);
+
+    mockGetParsedAccountInfo.mockResolvedValueOnce({ value: null });
+    mockGetSignatureStatuses.mockResolvedValueOnce({
+      context: { slot: 10 },
+      value: [null],
+    });
+    mockIsBlockhashValid.mockResolvedValueOnce({
+      context: { slot: 10 },
+      value: true,
+    });
+
+    const secondRes = await postBroadcast(
+      buildBroadcastRequest({
+        body: {},
+        cookie: s2.cookie,
+        csrfToken: s2.csrfToken,
+      }),
+    );
+    expect(secondRes.status).toBe(409);
+    const body = (await secondRes.json()) as { error: string };
+    expect(body.error).toContain("valid blockhash window");
+    expect(mockSendRawTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("permits safe retry with a new signature after reconciling an expired, absent ambiguous previous signature", async () => {
+    const first = makeFakeSignedV0Tx(TEST_BLOCKHASH, 41);
+    const s1 = await createVerifiedSession(first);
+    vi.spyOn(nacl.sign.detached, "verify").mockReturnValue(true);
+    mockSendRawTransaction.mockRejectedValueOnce(new Error("RPC timeout"));
+
+    const firstRes = await postBroadcast(
+      buildBroadcastRequest({
+        body: {},
+        cookie: s1.cookie,
+        csrfToken: s1.csrfToken,
+      }),
+    );
+    expect(firstRes.status).toBe(504);
+
+    // Reconciliation sees: ATA absent, prev sig null, prev blockhash expired (false)
+    // Pre-flight for second sig sees: current blockhash valid (true), ATA absent, sig null
+    const secondBlockhash =
+      "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM" as Blockhash;
+    const second = makeFakeSignedV0Tx(secondBlockhash, 42);
+    const s2 = await createVerifiedSession({
+      ...second,
+      tx: buildWsolAtaCreateV0Transaction(secondBlockhash),
+    });
+    // Ensure session verifiedSignedTx has secondBlockhash
+    const session2 = createTreasuryAtaSession(Date.now());
+    session2.solflare = {
+      dappEncryptionSecretKey: "dapp-secret",
+      dappEncryptionPublicKey: "dapp-pub",
+      solflareEncryptionPublicKey: "sf-pub",
+      solflareSession: "sf-session",
+      connectedWallet: APPROVED_TREASURY_WALLET,
+      connectedAt: Date.now(),
+      connectionExpiresAt: Date.now() + 10 * 60 * 1000,
+      verifiedSignedTx: {
+        signatureBase58: second.signatureBase58,
+        blockhash: secondBlockhash,
+        verifiedAt: Date.now(),
+        expiresAt: Date.now() + 3 * 60 * 1000,
+        signedTxBase64: second.base64,
+        ata: EXPECTED_WSOL_ATA,
+        payer: APPROVED_TREASURY_WALLET,
+        mint: WSOL_MINT,
+      },
+    };
+    const cookie2 = encryptSessionCookie(session2)!;
+
+    mockGetParsedAccountInfo
+      .mockReset()
+      .mockResolvedValueOnce({ value: null }) // reconcile prev ATA
+      .mockResolvedValueOnce({ value: null }) // preflight current ATA
+      .mockResolvedValueOnce(makeFinalizedAtaAccount()); // post-finalization check
+    mockGetSignatureStatuses
+      .mockReset()
+      .mockResolvedValueOnce({ context: { slot: 10 }, value: [null] }) // reconcile prev sig
+      .mockResolvedValueOnce({ context: { slot: 11 }, value: [null] }); // preflight current sig
+    mockIsBlockhashValid
+      .mockReset()
+      .mockResolvedValueOnce({ context: { slot: 10 }, value: false }) // prev blockhash expired
+      .mockResolvedValueOnce({ context: { slot: 11 }, value: true }); // current blockhash valid
+    mockSendRawTransaction.mockResolvedValueOnce(second.signatureBase58);
+
+    const secondRes = await postBroadcast(
+      buildBroadcastRequest({
+        body: {},
+        cookie: cookie2,
+        csrfToken: session2.csrf,
+      }),
+    );
+    expect(secondRes.status).toBe(200);
+    const body = (await secondRes.json()) as { ok: boolean; signature: string };
+    expect(body.ok).toBe(true);
+    expect(body.signature).toBe(second.signatureBase58);
+    expect(mockSendRawTransaction).toHaveBeenCalledTimes(2);
+    void s2;
+  });
+
+  it("recognizes an existing valid WSOL ATA without re-broadcasting", async () => {
+    const signed = makeFakeSignedV0Tx(TEST_BLOCKHASH, 51);
+    const { csrfToken, cookie } = await createVerifiedSession(signed);
+    vi.spyOn(nacl.sign.detached, "verify").mockReturnValueOnce(true);
+    mockGetParsedAccountInfo.mockResolvedValueOnce(makeFinalizedAtaAccount());
+
+    const res = await postBroadcast(
+      buildBroadcastRequest({
+        body: {},
+        cookie,
+        csrfToken,
+      }),
+    );
+    expect(res.status).toBe(200);
+    const body = (await res.json()) as {
+      ok: boolean;
+      ataVerification: { exists: boolean; owner: string; mint: string; state: string };
+    };
+    expect(body.ok).toBe(true);
+    expect(body.ataVerification.exists).toBe(true);
+    expect(body.ataVerification.owner).toBe(APPROVED_TREASURY_WALLET);
+    expect(body.ataVerification.mint).toBe(WSOL_MINT);
+    expect(body.ataVerification.state).toBe("initialized");
+    expect(mockSendRawTransaction).not.toHaveBeenCalled();
+  });
+
+  it("triggers a hard stop if an existing on-chain ATA has unexpected owner, mint, or authority/program", async () => {
+    const signed = makeFakeSignedV0Tx(TEST_BLOCKHASH, 61);
+    const { csrfToken, cookie } = await createVerifiedSession(signed);
+    vi.spyOn(nacl.sign.detached, "verify").mockReturnValue(true);
+
+    const wrongOwner = (await Keypair.generate()).publicKey.toBase58();
+    mockGetParsedAccountInfo.mockResolvedValueOnce(
+      makeFinalizedAtaAccount({ owner: wrongOwner }),
+    );
+    const ownerRes = await postBroadcast(
+      buildBroadcastRequest({ body: {}, cookie, csrfToken }),
+    );
+    expect(ownerRes.status).toBe(502);
+    expect(((await ownerRes.json()) as { ataVerified: boolean }).ataVerified).toBe(false);
+
+    resetBroadcastGuardForTests();
+    const wrongMint = (await Keypair.generate()).publicKey.toBase58();
+    mockGetParsedAccountInfo.mockResolvedValueOnce(
+      makeFinalizedAtaAccount({ mint: wrongMint }),
+    );
+    const mintRes = await postBroadcast(
+      buildBroadcastRequest({ body: {}, cookie, csrfToken }),
+    );
+    expect(mintRes.status).toBe(502);
+    expect(((await mintRes.json()) as { ataVerified: boolean }).ataVerified).toBe(false);
+
+    resetBroadcastGuardForTests();
+    mockGetParsedAccountInfo.mockResolvedValueOnce(
+      makeFinalizedAtaAccount({ program: SystemProgram.programId }),
+    );
+    const progRes = await postBroadcast(
+      buildBroadcastRequest({ body: {}, cookie, csrfToken }),
+    );
+    expect(progRes.status).toBe(502);
+    expect(((await progRes.json()) as { ataVerified: boolean }).ataVerified).toBe(false);
+    expect(mockSendRawTransaction).not.toHaveBeenCalled();
+  });
+
+  it("blocks duplicate broadcast of the same signature after server restart via persisted encrypted session cookie", async () => {
+    const signed = makeFakeSignedV0Tx(TEST_BLOCKHASH, 65);
+    const { csrfToken, cookie } = await createVerifiedSession(signed);
+    vi.spyOn(nacl.sign.detached, "verify").mockReturnValue(true);
+    mockSendRawTransaction.mockRejectedValueOnce(new Error("RPC timeout"));
+
+    const firstRes = await postBroadcast(
+      buildBroadcastRequest({ body: {}, cookie, csrfToken }),
+    );
+    expect(firstRes.status).toBe(504);
+
+    // Simulate server restart: process-local state is wiped, and we re-attach the same signed tx
+    // to a session carrying the persisted encrypted ataBroadcast from firstRes.
+    resetBroadcastGuardForTests();
+    const freshSession = createTreasuryAtaSession(Date.now());
+    freshSession.solflare = {
+      dappEncryptionSecretKey: "dapp-secret",
+      dappEncryptionPublicKey: "dapp-pub",
+      solflareEncryptionPublicKey: "sf-pub",
+      solflareSession: "sf-session",
+      connectedWallet: APPROVED_TREASURY_WALLET,
+      connectedAt: Date.now(),
+      connectionExpiresAt: Date.now() + 10 * 60 * 1000,
+      verifiedSignedTx: {
+        signatureBase58: signed.signatureBase58,
+        blockhash: TEST_BLOCKHASH,
+        verifiedAt: Date.now(),
+        expiresAt: Date.now() + 3 * 60 * 1000,
+        signedTxBase64: signed.base64,
+        ata: EXPECTED_WSOL_ATA,
+        payer: APPROVED_TREASURY_WALLET,
+        mint: WSOL_MINT,
+      },
+    };
+    freshSession.ataBroadcast = {
+      signatureBase58: signed.signatureBase58,
+      blockhash: TEST_BLOCKHASH,
+      status: "ambiguous",
+      updatedAt: Date.now(),
+    };
+    const freshCookie = encryptSessionCookie(freshSession)!;
+
+    const retryRes = await postBroadcast(
+      buildBroadcastRequest({
+        body: {},
+        cookie: freshCookie,
+        csrfToken: freshSession.csrf,
+      }),
+    );
+    expect(retryRes.status).toBe(409);
+    expect(mockSendRawTransaction).toHaveBeenCalledTimes(1);
+  });
+
+  it("reconciles an ambiguous operation on a fresh server instance using persisted encrypted session state", async () => {
+    const first = makeFakeSignedV0Tx(TEST_BLOCKHASH, 66);
+    const s1 = await createVerifiedSession(first);
+    vi.spyOn(nacl.sign.detached, "verify").mockReturnValue(true);
+    mockSendRawTransaction.mockRejectedValueOnce(new Error("RPC timeout"));
+
+    const firstRes = await postBroadcast(
+      buildBroadcastRequest({
+        body: {},
+        cookie: s1.cookie,
+        csrfToken: s1.csrfToken,
+      }),
+    );
+    expect(firstRes.status).toBe(504);
+
+    // Simulate a fresh server instance (process-local memory cleared) with a new signed tx
+    // and the persisted encrypted ataBroadcast (including blockhash) in the session cookie.
+    resetBroadcastGuardForTests();
+    const secondBlockhash =
+      "4uQeVj5tqViQh7yWWGStvkEG1Zmhx6uasJtWCJziofM" as Blockhash;
+    const second = makeFakeSignedV0Tx(secondBlockhash, 67);
+    const session2 = createTreasuryAtaSession(Date.now());
+    session2.solflare = {
+      dappEncryptionSecretKey: "dapp-secret",
+      dappEncryptionPublicKey: "dapp-pub",
+      solflareEncryptionPublicKey: "sf-pub",
+      solflareSession: "sf-session",
+      connectedWallet: APPROVED_TREASURY_WALLET,
+      connectedAt: Date.now(),
+      connectionExpiresAt: Date.now() + 10 * 60 * 1000,
+      verifiedSignedTx: {
+        signatureBase58: second.signatureBase58,
+        blockhash: secondBlockhash,
+        verifiedAt: Date.now(),
+        expiresAt: Date.now() + 3 * 60 * 1000,
+        signedTxBase64: second.base64,
+        ata: EXPECTED_WSOL_ATA,
+        payer: APPROVED_TREASURY_WALLET,
+        mint: WSOL_MINT,
+      },
+    };
+    session2.ataBroadcast = {
+      signatureBase58: first.signatureBase58,
+      blockhash: TEST_BLOCKHASH,
+      status: "ambiguous",
+      updatedAt: Date.now(),
+    };
+    const cookie2 = encryptSessionCookie(session2)!;
+
+    mockGetParsedAccountInfo
+      .mockReset()
+      .mockResolvedValueOnce({ value: null }) // reconcile prev ATA
+      .mockResolvedValueOnce({ value: null }) // preflight current ATA
+      .mockResolvedValueOnce(makeFinalizedAtaAccount()); // post-finalization check
+    mockGetSignatureStatuses
+      .mockReset()
+      .mockResolvedValueOnce({ context: { slot: 10 }, value: [null] }) // reconcile prev sig
+      .mockResolvedValueOnce({ context: { slot: 11 }, value: [null] }); // preflight current sig
+    mockIsBlockhashValid
+      .mockReset()
+      .mockResolvedValueOnce({ context: { slot: 10 }, value: false }) // prev blockhash expired
+      .mockResolvedValueOnce({ context: { slot: 11 }, value: true }); // current blockhash valid
+    mockSendRawTransaction.mockResolvedValueOnce(second.signatureBase58);
+
+    const res = await postBroadcast(
+      buildBroadcastRequest({
+        body: {},
+        cookie: cookie2,
+        csrfToken: session2.csrf,
+      }),
+    );
+    expect(res.status).toBe(200);
+    expect(mockSendRawTransaction).toHaveBeenCalledTimes(2);
+  });
+
+  it("fails closed when RPCs disagree on blockhash validity during ambiguous reconciliation", async () => {
+    const prevFallback = process.env.SOLANA_FALLBACK_RPC_URL;
+    process.env.SOLANA_FALLBACK_RPC_URL = "https://fallback-rpc.test.local";
+    try {
+      const first = makeFakeSignedV0Tx(TEST_BLOCKHASH, 68);
+      const s1 = await createVerifiedSession(first);
+      vi.spyOn(nacl.sign.detached, "verify").mockReturnValue(true);
+      mockSendRawTransaction.mockRejectedValueOnce(new Error("RPC timeout"));
+
+      const firstRes = await postBroadcast(
+        buildBroadcastRequest({
+          body: {},
+          cookie: s1.cookie,
+          csrfToken: s1.csrfToken,
+        }),
+      );
+      expect(firstRes.status).toBe(504);
+
+      const second = makeFakeSignedV0Tx(TEST_BLOCKHASH, 69);
+      const s2 = await createVerifiedSession(second);
+
+      // Both RPCs say ATA null and sig null, but disagree on isBlockhashValid (false vs true) -> 409
+      mockGetParsedAccountInfo
+        .mockResolvedValueOnce({ value: null })
+        .mockResolvedValueOnce({ value: null });
+      mockGetSignatureStatuses
+        .mockResolvedValueOnce({ context: { slot: 10 }, value: [null] })
+        .mockResolvedValueOnce({ context: { slot: 10 }, value: [null] });
+      mockIsBlockhashValid
+        .mockResolvedValueOnce({ context: { slot: 10 }, value: false })
+        .mockResolvedValueOnce({ context: { slot: 10 }, value: true });
+
+      const disagreeRes = await postBroadcast(
+        buildBroadcastRequest({
+          body: {},
+          cookie: s2.cookie,
+          csrfToken: s2.csrfToken,
+        }),
+      );
+      expect(disagreeRes.status).toBe(409);
+      expect(mockSendRawTransaction).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prevFallback === undefined) {
+        delete process.env.SOLANA_FALLBACK_RPC_URL;
+      } else {
+        process.env.SOLANA_FALLBACK_RPC_URL = prevFallback;
+      }
+    }
+  });
+
+  it("fails closed when RPCs disagree or an RPC outage occurs during ambiguous reconciliation", async () => {
+    const prevFallback = process.env.SOLANA_FALLBACK_RPC_URL;
+    process.env.SOLANA_FALLBACK_RPC_URL = "https://fallback-rpc.test.local";
+    try {
+      const first = makeFakeSignedV0Tx(TEST_BLOCKHASH, 71);
+      const s1 = await createVerifiedSession(first);
+      vi.spyOn(nacl.sign.detached, "verify").mockReturnValue(true);
+      mockSendRawTransaction.mockRejectedValueOnce(new Error("RPC timeout"));
+
+      const firstRes = await postBroadcast(
+        buildBroadcastRequest({
+          body: {},
+          cookie: s1.cookie,
+          csrfToken: s1.csrfToken,
+        }),
+      );
+      expect(firstRes.status).toBe(504);
+
+      const second = makeFakeSignedV0Tx(TEST_BLOCKHASH, 72);
+      const s2 = await createVerifiedSession(second);
+
+      // Primary RPC says null sig & expired blockhash, fallback RPC says sig exists on-chain -> disagree -> 409
+      mockGetParsedAccountInfo
+        .mockResolvedValueOnce({ value: null })
+        .mockResolvedValueOnce({ value: null });
+      mockGetSignatureStatuses
+        .mockResolvedValueOnce({ context: { slot: 10 }, value: [null] })
+        .mockResolvedValueOnce({
+          context: { slot: 10 },
+          value: [{ slot: 9, confirmations: 1, err: null, confirmationStatus: "confirmed" }],
+        });
+      mockIsBlockhashValid
+        .mockResolvedValueOnce({ context: { slot: 10 }, value: false })
+        .mockResolvedValueOnce({ context: { slot: 10 }, value: false });
+
+      const disagreeRes = await postBroadcast(
+        buildBroadcastRequest({
+          body: {},
+          cookie: s2.cookie,
+          csrfToken: s2.csrfToken,
+        }),
+      );
+      expect(disagreeRes.status).toBe(409);
+      expect(mockSendRawTransaction).toHaveBeenCalledTimes(1);
+
+      // RPC outage during reconciliation -> 503 fail closed
+      mockGetParsedAccountInfo.mockRejectedValueOnce(new Error("ECONNRESET"));
+      const outageRes = await postBroadcast(
+        buildBroadcastRequest({
+          body: {},
+          cookie: s2.cookie,
+          csrfToken: s2.csrfToken,
+        }),
+      );
+      expect(outageRes.status).toBe(503);
+      expect(mockSendRawTransaction).toHaveBeenCalledTimes(1);
+    } finally {
+      if (prevFallback === undefined) {
+        delete process.env.SOLANA_FALLBACK_RPC_URL;
+      } else {
+        process.env.SOLANA_FALLBACK_RPC_URL = prevFallback;
+      }
+    }
+  });
 });
