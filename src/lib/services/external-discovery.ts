@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { Connection, PublicKey, clusterApiUrl } from "@solana/web3.js";
-import { parseAbi } from "viem";
+import { getAddress, isAddress, parseAbi, zeroAddress } from "viem";
 import { z } from "zod";
 import {
   coinGeckoOnchainAdapter,
@@ -9,9 +9,16 @@ import {
   isListedSpotDexId,
   marketDataEngine,
   PUMP_FUN_PROGRAM_ID,
+  ROBINHOOD_WETH9_ADDRESS,
   robinhoodRpcAdapter,
   SolanaPumpFunAdapter,
+  type SpotAsset,
 } from "@/lib/market-engine";
+import {
+  checkDistributedRateLimit,
+  resetDistributedRateLimitsForTests,
+  type RateLimitExecutor,
+} from "@/lib/services/rate-limit/distributed";
 import {
   classifyOriginFromDexOrProgram,
   hasIngestionEvent,
@@ -46,7 +53,56 @@ export const ROBINHOOD_DEX_FACTORY_EVENTS = parseAbi([
 ]);
 
 const SYNC_COOLDOWN_MS = 60_000;
-const lastSyncByNetwork = new Map<string, number>();
+const RPC_FALLBACK_COOLDOWN_MS = 60_000;
+
+export function resetDiscoverySyncCooldownForTests(): void {
+  resetDistributedRateLimitsForTests();
+}
+
+export interface SyncExternalMarketsOptions {
+  force?: boolean;
+  includeSolanaRpcFallback?: boolean;
+  dbOverride?: RateLimitExecutor;
+  nowMs?: number;
+}
+
+function resolveCatalogPoolQuote(
+  network: CatalogNetwork,
+  spot: SpotAsset,
+): { quoteAddress: string; quoteSymbol: string } | null {
+  if (network === "solana") {
+    const rawAddr = spot.quoteAsset?.address?.trim();
+    const rawSym = spot.quoteAsset?.symbol?.trim();
+    return {
+      quoteAddress:
+        rawAddr && rawAddr.length > 0
+          ? rawAddr
+          : "So11111111111111111111111111111111111111112",
+      quoteSymbol: rawSym && rawSym !== "UNKNOWN" ? rawSym : "SOL",
+    };
+  }
+
+  const rawAddr = spot.quoteAsset?.address?.trim();
+  if (!rawAddr || !isAddress(rawAddr)) {
+    return null;
+  }
+
+  const normalizedAddr = getAddress(rawAddr);
+  if (normalizedAddr === zeroAddress) {
+    return null;
+  }
+
+  const isWeth9 =
+    normalizedAddr.toLowerCase() === ROBINHOOD_WETH9_ADDRESS.toLowerCase();
+  const rawSym = spot.quoteAsset?.symbol?.trim();
+  const quoteSymbol =
+    rawSym && rawSym !== "UNKNOWN" ? rawSym : isWeth9 ? "WETH" : "UNKNOWN";
+
+  return {
+    quoteAddress: normalizedAddr,
+    quoteSymbol,
+  };
+}
 
 export const normalizedWebhookEventSchema = z.object({
   eventId: z.string().trim().min(4).max(160),
@@ -369,19 +425,34 @@ async function discoverRecentPumpFunMints(limit = 4): Promise<number> {
 }
 
 /**
- * Syncs external tokens and pools from CoinGecko Onchain / GeckoTerminal (and Solana RPC for pre-graduation Pump.fun)
- * into the persistent PostgreSQL `market_asset` + `market_pool` catalog, respecting a 60s per-network cooldown.
+ * Syncs external tokens and pools from CoinGecko Onchain / GeckoTerminal (and optional Solana RPC fallback)
+ * into the persistent PostgreSQL `market_asset` + `market_pool` catalog, respecting a shared PostgreSQL cooldown.
  */
 export async function syncExternalMarketsToCatalog(
   network: CatalogNetwork,
-  force = false,
+  forceOrOptions: boolean | SyncExternalMarketsOptions = false,
 ): Promise<{ syncedAssets: number; syncedPools: number; skippedCooldown: boolean }> {
-  const now = Date.now();
-  const last = lastSyncByNetwork.get(network) ?? 0;
-  if (!force && now - last < SYNC_COOLDOWN_MS) {
-    return { syncedAssets: 0, syncedPools: 0, skippedCooldown: true };
+  const options: SyncExternalMarketsOptions =
+    typeof forceOrOptions === "boolean"
+      ? { force: forceOrOptions }
+      : forceOrOptions;
+  const force = options.force ?? false;
+  const includeSolanaRpcFallback = options.includeSolanaRpcFallback ?? force;
+
+  if (!force) {
+    const syncGate = await checkDistributedRateLimit({
+      scope: "discovery_sync",
+      identifier: network,
+      maxRequests: 1,
+      windowMs: SYNC_COOLDOWN_MS,
+      nowMs: options.nowMs,
+      dbOverride: options.dbOverride,
+      allowTestFallback: true,
+    });
+    if (!syncGate.allowed) {
+      return { syncedAssets: 0, syncedPools: 0, skippedCooldown: true };
+    }
   }
-  lastSyncByNetwork.set(network, now);
 
   let syncedAssets = 0;
   let syncedPools = 0;
@@ -433,28 +504,42 @@ export async function syncExternalMarketsToCatalog(
       syncedAssets += 1;
 
       if (spot.primaryPoolAddress) {
-        await upsertMarketPool({
-          network,
-          poolAddress: spot.primaryPoolAddress,
-          baseAssetId: assetRow.id,
-          quoteSymbol: network === "solana" ? "SOL" : "ETH",
-          quoteAddress:
-            network === "solana"
-              ? "So11111111111111111111111111111111111111112"
-              : "0x0000000000000000000000000000000000000000",
-          dexId: spot.dexId ?? "unknown",
-          priceUsd: spot.priceUsd,
-          liquidityUsd: spot.liquidityUsd,
-          volume24hUsd: spot.volume24hUsd,
-          observedAt: spotObservedAt,
-          providerSource: discovered.providerName ?? spot.provider,
-        });
-        syncedPools += 1;
+        const poolQuote = resolveCatalogPoolQuote(network, spot);
+        if (poolQuote) {
+          await upsertMarketPool({
+            network,
+            poolAddress: spot.primaryPoolAddress,
+            baseAssetId: assetRow.id,
+            quoteSymbol: poolQuote.quoteSymbol,
+            quoteAddress: poolQuote.quoteAddress,
+            dexId: spot.dexId ?? "unknown",
+            priceUsd: spot.priceUsd,
+            liquidityUsd: spot.liquidityUsd,
+            volume24hUsd: spot.volume24hUsd,
+            observedAt: spotObservedAt,
+            providerSource: discovered.providerName ?? spot.provider,
+          });
+          syncedPools += 1;
+        }
       }
     }
   }
 
-  if (network === "solana") {
+  if (network === "solana" && includeSolanaRpcFallback) {
+    if (!force) {
+      const rpcGate = await checkDistributedRateLimit({
+        scope: "discovery_rpc_fallback",
+        identifier: "solana",
+        maxRequests: 1,
+        windowMs: RPC_FALLBACK_COOLDOWN_MS,
+        nowMs: options.nowMs,
+        dbOverride: options.dbOverride,
+        allowTestFallback: true,
+      });
+      if (!rpcGate.allowed) {
+        return { syncedAssets, syncedPools, skippedCooldown: false };
+      }
+    }
     syncedAssets += await discoverRecentPumpFunMints(3);
   }
 

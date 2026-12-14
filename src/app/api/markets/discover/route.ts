@@ -32,6 +32,8 @@ const querySchema = z.object({
     .enum(["true", "false"])
     .transform((v) => v === "true")
     .optional(),
+  sync: z.enum(["true", "false"]).optional(),
+  fallback: z.enum(["rpc"]).optional(),
 });
 
 export interface EcosystemProviderStatus {
@@ -100,6 +102,8 @@ export async function GET(request: NextRequest) {
     page: sp.get("page") ?? undefined,
     limit: sp.get("limit") ?? undefined,
     graduatedOnly: sp.get("graduatedOnly") ?? undefined,
+    sync: sp.get("sync") ?? undefined,
+    fallback: sp.get("fallback") ?? undefined,
   });
 
   if (!parsed.success) {
@@ -119,6 +123,8 @@ export async function GET(request: NextRequest) {
     page,
     limit,
     graduatedOnly,
+    sync,
+    fallback,
   } = parsed.data;
 
   const needRobinhood =
@@ -167,15 +173,19 @@ export async function GET(request: NextRequest) {
 
   if (process.env.DATABASE_URL && (needRobinhood || needSolana)) {
     try {
-      const syncTargets = [
-        ...(needRobinhood ? (["robinhood"] as const) : []),
-        ...(needSolana ? (["solana"] as const) : []),
-      ];
-      await Promise.all(
-        syncTargets.map((net) =>
-          syncExternalMarketsToCatalog(net).catch(() => null),
-        ),
-      );
+      if (sync !== "false") {
+        const syncTargets = [
+          ...(needRobinhood ? (["robinhood"] as const) : []),
+          ...(needSolana ? (["solana"] as const) : []),
+        ];
+        await Promise.all(
+          syncTargets.map((net) =>
+            syncExternalMarketsToCatalog(net, {
+              includeSolanaRpcFallback: fallback === "rpc",
+            }).catch(() => null),
+          ),
+        );
+      }
       const catalogRes = await listCatalogAssets({
         network:
           needRobinhood && !needSolana

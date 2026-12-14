@@ -6,6 +6,7 @@ export {
   CoinGeckoOnchainAdapter,
   coinGeckoOnchainAdapter,
   rankPoolsForToken,
+  ROBINHOOD_WETH9_ADDRESS,
 } from "./coingecko-onchain";
 export {
   HyperliquidAdapter,

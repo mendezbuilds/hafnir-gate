@@ -7,6 +7,7 @@ import type {
   TokenDiscoveryQuery,
   TokenMetadataProvider,
 } from "../interfaces";
+import { getAddress, isAddress } from "viem";
 import {
   buildSpotCanonicalId,
   type ChainNetworkId,
@@ -27,6 +28,20 @@ const SUPPORTED_ONCHAIN_NETWORKS: Partial<Record<ChainNetworkId, string>> = {
   robinhood: "robinhood",
   solana: "solana",
 };
+
+export const ROBINHOOD_WETH9_ADDRESS =
+  "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73";
+
+function normalizeProviderAddress(
+  network: ChainNetworkId,
+  raw: string | null | undefined,
+): string | null {
+  const trimmed = raw?.trim();
+  if (!trimmed) return null;
+  if (network === "solana") return trimmed;
+  if (!isAddress(trimmed)) return null;
+  return getAddress(trimmed);
+}
 
 const PREFERRED_QUOTE_SYMBOLS = new Set(["SOL", "WSOL", "USDC", "USDT", "WETH", "ETH"]);
 
@@ -336,20 +351,37 @@ export class CoinGeckoOnchainAdapter
       .split("/")
       .map((s) => s.trim());
 
-    const baseAddress =
+    const rawBaseAddress =
       asString(baseResource?.attributes?.address) ??
       extractAddressFromTokenId(baseRelId, networkSlug) ??
       "";
-    const quoteAddress =
+    const rawQuoteAddress =
       asString(quoteResource?.attributes?.address) ??
       extractAddressFromTokenId(quoteRelId, networkSlug) ??
       "";
+
+    const baseAddress =
+      normalizeProviderAddress(network, rawBaseAddress) ?? rawBaseAddress;
+    const quoteAddress =
+      normalizeProviderAddress(network, rawQuoteAddress) ?? "";
+    const isRobinhoodWeth9 =
+      network === "robinhood" &&
+      quoteAddress.toLowerCase() === ROBINHOOD_WETH9_ADDRESS.toLowerCase();
+    const resolvedQuoteSymbol =
+      asString(quoteResource?.attributes?.symbol) ??
+      fallbackQuoteSym ??
+      (isRobinhoodWeth9 ? "WETH" : network === "solana" ? "USD" : "UNKNOWN");
+    const resolvedQuoteName =
+      asString(quoteResource?.attributes?.name) ??
+      fallbackQuoteSym ??
+      (isRobinhoodWeth9 ? "Wrapped Ether" : "Quote Asset");
 
     const volObj = attrs.volume_usd as Record<string, unknown> | undefined;
 
     return {
       network,
-      poolAddress,
+      poolAddress:
+        normalizeProviderAddress(network, poolAddress) ?? poolAddress,
       dexId: dexRelId ?? "unknown",
       baseAsset: {
         address: baseAddress,
@@ -365,16 +397,11 @@ export class CoinGeckoOnchainAdapter
       },
       quoteAsset: {
         address: quoteAddress,
-        symbol:
-          asString(quoteResource?.attributes?.symbol) ??
-          fallbackQuoteSym ??
-          "USD",
-        name:
-          asString(quoteResource?.attributes?.name) ??
-          fallbackQuoteSym ??
-          "Quote Asset",
+        symbol: resolvedQuoteSymbol,
+        name: resolvedQuoteName,
         decimals:
-          parseFinite(quoteResource?.attributes?.decimals) ?? undefined,
+          parseFinite(quoteResource?.attributes?.decimals) ??
+          (isRobinhoodWeth9 ? 18 : undefined),
       },
       reserveBase: null,
       reserveQuote: null,
@@ -429,6 +456,7 @@ export class CoinGeckoOnchainAdapter
         coingeckoId: asString(baseResource?.attributes?.coingecko_coin_id),
       },
       primaryPoolAddress: normalizedPool.poolAddress,
+      quoteAsset: normalizedPool.quoteAsset,
       dexId: normalizedPool.dexId,
       priceUsd: normalizedPool.priceUsd,
       liquidityUsd: normalizedPool.liquidityUsd,

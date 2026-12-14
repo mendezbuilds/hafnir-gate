@@ -85,7 +85,7 @@ export function GlobalNetworkProvider({
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/markets/discover?ecosystem=all&limit=1")
+    fetch("/api/markets/discover?ecosystem=all&limit=1&sync=false")
       .then((res) => (res.ok ? res.json() : null))
       .then((data: HealthProbeResponse | null) => {
         if (!cancelled && data) setHealthProbe(data);

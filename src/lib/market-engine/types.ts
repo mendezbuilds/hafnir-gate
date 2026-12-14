@@ -63,6 +63,7 @@ export interface SpotAsset {
   decimals: number;
   metadata: SpotTokenMetadata;
   primaryPoolAddress: string | null;
+  quoteAsset?: DexPoolAssetRef | null;
   dexId: string | null;
   priceUsd: number | null;
   liquidityUsd: number | null;

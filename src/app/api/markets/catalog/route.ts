@@ -24,6 +24,7 @@ const querySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(60).default(24),
   sync: z.enum(["true", "false"]).optional(),
+  fallback: z.enum(["rpc"]).optional(),
 });
 
 export async function GET(request: NextRequest) {
@@ -39,6 +40,7 @@ export async function GET(request: NextRequest) {
     page: sp.get("page") ?? undefined,
     limit: sp.get("limit") ?? undefined,
     sync: sp.get("sync") ?? undefined,
+    fallback: sp.get("fallback") ?? undefined,
   });
 
   if (!parsed.success) {
@@ -52,7 +54,11 @@ export async function GET(request: NextRequest) {
   if (q.sync === "true") {
     const targets = q.network ? [q.network] : (["solana", "robinhood"] as const);
     await Promise.all(
-      targets.map((net) => syncExternalMarketsToCatalog(net).catch(() => null)),
+      targets.map((net) =>
+        syncExternalMarketsToCatalog(net, {
+          includeSolanaRpcFallback: q.fallback === "rpc",
+        }).catch(() => null),
+      ),
     );
   }
 

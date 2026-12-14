@@ -446,6 +446,10 @@ export async function upsertMarketPool(
   const parsed = upsertMarketPoolSchema.parse(input);
   const { address: poolAddress, addressNormalized: poolAddressNormalized } =
     validateAndNormalizeCatalogAddress(parsed.network, parsed.poolAddress);
+  const normalizedQuoteAddress =
+    parsed.network === "robinhood"
+      ? validateAndNormalizeCatalogAddress(parsed.network, parsed.quoteAddress).address
+      : parsed.quoteAddress.trim();
 
   const db = getDb();
   const now = new Date();
@@ -470,7 +474,7 @@ export async function upsertMarketPool(
         baseAssetId: parsed.baseAssetId,
         quoteAssetId: parsed.quoteAssetId ?? null,
         quoteSymbol: parsed.quoteSymbol,
-        quoteAddress: parsed.quoteAddress,
+        quoteAddress: normalizedQuoteAddress,
         dexId: parsed.dexId,
         feeTierBps: parsed.feeTierBps ?? null,
         priceUsd: parsed.priceUsd ?? null,
@@ -499,10 +503,19 @@ export async function upsertMarketPool(
       poolRow = refetch!;
     }
   } else {
+    const shouldRepairQuote =
+      existing.quoteAddress === "0x0000000000000000000000000000000000000000" ||
+      (normalizedQuoteAddress !== "0x0000000000000000000000000000000000000000" &&
+        existing.quoteAddress !== normalizedQuoteAddress);
+
     const [updated] = await db
       .update(marketPool)
       .set({
         dexId: parsed.dexId,
+        quoteSymbol: shouldRepairQuote ? parsed.quoteSymbol : existing.quoteSymbol,
+        quoteAddress: shouldRepairQuote
+          ? normalizedQuoteAddress
+          : existing.quoteAddress,
         priceUsd: parsed.priceUsd ?? existing.priceUsd,
         liquidityUsd: parsed.liquidityUsd ?? existing.liquidityUsd,
         volume24hUsd: parsed.volume24hUsd ?? existing.volume24hUsd,
