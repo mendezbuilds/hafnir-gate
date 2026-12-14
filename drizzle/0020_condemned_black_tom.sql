@@ -1,0 +1,1 @@
+ALTER TABLE "market_asset" ADD COLUMN "market_cap_usd" double precision;

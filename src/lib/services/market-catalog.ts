@@ -1,6 +1,6 @@
 import crypto from "node:crypto";
 import { PublicKey } from "@solana/web3.js";
-import { and, desc, eq, ilike, or, sql } from "drizzle-orm";
+import { and, desc, eq, ilike, inArray, isNotNull, isNull, or, sql } from "drizzle-orm";
 import { getAddress, isAddress } from "viem";
 import { z } from "zod";
 import { getDb } from "@/lib/db";
@@ -72,6 +72,7 @@ export const upsertMarketAssetSchema = z.object({
   verificationStatus: z.enum(VERIFICATION_STATUSES).optional(),
   riskStatus: z.enum(RISK_STATUSES).optional(),
   priceUsd: z.number().finite().nonnegative().nullable().optional(),
+  marketCapUsd: z.number().finite().nonnegative().nullable().optional(),
   liquidityUsd: z.number().finite().nonnegative().nullable().optional(),
   volume24hUsd: z.number().finite().nonnegative().nullable().optional(),
   change24hPct: z.number().finite().nullable().optional(),
@@ -82,6 +83,8 @@ export const upsertMarketAssetSchema = z.object({
   providerSource: z.string().trim().max(64).nullable().optional(),
   tokenCreatedAt: z.date().nullable().optional(),
   observedAt: z.date().nullable().optional(),
+  lastCurveAttemptAt: z.date().nullable().optional(),
+  curveFailureCount: z.number().int().min(0).optional(),
 });
 
 export type UpsertMarketAssetInput = z.infer<typeof upsertMarketAssetSchema>;
@@ -96,6 +99,7 @@ export const upsertMarketPoolSchema = z.object({
   dexId: z.string().trim().min(1).max(64),
   feeTierBps: z.number().int().min(0).max(100_000).nullable().optional(),
   priceUsd: z.number().finite().nonnegative().nullable().optional(),
+  marketCapUsd: z.number().finite().nonnegative().nullable().optional(),
   liquidityUsd: z.number().finite().nonnegative().nullable().optional(),
   volume24hUsd: z.number().finite().nonnegative().nullable().optional(),
   poolCreatedAt: z.date().nullable().optional(),
@@ -166,6 +170,7 @@ export function mapCatalogAssetToSpotAsset(row: MarketAssetRow): SpotAsset {
     primaryPoolAddress: row.primaryPoolAddress,
     dexId: row.launchPlatform ?? row.origin,
     priceUsd: row.priceUsd,
+    marketCapUsd: row.marketCapUsd ?? null,
     liquidityUsd: row.liquidityUsd,
     volume24hUsd: row.volume24hUsd,
     change24hPct: row.change24hPct,
@@ -255,6 +260,7 @@ export async function upsertMarketAsset(
   const incomingObservedAt = parsed.observedAt ?? null;
   const hasMarketMetrics =
     parsed.priceUsd != null ||
+    parsed.marketCapUsd != null ||
     parsed.liquidityUsd != null ||
     parsed.volume24hUsd != null ||
     parsed.change24hPct != null ||
@@ -290,6 +296,7 @@ export async function upsertMarketAsset(
         // Never mark newly discovered tokens tradable automatically
         tradabilityStatus: "unverified",
         priceUsd: parsed.priceUsd ?? null,
+        marketCapUsd: parsed.marketCapUsd ?? null,
         liquidityUsd: parsed.liquidityUsd ?? null,
         volume24hUsd: parsed.volume24hUsd ?? null,
         change24hPct: parsed.change24hPct ?? null,
@@ -304,6 +311,8 @@ export async function upsertMarketAsset(
         lastMarketDataUpdatedAt: hasMarketMetrics
           ? (incomingObservedAt ?? now)
           : null,
+        lastCurveAttemptAt: parsed.lastCurveAttemptAt ?? null,
+        curveFailureCount: parsed.curveFailureCount ?? 0,
       })
       .onConflictDoNothing({
         target: [marketAsset.network, marketAsset.addressNormalized],
@@ -396,6 +405,10 @@ export async function upsertMarketAsset(
         canOverwriteMarketMetrics && parsed.priceUsd != null
           ? parsed.priceUsd
           : existing?.priceUsd ?? parsed.priceUsd ?? null,
+      marketCapUsd:
+        canOverwriteMarketMetrics && parsed.marketCapUsd != null
+          ? parsed.marketCapUsd
+          : existing?.marketCapUsd ?? parsed.marketCapUsd ?? null,
       liquidityUsd:
         canOverwriteMarketMetrics && parsed.liquidityUsd != null
           ? parsed.liquidityUsd
@@ -425,6 +438,14 @@ export async function upsertMarketAsset(
         canOverwriteMarketMetrics && hasMarketMetrics
           ? (incomingObservedAt ?? storedObservedAt ?? now)
           : storedObservedAt,
+      lastCurveAttemptAt:
+        parsed.lastCurveAttemptAt !== undefined
+          ? parsed.lastCurveAttemptAt
+          : existing?.lastCurveAttemptAt ?? null,
+      curveFailureCount:
+        parsed.curveFailureCount !== undefined
+          ? parsed.curveFailureCount
+          : existing?.curveFailureCount ?? 0,
     })
     .where(
       and(
@@ -582,7 +603,7 @@ export interface ListCatalogAssetsQuery {
   verificationStatus?: VerificationStatus;
   graduated?: boolean;
   search?: string;
-  sort?: "newest" | "volume" | "liquidity" | "change";
+  sort?: "newest" | "volume" | "liquidity" | "change" | "stalest";
   page?: number;
   limit?: number;
 }
@@ -592,7 +613,8 @@ export async function listCatalogAssets(
 ): Promise<{ items: MarketAssetRow[]; total: number }> {
   const db = getDb();
   const page = Math.max(1, query.page ?? 1);
-  const limit = Math.max(1, Math.min(query.limit ?? 24, 60));
+  const maxLimit = query.sort === "stalest" ? 200 : 60;
+  const limit = Math.max(1, Math.min(query.limit ?? 24, maxLimit));
   const offset = (page - 1) * limit;
 
   const conditions = [eq(marketAsset.isActive, true)];
@@ -629,14 +651,21 @@ export async function listCatalogAssets(
         ? desc(sql`COALESCE(${marketAsset.liquidityUsd}, -1)`)
         : query.sort === "change"
           ? desc(sql`COALESCE(${marketAsset.change24hPct}, -999999)`)
-          : desc(marketAsset.firstDiscoveredAt);
+          : query.sort === "stalest"
+            ? sql`${marketAsset.lastMarketDataUpdatedAt} ASC NULLS FIRST`
+            : desc(marketAsset.firstDiscoveredAt);
+
+  const secondaryOrder =
+    query.sort === "stalest"
+      ? desc(marketAsset.firstDiscoveredAt)
+      : desc(marketAsset.createdAt);
 
   const [rows, countRows] = await Promise.all([
     db
       .select()
       .from(marketAsset)
       .where(whereClause)
-      .orderBy(orderBy, desc(marketAsset.createdAt))
+      .orderBy(orderBy, secondaryOrder)
       .limit(limit)
       .offset(offset),
     db
@@ -687,4 +716,73 @@ export async function getCatalogAssetByNetworkAndAddress(
     .orderBy(desc(sql`COALESCE(${marketPool.liquidityUsd}, -1)`));
 
   return { asset, pools };
+}
+
+/**
+ * Fetches separate unenriched (`lastMarketDataUpdatedAt IS NULL`) and enriched
+ * (`IS NOT NULL`) ungraduated Pump.fun candidate slices so >120 old unenriched rows
+ * can never crowd out stale enriched Bonding tokens.
+ */
+export async function listPumpFunCurveEnrichmentCandidates(options?: {
+  unenrichedLimit?: number;
+  enrichedLimit?: number;
+}): Promise<MarketAssetRow[]> {
+  const db = getDb();
+  const unenrichedLimit = Math.max(1, Math.min(options?.unenrichedLimit ?? 60, 120));
+  const enrichedLimit = Math.max(1, Math.min(options?.enrichedLimit ?? 60, 120));
+
+  const baseWhere = and(
+    eq(marketAsset.isActive, true),
+    eq(marketAsset.network, "solana"),
+    eq(marketAsset.origin, "pumpfun"),
+    eq(marketAsset.graduated, false),
+  );
+
+  const [unenrichedRows, enrichedRows] = await Promise.all([
+    db
+      .select()
+      .from(marketAsset)
+      .where(and(baseWhere, isNull(marketAsset.lastMarketDataUpdatedAt)))
+      .orderBy(
+        sql`${marketAsset.lastCurveAttemptAt} ASC NULLS FIRST`,
+        desc(marketAsset.firstDiscoveredAt),
+      )
+      .limit(unenrichedLimit),
+    db
+      .select()
+      .from(marketAsset)
+      .where(and(baseWhere, isNotNull(marketAsset.lastMarketDataUpdatedAt)))
+      .orderBy(
+        sql`${marketAsset.lastMarketDataUpdatedAt} ASC`,
+        desc(marketAsset.firstDiscoveredAt),
+      )
+      .limit(enrichedLimit),
+  ]);
+
+  return [...unenrichedRows, ...enrichedRows];
+}
+
+/**
+ * Records failed/missing bonding-curve enrichment attempts without modifying
+ * `lastMarketDataUpdatedAt`, enabling persistent exponential backoff across instances.
+ */
+export async function recordPumpFunCurveAttemptFailures(params: {
+  addresses: string[];
+  attemptedAt?: Date;
+}): Promise<void> {
+  if (params.addresses.length === 0) return;
+  const db = getDb();
+  const attemptedAt = params.attemptedAt ?? new Date();
+  await db
+    .update(marketAsset)
+    .set({
+      lastCurveAttemptAt: attemptedAt,
+      curveFailureCount: sql`${marketAsset.curveFailureCount} + 1`,
+    })
+    .where(
+      and(
+        eq(marketAsset.network, "solana"),
+        inArray(marketAsset.addressNormalized, params.addresses),
+      ),
+    );
 }

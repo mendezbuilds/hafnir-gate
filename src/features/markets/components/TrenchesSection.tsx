@@ -1,6 +1,8 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
+import { useConnection, useWallet } from "@solana/wallet-adapter-react";
+import { PublicKey } from "@solana/web3.js";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
   Bookmark,
@@ -14,7 +16,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, GlassPanel, Input } from "@/components/ui";
 import { JupiterSwapPanel } from "@/features/trading/components/JupiterSwapPanel";
@@ -24,10 +26,16 @@ import {
   type MarketInstrument,
   type SpotAsset,
 } from "@/lib/market-engine";
+import type { TradingFeatureStatus } from "@/lib/services/trading/types";
+import { resolveContextualTradeAction } from "../lib/trenches-card-action";
 import {
   getTrenchesLifecycleInfo,
+  partitionMobileTrenchesBuckets,
   partitionTrenchesStageBuckets,
+  type MobileTrenchesCategory,
 } from "../lib/trenches-lifecycle";
+import { MobileTokenDetailSheet } from "./MobileTokenDetailSheet";
+import { MobileTrenchesCard } from "./MobileTrenchesCard";
 
 interface TrenchesDiscoverResponse {
   spotAssets: SpotAsset[];
@@ -73,6 +81,15 @@ const PRIORITY_FEE_SOL: Record<PriorityPreset, string> = {
   turbo: "0.005 SOL",
 };
 
+const PRIORITY_FEE_SOL_NUM: Record<PriorityPreset, number> = {
+  standard: 0.0005,
+  fast: 0.002,
+  turbo: 0.005,
+};
+
+const SPL_TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+const SPL_TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
+
 function formatUsd(v: number | null): string {
   if (v === null) return "—";
   if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
@@ -85,6 +102,32 @@ function formatUsd(v: number | null): string {
 
 const TRENCHES_POLL_INTERVAL_MS = 20_000;
 const TRENCHES_STALE_TIME_MS = 15_000;
+const TRENCHES_SYNC_INTERVAL_MS = 60_000;
+const MOBILE_CATEGORIES: readonly MobileTrenchesCategory[] = [
+  "new",
+  "bonding",
+  "graduated",
+];
+
+function useIsMobileViewport(): boolean {
+  const [isMobile, setIsMobile] = useState(false);
+
+  useEffect(() => {
+    if (typeof window === "undefined" || typeof window.matchMedia !== "function") {
+      return;
+    }
+    const mq = window.matchMedia("(max-width: 1023px)");
+    const update = () => setIsMobile(mq.matches);
+    update();
+    if (typeof mq.addEventListener === "function") {
+      mq.addEventListener("change", update);
+      return () => mq.removeEventListener("change", update);
+    }
+    return undefined;
+  }, []);
+
+  return isMobile;
+}
 
 export function TrenchesSection({
   isAuthenticated,
@@ -92,6 +135,7 @@ export function TrenchesSection({
   onSelectInstrument,
   onToggleWatchlist,
 }: TrenchesSectionProps) {
+  const queryClient = useQueryClient();
   // Top trading configuration state (Read-only preview — no live transaction signing)
   const [priority, setPriority] = useState<PriorityPreset>("fast");
   const [buyAmountSol, setBuyAmountSol] = useState("0.5");
@@ -101,6 +145,28 @@ export function TrenchesSection({
 
   // Mobile Trenches menu/settings drawer state (collapsed by default on mobile)
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
+  const isMobileViewport = useIsMobileViewport();
+  const { connection } = useConnection();
+  const { publicKey, connected } = useWallet();
+  const [mobileCategory, setMobileCategory] =
+    useState<MobileTrenchesCategory>("new");
+  const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
+  const [swipeOffsetPx, setSwipeOffsetPx] = useState(0);
+  const touchStartRef = useRef<{ x: number; y: number; swiping: boolean } | null>(
+    null,
+  );
+  const mobileScrollRef = useRef<Record<MobileTrenchesCategory, number>>({
+    new: 0,
+    bonding: 0,
+    graduated: 0,
+  });
+  const mobilePanelRefs = useRef<
+    Record<MobileTrenchesCategory, HTMLDivElement | null>
+  >({
+    new: null,
+    bonding: null,
+    graduated: null,
+  });
 
   // Discovery navigation state
   const [stage, setStage] = useState<DiscoveryStage>("all");
@@ -135,6 +201,43 @@ export function TrenchesSection({
       refetchOnWindowFocus: true,
     });
 
+  // Controlled cooldown-gated background sync (60s client interval + 60s server PG lock)
+  // so New and Bonding tokens stay enriched while 20s polling remains strictly read-only.
+  useQuery({
+    queryKey: ["assets-trenches-solana-sync"],
+    queryFn: async () => {
+      try {
+        const res = await fetch("/api/markets/sync?network=solana", {
+          method: "POST",
+        });
+        if (!res.ok) {
+          return { ok: false, syncedAssets: 0, skippedCooldown: false };
+        }
+        const json = (await res.json()) as {
+          ok?: boolean;
+          syncedAssets?: number;
+          skippedCooldown?: boolean;
+        };
+        if (json.ok && !json.skippedCooldown && (json.syncedAssets ?? 0) > 0) {
+          void queryClient.invalidateQueries({
+            queryKey: ["assets-trenches-solana"],
+          });
+          void queryClient.invalidateQueries({
+            queryKey: ["assets-trenches-solana-new-catalog"],
+          });
+        }
+        return json;
+      } catch {
+        return { ok: false, syncedAssets: 0, skippedCooldown: false };
+      }
+    },
+    staleTime: TRENCHES_SYNC_INTERVAL_MS,
+    refetchInterval: TRENCHES_SYNC_INTERVAL_MS,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
   const { data: catalogNewData, isLoading: isCatalogNewLoading } =
     useQuery<TrenchesCatalogNewResponse>({
       queryKey: ["assets-trenches-solana-new-catalog", search],
@@ -157,8 +260,123 @@ export function TrenchesSection({
       refetchOnWindowFocus: true,
     });
 
+  // Controlled cooldown-gated background sync (60s client interval + 60s server PG lock)
+  // so New and Bonding tokens stay enriched while 20s polling remains strictly read-only.
+  useQuery({
+    queryKey: ["assets-trenches-solana-sync"],
+    queryFn: async () => {
+      try {
+        const res = await fetch("/api/markets/sync?network=solana", {
+          method: "POST",
+        });
+        if (!res.ok) {
+          return { ok: false, syncedAssets: 0, skippedCooldown: false };
+        }
+        const json = (await res.json()) as {
+          ok?: boolean;
+          syncedAssets?: number;
+          skippedCooldown?: boolean;
+        };
+        if (json.ok && !json.skippedCooldown && (json.syncedAssets ?? 0) > 0) {
+          void queryClient.invalidateQueries({
+            queryKey: ["assets-trenches-solana"],
+          });
+          void queryClient.invalidateQueries({
+            queryKey: ["assets-trenches-solana-new-catalog"],
+          });
+        }
+        return json;
+      } catch {
+        return { ok: false, syncedAssets: 0, skippedCooldown: false };
+      }
+    },
+    staleTime: TRENCHES_SYNC_INTERVAL_MS,
+    refetchInterval: TRENCHES_SYNC_INTERVAL_MS,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: false,
+    retry: false,
+  });
+
   const isLoading =
     isDiscoverLoading || (isCatalogNewLoading && !data?.spotAssets);
+
+  const clientTradingFlagEnabled =
+    process.env.NEXT_PUBLIC_SOLANA_TRADING_ENABLED?.trim().toLowerCase() ===
+    "true";
+
+  const { data: mobileTradeStatus } = useQuery<TradingFeatureStatus>({
+    queryKey: ["solana-trade-status"],
+    queryFn: async () => {
+      const res = await fetch("/api/trade/status");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json()) as TradingFeatureStatus;
+    },
+    enabled: isMobileViewport,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const { data: mobileBalances, isLoading: isLoadingMobileBalances } = useQuery<{
+    solBalance: number | null;
+    tokenBalances: Map<string, number>;
+  }>({
+    queryKey: ["mobile-trenches-wallet-balances", publicKey?.toBase58() ?? null],
+    queryFn: async () => {
+      const tokenBalances = new Map<string, number>();
+      if (!publicKey || !connection) {
+        return { solBalance: null, tokenBalances };
+      }
+
+      let solBalance: number | null = null;
+      if (typeof connection.getBalance === "function") {
+        try {
+          const lamports = await connection.getBalance(publicKey);
+          solBalance = Number(lamports) / 1_000_000_000;
+        } catch {
+          solBalance = null;
+        }
+      }
+
+      if (typeof connection.getParsedTokenAccountsByOwner === "function") {
+        const programIds = [SPL_TOKEN_PROGRAM_ID, SPL_TOKEN_2022_PROGRAM_ID];
+        const results = await Promise.allSettled(
+          programIds.map((pid) =>
+            connection.getParsedTokenAccountsByOwner(publicKey, {
+              programId: new PublicKey(pid),
+            }),
+          ),
+        );
+        for (const res of results) {
+          if (res.status !== "fulfilled") continue;
+          for (const acc of res.value.value) {
+            const parsed = acc.account.data as {
+              parsed?: {
+                info?: {
+                  mint?: string;
+                  tokenAmount?: { uiAmount?: number | null };
+                };
+              };
+            };
+            const mint = parsed?.parsed?.info?.mint;
+            const uiAmount = parsed?.parsed?.info?.tokenAmount?.uiAmount;
+            if (
+              typeof mint === "string" &&
+              typeof uiAmount === "number" &&
+              Number.isFinite(uiAmount)
+            ) {
+              tokenBalances.set(mint, (tokenBalances.get(mint) ?? 0) + uiAmount);
+            }
+          }
+        }
+      }
+
+      return { solBalance, tokenBalances };
+    },
+    enabled: Boolean(isMobileViewport && connected && publicKey),
+    staleTime: 0,
+    gcTime: 0,
+    refetchOnWindowFocus: false,
+  });
 
   const { data: mintDetail, isLoading: loadingMint } =
     useQuery<SolanaMintDetailResponse>({
@@ -205,6 +423,41 @@ export function TrenchesSection({
     ],
   );
 
+  const mobileBuckets = useMemo(
+    () =>
+      partitionMobileTrenchesBuckets({
+        discoverAssets: data?.spotAssets ?? [],
+        catalogNewAssets: catalogNewData?.items ?? [],
+        catalogDiscoveredAtByCanonical,
+        watchlistByCanonical,
+        onlyWatchlist: view === "watchlist",
+        referenceNowMs: data?.fetchedAt,
+      }),
+    [
+      data?.spotAssets,
+      data?.fetchedAt,
+      catalogNewData?.items,
+      catalogDiscoveredAtByCanonical,
+      watchlistByCanonical,
+      view,
+    ],
+  );
+
+  const switchMobileCategory = (next: MobileTrenchesCategory) => {
+    if (next === mobileCategory) return;
+    const currentPanel = mobilePanelRefs.current[mobileCategory];
+    if (currentPanel) {
+      mobileScrollRef.current[mobileCategory] = currentPanel.scrollTop;
+    }
+    setMobileCategory(next);
+    requestAnimationFrame(() => {
+      const targetPanel = mobilePanelRefs.current[next];
+      if (targetPanel) {
+        targetPanel.scrollTop = mobileScrollRef.current[next] ?? 0;
+      }
+    });
+  };
+
   const filteredTokens = useMemo(() => {
     if (stage === "graduated") return stageBuckets.graduated;
     if (stage === "post_graduated") return stageBuckets.post_graduated;
@@ -224,7 +477,11 @@ export function TrenchesSection({
     if (direction) {
       setTradeDirection(direction);
     }
-    setInspectorOpen(true);
+    if (isMobileViewport) {
+      setMobileDetailOpen(true);
+    } else {
+      setInspectorOpen(true);
+    }
     setActionFeedback(null);
   };
 
@@ -619,7 +876,237 @@ export function TrenchesSection({
             </GlassPanel>
           ) : null}
 
-          {isLoading ? (
+          {isMobileViewport ? (
+            <div className="flex flex-col gap-3" data-testid="mobile-trenches-terminal">
+              {/* Sticky Mobile Category Navigation: New | Bonding | Graduated */}
+              <div className="hafnir-glass-elevated sticky top-[4.75rem] z-20 rounded-2xl border border-white/[0.1] p-1.5 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.85)]">
+                <div
+                  role="tablist"
+                  aria-label="Mobile Trenches categories"
+                  className="grid grid-cols-3 gap-1.5"
+                >
+                  {(
+                    [
+                      {
+                        id: "new",
+                        label: "New",
+                        count: mobileBuckets.new.length,
+                      },
+                      {
+                        id: "bonding",
+                        label: "Bonding",
+                        count: mobileBuckets.bonding.length,
+                      },
+                      {
+                        id: "graduated",
+                        label: "Graduated",
+                        count: mobileBuckets.graduated.length,
+                      },
+                    ] as const
+                  ).map((tab) => {
+                    const isActive = mobileCategory === tab.id;
+                    return (
+                      <button
+                        key={tab.id}
+                        type="button"
+                        role="tab"
+                        aria-selected={isActive}
+                        onClick={() => switchMobileCategory(tab.id)}
+                        className={`relative flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-xs font-semibold transition-all cursor-pointer ${
+                          isActive
+                            ? "border border-[#19e6a2]/45 bg-[#19e6a2]/16 text-[#84fbe0] shadow-[0_0_16px_-6px_rgba(25,230,162,0.65)]"
+                            : "border border-transparent bg-white/[0.02] text-[#96aab6] hover:text-[#f4f8fa]"
+                        }`}
+                      >
+                        <span>{tab.label}</span>
+                        <span
+                          className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] ${
+                            isActive
+                              ? "bg-[#19e6a2]/20 text-[#3ef58a]"
+                              : "bg-white/[0.06] text-[#8fa3ae]"
+                          }`}
+                        >
+                          {tab.count}
+                        </span>
+                        {isActive ? (
+                          <span
+                            aria-hidden="true"
+                            className="absolute inset-x-3 bottom-0.5 h-[2px] rounded-full bg-[#3ef58a] shadow-[0_0_8px_#3ef58a]"
+                          />
+                        ) : null}
+                      </button>
+                    );
+                  })}
+                </div>
+              </div>
+
+              {isLoading ? (
+                <GlassPanel padding="lg" className="flex items-center justify-center py-10">
+                  <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#19e6a2]" />
+                  <span className="text-xs text-[#96aab6]">
+                    Loading Solana Trenches...
+                  </span>
+                </GlassPanel>
+              ) : (
+                <div
+                  className="overflow-hidden rounded-2xl"
+                  data-testid="mobile-trenches-swipe-viewport"
+                  onTouchStart={(e) => {
+                    const touch = e.touches[0];
+                    if (!touch) return;
+                    touchStartRef.current = {
+                      x: touch.clientX,
+                      y: touch.clientY,
+                      swiping: false,
+                    };
+                  }}
+                  onTouchMove={(e) => {
+                    const start = touchStartRef.current;
+                    const touch = e.touches[0];
+                    if (!start || !touch) return;
+                    const dx = touch.clientX - start.x;
+                    const dy = touch.clientY - start.y;
+                    if (
+                      start.swiping ||
+                      (Math.abs(dx) > 16 && Math.abs(dx) > Math.abs(dy) * 1.25)
+                    ) {
+                      start.swiping = true;
+                      setSwipeOffsetPx(Math.max(-120, Math.min(120, dx)));
+                    }
+                  }}
+                  onTouchEnd={(e) => {
+                    const start = touchStartRef.current;
+                    const touch = e.changedTouches[0];
+                    touchStartRef.current = null;
+                    setSwipeOffsetPx(0);
+                    if (!start || !touch) return;
+                    const dx = touch.clientX - start.x;
+                    const dy = touch.clientY - start.y;
+                    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.25) {
+                      const currentIdx = MOBILE_CATEGORIES.indexOf(mobileCategory);
+                      if (dx < 0 && currentIdx < MOBILE_CATEGORIES.length - 1) {
+                        switchMobileCategory(MOBILE_CATEGORIES[currentIdx + 1]!);
+                      } else if (dx > 0 && currentIdx > 0) {
+                        switchMobileCategory(MOBILE_CATEGORIES[currentIdx - 1]!);
+                      }
+                    }
+                  }}
+                >
+                  <div
+                    className={`flex w-full ${
+                      swipeOffsetPx === 0
+                        ? "transition-transform duration-300 ease-out"
+                        : ""
+                    }`}
+                    style={{
+                      transform: `translateX(calc(-${MOBILE_CATEGORIES.indexOf(mobileCategory) * 100}% + ${swipeOffsetPx}px))`,
+                    }}
+                  >
+                    {(
+                      [
+                        {
+                          id: "new",
+                          emptyMsg:
+                            "No freshly discovered launches match the current filter.",
+                          items: mobileBuckets.new,
+                        },
+                        {
+                          id: "bonding",
+                          emptyMsg:
+                            "No ungraduated bonding-curve tokens match the current filter.",
+                          items: mobileBuckets.bonding,
+                        },
+                        {
+                          id: "graduated",
+                          emptyMsg:
+                            "No graduated live-venue tokens match the current filter.",
+                          items: mobileBuckets.graduated,
+                        },
+                      ] as const
+                    ).map((panel) => (
+                      <div
+                        key={panel.id}
+                        ref={(el) => {
+                          mobilePanelRefs.current[panel.id] = el;
+                        }}
+                        onScroll={(e) => {
+                          mobileScrollRef.current[panel.id] =
+                            e.currentTarget.scrollTop;
+                        }}
+                        role="tabpanel"
+                        aria-label={`${panel.id} tokens`}
+                        data-testid={`mobile-trenches-panel-${panel.id}`}
+                        className="max-h-[calc(100dvh-16rem)] w-full shrink-0 space-y-2.5 overflow-y-auto pr-0.5"
+                      >
+                        {panel.items.length === 0 ? (
+                          <GlassPanel padding="lg">
+                            <p className="text-center text-xs text-[#96aab6]">
+                              {view === "watchlist"
+                                ? "No Solana tokens in your watchlist for this stage."
+                                : panel.emptyMsg}
+                            </p>
+                          </GlassPanel>
+                        ) : (
+                          panel.items.map((asset) => {
+                            const lifecycle = getTrenchesLifecycleInfo(asset);
+                            const saved = watchlistByCanonical.has(
+                              asset.canonicalId,
+                            );
+                            const selected =
+                              inspectedAsset?.canonicalId === asset.canonicalId;
+                            const routeEnabled =
+                              lifecycle.executionSupported &&
+                              clientTradingFlagEnabled &&
+                              Boolean(mobileTradeStatus?.enabled);
+                            const tokenBal =
+                              connected && !isLoadingMobileBalances
+                                ? (mobileBalances?.tokenBalances.get(
+                                    asset.address,
+                                  ) ?? null)
+                                : null;
+                            const parsedBuyAmount = Number(buyAmountSol);
+                            const requiredFeeSol =
+                              PRIORITY_FEE_SOL_NUM[priority] + 0.001;
+                            const actionState = resolveContextualTradeAction({
+                              connected,
+                              balancesLoading: isLoadingMobileBalances,
+                              solBalance: mobileBalances?.solBalance ?? null,
+                              tokenBalance: tokenBal,
+                              buyAmountSol: parsedBuyAmount,
+                              requiredFeeSol,
+                              executionSupported: routeEnabled,
+                              unsupportedReason: !lifecycle.executionSupported
+                                ? "Pre-graduation bonding-curve execution is unsupported."
+                                : (mobileTradeStatus?.reason ??
+                                  "Solana live trading is currently disabled."),
+                            });
+
+                            return (
+                              <MobileTrenchesCard
+                                key={`${panel.id}-${asset.canonicalId}`}
+                                asset={asset}
+                                category={panel.id}
+                                lifecycle={lifecycle}
+                                actionState={actionState}
+                                selected={selected}
+                                isAuthenticated={isAuthenticated}
+                                isWatchlisted={saved}
+                                onInspect={(target) => openTokenInspector(target)}
+                                onAction={(target, dir) =>
+                                  openTokenInspector(target, dir)
+                                }
+                                onToggleWatchlist={onToggleWatchlist}
+                              />
+                            );
+                          })
+                        )}
+                      </div>
+                    ))}
+                  </div>
+                </div>
+              )}
+            </div>
+          ) : isLoading ? (
             <GlassPanel padding="lg" className="flex items-center justify-center py-10">
               <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#19e6a2]" />
               <span className="text-xs text-[#96aab6]">
@@ -923,8 +1410,8 @@ export function TrenchesSection({
           )}
         </div>
 
-        {/* In-Place Token Inspector & Lifecycle-Aware Trading Panel */}
-        {(() => {
+        {/* In-Place Token Inspector & Lifecycle-Aware Trading Panel (Desktop) */}
+        {!isMobileViewport && (() => {
           const activeLifecycle = activeAsset
             ? getTrenchesLifecycleInfo(activeAsset)
             : null;
@@ -1105,6 +1592,22 @@ export function TrenchesSection({
           );
         })()}
       </div>
+
+      {/* Dedicated Mobile Token Detail & Launchpad Trading Sheet */}
+      {isMobileViewport && mobileDetailOpen && inspectedAsset ? (
+        <MobileTokenDetailSheet
+          key={`mobile-sheet-${inspectedAsset.canonicalId}-${tradeDirection}`}
+          asset={inspectedAsset}
+          initialDirection={tradeDirection}
+          defaultPriority={priority}
+          defaultSlippagePct={slippagePct}
+          defaultBuyAmountSol={buyAmountSol}
+          isAuthenticated={isAuthenticated}
+          isWatchlisted={watchlistByCanonical.has(inspectedAsset.canonicalId)}
+          onToggleWatchlist={(asset) => onToggleWatchlist(asset)}
+          onClose={() => setMobileDetailOpen(false)}
+        />
+      ) : null}
     </div>
   );
 }

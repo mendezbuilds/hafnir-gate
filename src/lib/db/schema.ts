@@ -339,6 +339,7 @@ export const marketAsset = pgTable(
       .default("unverified")
       .notNull(),
     priceUsd: doublePrecision("price_usd"),
+    marketCapUsd: doublePrecision("market_cap_usd"),
     liquidityUsd: doublePrecision("liquidity_usd"),
     volume24hUsd: doublePrecision("volume_24h_usd"),
     change24hPct: doublePrecision("change_24h_pct"),
@@ -350,6 +351,8 @@ export const marketAsset = pgTable(
     firstDiscoveredAt: timestamp("first_discovered_at").defaultNow().notNull(),
     lastMetadataUpdatedAt: timestamp("last_metadata_updated_at"),
     lastMarketDataUpdatedAt: timestamp("last_market_data_updated_at"),
+    lastCurveAttemptAt: timestamp("last_curve_attempt_at"),
+    curveFailureCount: integer("curve_failure_count").default(0).notNull(),
     isActive: boolean("is_active").default(true).notNull(),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at")
@@ -1105,3 +1108,26 @@ export const rewardNotificationCycle = pgTable("reward_notification_cycle", {
     .$onUpdate(() => new Date())
     .notNull(),
 });
+
+/**
+ * One-time callback states for admin Solflare Universal Link treasury ATA ceremonies.
+ * Consumed atomically via single-statement UPDATE ... RETURNING across all serverless instances.
+ */
+export const treasuryAtaCallbackStates = pgTable(
+  "treasury_ata_callback_states",
+  {
+    stateHash: text("state_hash").primaryKey(),
+    sessionId: text("session_id").notNull(),
+    expiresAt: timestamp("expires_at", { withTimezone: true }).notNull(),
+    consumedAt: timestamp("consumed_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("treasury_ata_cb_session_exp_idx").on(
+      table.sessionId,
+      table.expiresAt,
+    ),
+  ],
+);

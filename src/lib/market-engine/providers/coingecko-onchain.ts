@@ -459,6 +459,10 @@ export class CoinGeckoOnchainAdapter
       quoteAsset: normalizedPool.quoteAsset,
       dexId: normalizedPool.dexId,
       priceUsd: normalizedPool.priceUsd,
+      // Strictly extract market_cap_usd when provided; never substitute fdv_usd as market cap.
+      marketCapUsd:
+        parseFinite(attrs.market_cap_usd) ??
+        parseFinite(baseResource?.attributes?.market_cap_usd),
       liquidityUsd: normalizedPool.liquidityUsd,
       volume24hUsd: normalizedPool.volume24hUsd,
       change24hPct: parseFinite(changeObj?.h24),

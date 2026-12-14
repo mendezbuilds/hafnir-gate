@@ -74,6 +74,7 @@ function mergeSpotAsset(
     primaryPoolAddress:
       primary.primaryPoolAddress ?? secondary.primaryPoolAddress,
     priceUsd: primary.priceUsd ?? secondary.priceUsd,
+    marketCapUsd: primary.marketCapUsd ?? secondary.marketCapUsd ?? null,
     liquidityUsd: primary.liquidityUsd ?? secondary.liquidityUsd,
     volume24hUsd: primary.volume24hUsd ?? secondary.volume24hUsd,
     change24hPct: primary.change24hPct ?? secondary.change24hPct,

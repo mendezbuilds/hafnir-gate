@@ -66,6 +66,7 @@ export interface SpotAsset {
   quoteAsset?: DexPoolAssetRef | null;
   dexId: string | null;
   priceUsd: number | null;
+  marketCapUsd?: number | null;
   liquidityUsd: number | null;
   volume24hUsd: number | null;
   change24hPct: number | null;

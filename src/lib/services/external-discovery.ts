@@ -3,11 +3,14 @@ import { Connection, PublicKey, clusterApiUrl } from "@solana/web3.js";
 import { getAddress, isAddress, parseAbi, zeroAddress } from "viem";
 import { z } from "zod";
 import {
+  batchFetchPumpFunBondingCurves,
   coinGeckoOnchainAdapter,
+  computePumpFunBondingCurvePriceUsd,
   isBondingCurveDexId,
   isConfirmedGraduatedSpotAsset,
   isListedSpotDexId,
   marketDataEngine,
+  MAX_PUMPFUN_CURVE_BATCH_SIZE,
   PUMP_FUN_PROGRAM_ID,
   ROBINHOOD_WETH9_ADDRESS,
   robinhoodRpcAdapter,
@@ -22,7 +25,10 @@ import {
 import {
   classifyOriginFromDexOrProgram,
   hasIngestionEvent,
+  listCatalogAssets,
+  listPumpFunCurveEnrichmentCandidates,
   recordIngestionEvent,
+  recordPumpFunCurveAttemptFailures,
   upsertMarketAsset,
   upsertMarketPool,
   type AssetOrigin,
@@ -54,9 +60,363 @@ export const ROBINHOOD_DEX_FACTORY_EVENTS = parseAbi([
 
 const SYNC_COOLDOWN_MS = 60_000;
 const RPC_FALLBACK_COOLDOWN_MS = 60_000;
+const SOL_USD_MAX_AGE_MS = 5 * 60 * 1000; // 5 minutes
+const NEW_DISCOVERY_PRIORITY_WINDOW_MS = 15 * 60 * 1000;
+const MAX_STALE_NULL_SLOTS_RATIO = 0.25;
+const MAX_ACTIVITY_BONUS_MS = 60_000;
+const CURVE_CANDIDATE_POOL_LIMIT = 120;
+const BASE_FAILURE_BACKOFF_MS = 2 * 60 * 1000;
+const MAX_FAILURE_BACKOFF_MS = 60 * 60 * 1000;
+
+export interface PumpFunCurveCandidate {
+  address: string;
+  firstDiscoveredAt: Date | string | number;
+  lastMarketDataUpdatedAt: Date | string | number | null;
+  lastCurveAttemptAt?: Date | string | number | null;
+  curveFailureCount?: number | null;
+  volume24hUsd?: number | null;
+  liquidityUsd?: number | null;
+}
+
+export function computePumpFunCurveBackoffMs(failureCount: number): number {
+  if (!Number.isFinite(failureCount) || failureCount <= 0) return 0;
+  return Math.min(
+    MAX_FAILURE_BACKOFF_MS,
+    BASE_FAILURE_BACKOFF_MS * Math.pow(2, Math.min(failureCount - 1, 6)),
+  );
+}
+
+function toTimestampMs(value: Date | string | number | null | undefined): number | null {
+  if (value === null || value === undefined) return null;
+  if (value instanceof Date) {
+    const ms = value.getTime();
+    return Number.isFinite(ms) ? ms : null;
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? value : null;
+  }
+  const ms = Date.parse(value);
+  return Number.isFinite(ms) ? ms : null;
+}
+
+function computeActivityUsd(candidate: PumpFunCurveCandidate): number {
+  const vol =
+    typeof candidate.volume24hUsd === "number" &&
+    Number.isFinite(candidate.volume24hUsd) &&
+    candidate.volume24hUsd > 0
+      ? candidate.volume24hUsd
+      : 0;
+  const liq =
+    typeof candidate.liquidityUsd === "number" &&
+    Number.isFinite(candidate.liquidityUsd) &&
+    candidate.liquidityUsd > 0
+      ? candidate.liquidityUsd * 0.1
+      : 0;
+  return Math.max(vol, liq);
+}
+
+/**
+ * Selects a fair, deterministic batch (<= 24) of ungraduated Pump.fun assets for
+ * bonding-curve RPC enrichment without starving older Bonding tokens or delaying
+ * newly discovered launches behind stale/unenrichable rows.
+ */
+export function selectPumpFunCurveBatch<T extends PumpFunCurveCandidate>(
+  candidates: readonly T[],
+  options?: { maxBatchSize?: number; nowMs?: number },
+): T[] {
+  const maxBatchSize = Math.max(
+    1,
+    Math.min(
+      options?.maxBatchSize ?? MAX_PUMPFUN_CURVE_BATCH_SIZE,
+      MAX_PUMPFUN_CURVE_BATCH_SIZE,
+    ),
+  );
+  const nowMs = options?.nowMs ?? Date.now();
+
+  const deduped: T[] = [];
+  const seen = new Set<string>();
+  for (const item of candidates) {
+    if (!item?.address || seen.has(item.address)) continue;
+    seen.add(item.address);
+    deduped.push(item);
+  }
+
+  const freshUnenriched: T[] = [];
+  const enriched: T[] = [];
+  const olderUnenriched: T[] = [];
+
+  for (const item of deduped) {
+    const failures = item.curveFailureCount ?? 0;
+    const attemptMs = toTimestampMs(item.lastCurveAttemptAt);
+    if (
+      failures > 0 &&
+      attemptMs !== null &&
+      nowMs - attemptMs < computePumpFunCurveBackoffMs(failures)
+    ) {
+      continue;
+    }
+
+    const discoveredMs = toTimestampMs(item.firstDiscoveredAt) ?? 0;
+    const updatedMs = toTimestampMs(item.lastMarketDataUpdatedAt);
+    if (updatedMs === null) {
+      if (nowMs - discoveredMs <= NEW_DISCOVERY_PRIORITY_WINDOW_MS) {
+        freshUnenriched.push(item);
+      } else {
+        olderUnenriched.push(item);
+      }
+    } else {
+      enriched.push(item);
+    }
+  }
+
+  const sortUnenriched = (a: T, b: T) => {
+    const aAttempt = toTimestampMs(a.lastCurveAttemptAt);
+    const bAttempt = toTimestampMs(b.lastCurveAttemptAt);
+    if (aAttempt === null && bAttempt !== null) return -1;
+    if (aAttempt !== null && bAttempt === null) return 1;
+    if (aAttempt !== null && bAttempt !== null && aAttempt !== bAttempt) {
+      return aAttempt - bAttempt;
+    }
+    const discDiff =
+      (toTimestampMs(b.firstDiscoveredAt) ?? 0) -
+      (toTimestampMs(a.firstDiscoveredAt) ?? 0);
+    if (discDiff !== 0) return discDiff;
+    const actDiff = computeActivityUsd(b) - computeActivityUsd(a);
+    if (actDiff !== 0) return actDiff;
+    return a.address.localeCompare(b.address);
+  };
+
+  freshUnenriched.sort(sortUnenriched);
+  olderUnenriched.sort(sortUnenriched);
+
+  const enrichedScore = (item: T): number => {
+    const updatedMs = toTimestampMs(item.lastMarketDataUpdatedAt) ?? nowMs;
+    const stalenessMs = Math.max(0, nowMs - updatedMs);
+    const activityUsd = computeActivityUsd(item);
+    const activityBonusMs =
+      activityUsd > 0
+        ? Math.min(MAX_ACTIVITY_BONUS_MS, Math.log10(1 + activityUsd) * 10_000)
+        : 0;
+    return stalenessMs + activityBonusMs;
+  };
+
+  enriched.sort((a, b) => {
+    const scoreDiff = enrichedScore(b) - enrichedScore(a);
+    if (scoreDiff !== 0) return scoreDiff;
+    const discDiff =
+      (toTimestampMs(b.firstDiscoveredAt) ?? 0) -
+      (toTimestampMs(a.firstDiscoveredAt) ?? 0);
+    if (discDiff !== 0) return discDiff;
+    return a.address.localeCompare(b.address);
+  });
+
+  const selected: T[] = [];
+  selected.push(...freshUnenriched.slice(0, maxBatchSize));
+
+  const remaining = maxBatchSize - selected.length;
+  if (remaining <= 0) {
+    return selected;
+  }
+
+  const olderReserved =
+    enriched.length > 0
+      ? Math.min(
+          olderUnenriched.length,
+          Math.max(1, Math.floor(maxBatchSize * MAX_STALE_NULL_SLOTS_RATIO)),
+          remaining,
+        )
+      : Math.min(olderUnenriched.length, remaining);
+
+  const enrichedTake = Math.min(enriched.length, remaining - olderReserved);
+  selected.push(...enriched.slice(0, enrichedTake));
+  selected.push(...olderUnenriched.slice(0, olderReserved));
+
+  if (selected.length < maxBatchSize) {
+    const leftoverEnriched = enriched.slice(enrichedTake);
+    for (const item of leftoverEnriched) {
+      if (selected.length >= maxBatchSize) break;
+      selected.push(item);
+    }
+  }
+  if (selected.length < maxBatchSize) {
+    const leftoverOlder = olderUnenriched.slice(olderReserved);
+    for (const item of leftoverOlder) {
+      if (selected.length >= maxBatchSize) break;
+      selected.push(item);
+    }
+  }
+
+  return selected;
+}
+
+let cachedSolUsd: { price: number; fetchedAt: number } | null = null;
 
 export function resetDiscoverySyncCooldownForTests(): void {
   resetDistributedRateLimitsForTests();
+  cachedSolUsd = null;
+}
+
+/**
+ * Retrieves a validated, sufficiently fresh SOL/USD reference price from the
+ * existing market snapshot provider. Returns null if unavailable or stale.
+ */
+export async function getFreshSolUsdPrice(options?: {
+  nowMs?: number;
+  maxAgeMs?: number;
+}): Promise<number | null> {
+  const nowMs = options?.nowMs ?? Date.now();
+  const maxAgeMs = options?.maxAgeMs ?? SOL_USD_MAX_AGE_MS;
+
+  if (
+    cachedSolUsd &&
+    nowMs - cachedSolUsd.fetchedAt <= maxAgeMs &&
+    Number.isFinite(cachedSolUsd.price) &&
+    cachedSolUsd.price > 0
+  ) {
+    return cachedSolUsd.price;
+  }
+
+  try {
+    const snapshot = await marketDataEngine.getMarketSnapshot();
+    if (snapshot.status !== "live" || !snapshot.data) {
+      return null;
+    }
+    const fetchedAt = snapshot.fetchedAt;
+    if (
+      typeof fetchedAt !== "number" ||
+      !Number.isFinite(fetchedAt) ||
+      nowMs - fetchedAt > maxAgeMs ||
+      fetchedAt > nowMs + 60_000
+    ) {
+      return null;
+    }
+
+    const nativeSol = snapshot.data.nativePricesUsd?.SOL;
+    const price =
+      nativeSol !== undefined && nativeSol !== null
+        ? nativeSol
+        : (snapshot.data.spotAssets.find(
+            (a) =>
+              a.symbol.toUpperCase() === "SOL" ||
+              a.metadata?.coingeckoId?.toLowerCase() === "solana",
+          )?.priceUsd ?? null);
+
+    if (
+      typeof price === "number" &&
+      Number.isFinite(price) &&
+      price > 0
+    ) {
+      cachedSolUsd = { price, fetchedAt };
+      return price;
+    }
+  } catch {
+    // Non-fatal: return null so callers preserve null priceUsd
+  }
+
+  return null;
+}
+
+/**
+ * Batch-enriches ungraduated Pump.fun catalog assets with decoded on-chain
+ * bonding-curve progress and derived USD price (1 batched `getMultipleAccountsInfo` RPC call).
+ */
+export async function enrichUngraduatedPumpFunCurves(options?: {
+  connection?: Connection;
+  nowMs?: number;
+}): Promise<number> {
+  try {
+    const candidates =
+      typeof listPumpFunCurveEnrichmentCandidates === "function"
+        ? await listPumpFunCurveEnrichmentCandidates({
+            unenrichedLimit: 60,
+            enrichedLimit: 60,
+          })
+        : (
+            await listCatalogAssets({
+              network: "solana",
+              origin: "pumpfun",
+              graduated: false,
+              sort: "stalest",
+              limit: CURVE_CANDIDATE_POOL_LIMIT,
+            })
+          ).items;
+    if (!candidates || candidates.length === 0) {
+      return 0;
+    }
+
+    const batch = selectPumpFunCurveBatch(candidates, {
+      maxBatchSize: MAX_PUMPFUN_CURVE_BATCH_SIZE,
+      nowMs: options?.nowMs,
+    });
+    if (batch.length === 0) {
+      return 0;
+    }
+
+    const byAddress = new Map(batch.map((item) => [item.address, item]));
+    const [decodedCurves, solUsdPrice] = await Promise.all([
+      batchFetchPumpFunBondingCurves(
+        batch.map((i) => i.address),
+        { connection: options?.connection },
+      ),
+      getFreshSolUsdPrice({ nowMs: options?.nowMs }),
+    ]);
+
+    const observedAt = new Date(options?.nowMs ?? Date.now());
+    const decodedAddresses = new Set(decodedCurves.map((d) => d.address));
+    const failedAddresses = batch
+      .map((item) => item.address)
+      .filter((addr) => !decodedAddresses.has(addr));
+
+    if (
+      failedAddresses.length > 0 &&
+      typeof recordPumpFunCurveAttemptFailures === "function"
+    ) {
+      await recordPumpFunCurveAttemptFailures({
+        addresses: failedAddresses,
+        attemptedAt: observedAt,
+      });
+    }
+
+    if (decodedCurves.length === 0) return 0;
+
+    let updatedCount = 0;
+
+    for (const entry of decodedCurves) {
+      const existing = byAddress.get(entry.address);
+      if (!existing) continue;
+
+      const derivedPriceUsd = computePumpFunBondingCurvePriceUsd({
+        virtualSolReserves: entry.decoded.virtualSolReserves,
+        virtualTokenReserves: entry.decoded.virtualTokenReserves,
+        tokenDecimals: existing.decimals ?? 6,
+        solUsdPrice,
+        complete: entry.decoded.complete,
+      });
+
+      await upsertMarketAsset({
+        network: "solana",
+        address: existing.address,
+        name: existing.name,
+        symbol: existing.symbol,
+        decimals: existing.decimals,
+        origin: "pumpfun",
+        launchPlatform: existing.launchPlatform ?? "pumpfun",
+        priceUsd: derivedPriceUsd,
+        bondingCurveProgressPct: entry.decoded.progressPct,
+        graduated: false,
+        authoritativeGraduation: true,
+        providerSource: "Solana RPC (Bonding Curve)",
+        observedAt,
+        lastCurveAttemptAt: observedAt,
+        curveFailureCount: 0,
+      });
+      updatedCount += 1;
+    }
+
+    return updatedCount;
+  } catch {
+    return 0;
+  }
 }
 
 export interface SyncExternalMarketsOptions {
@@ -457,9 +817,11 @@ export async function syncExternalMarketsToCatalog(
   let syncedAssets = 0;
   let syncedPools = 0;
 
+  // Keep limit=40 aligned with /api/markets/discover so both paths share the same
+  // MarketDataEngine cache key and in-flight /trending_pools deduplication.
   const discovered = await marketDataEngine.discoverTokens({
     network,
-    limit: 25,
+    limit: 40,
   });
 
   if (discovered.status === "live" && discovered.data) {
@@ -492,6 +854,7 @@ export async function syncExternalMarketsToCatalog(
         origin,
         launchPlatform: spot.dexId,
         priceUsd: spot.priceUsd,
+        marketCapUsd: spot.marketCapUsd ?? null,
         liquidityUsd: spot.liquidityUsd,
         volume24hUsd: spot.volume24hUsd,
         change24hPct: spot.change24hPct,
@@ -523,6 +886,12 @@ export async function syncExternalMarketsToCatalog(
         }
       }
     }
+  }
+
+  if (network === "solana") {
+    syncedAssets += await enrichUngraduatedPumpFunCurves({
+      nowMs: options.nowMs,
+    });
   }
 
   if (network === "solana" && includeSolanaRpcFallback) {

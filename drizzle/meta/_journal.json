@@ -134,6 +134,27 @@
       "when": 1796896065413,
       "tag": "0018_clammy_whistler",
       "breakpoints": true
+    },
+    {
+      "idx": 19,
+      "version": "7",
+      "when": 1796986520646,
+      "tag": "0019_strong_paibok",
+      "breakpoints": true
+    },
+    {
+      "idx": 20,
+      "version": "7",
+      "when": 1797250810255,
+      "tag": "0020_condemned_black_tom",
+      "breakpoints": true
+    },
+    {
+      "idx": 21,
+      "version": "7",
+      "when": 1797255956428,
+      "tag": "0021_unique_red_skull",
+      "breakpoints": true
     }
   ]
 }

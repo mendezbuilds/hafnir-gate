@@ -22,12 +22,16 @@ export {
   type RobinhoodTokenDetails,
 } from "./robinhood-rpc";
 export {
+  batchFetchPumpFunBondingCurves,
+  computePumpFunBondingCurvePriceUsd,
   decodePumpFunBondingCurveAccount,
   derivePumpFunBondingCurvePda,
+  MAX_PUMPFUN_CURVE_BATCH_SIZE,
   PUMP_FUN_BONDING_CURVE_DISCRIMINATOR,
   PUMP_FUN_BONDING_CURVE_MIN_BYTES,
   PUMP_FUN_INITIAL_REAL_TOKEN_RESERVES,
   PUMP_FUN_PROGRAM_ID,
   SolanaPumpFunAdapter,
+  type BatchedPumpFunCurveEntry,
   type DecodedPumpFunBondingCurve,
 } from "./solana-pumpfun";

@@ -98,6 +98,108 @@ export function decodePumpFunBondingCurveAccount(
   };
 }
 
+const BONDING_CURVE_PRICE_SCALE = BigInt(1_000_000_000_000);
+const LAMPORTS_PER_SOL_BIGINT = BigInt(1_000_000_000);
+export const MAX_PUMPFUN_CURVE_BATCH_SIZE = 24;
+
+/**
+ * Derives spot USD price from decoded Pump.fun virtual reserves and a fresh SOL/USD price.
+ * Returns null if the curve is already migrated (`complete`), reserves are zero, or SOL/USD is unavailable.
+ */
+export function computePumpFunBondingCurvePriceUsd(params: {
+  virtualSolReserves: bigint;
+  virtualTokenReserves: bigint;
+  tokenDecimals: number;
+  solUsdPrice: number | null;
+  complete: boolean;
+}): number | null {
+  const {
+    virtualSolReserves,
+    virtualTokenReserves,
+    tokenDecimals,
+    solUsdPrice,
+    complete,
+  } = params;
+
+  if (complete) return null;
+  if (
+    solUsdPrice === null ||
+    !Number.isFinite(solUsdPrice) ||
+    solUsdPrice <= 0
+  ) {
+    return null;
+  }
+  if (virtualSolReserves <= BigInt(0) || virtualTokenReserves <= BigInt(0)) {
+    return null;
+  }
+  if (
+    !Number.isInteger(tokenDecimals) ||
+    tokenDecimals < 0 ||
+    tokenDecimals > 18
+  ) {
+    return null;
+  }
+
+  const tokenScale = BigInt(10) ** BigInt(tokenDecimals);
+  const scaledPriceSol =
+    (virtualSolReserves * tokenScale * BONDING_CURVE_PRICE_SCALE) /
+    (virtualTokenReserves * LAMPORTS_PER_SOL_BIGINT);
+
+  const priceSol = Number(scaledPriceSol) / 1_000_000_000_000;
+  const priceUsd = priceSol * solUsdPrice;
+  return Number.isFinite(priceUsd) && priceUsd > 0 ? priceUsd : null;
+}
+
+export interface BatchedPumpFunCurveEntry {
+  address: string;
+  decoded: DecodedPumpFunBondingCurve;
+}
+
+/**
+ * Fetches and decodes Pump.fun BondingCurve PDAs in a single batched `getMultipleAccountsInfo` RPC call.
+ * Skips invalid addresses, missing/closed accounts, non-Pump.fun owners, and malformed data.
+ */
+export async function batchFetchPumpFunBondingCurves(
+  mintAddresses: string[],
+  options?: { connection?: Connection; maxBatchSize?: number },
+): Promise<BatchedPumpFunCurveEntry[]> {
+  const batchLimit = Math.max(
+    1,
+    Math.min(options?.maxBatchSize ?? MAX_PUMPFUN_CURVE_BATCH_SIZE, 50),
+  );
+  const validPairs: Array<{ address: string; pda: PublicKey }> = [];
+
+  for (const raw of mintAddresses.slice(0, batchLimit)) {
+    try {
+      const mintPk = new PublicKey(raw.trim());
+      const pda = await derivePumpFunBondingCurvePda(mintPk);
+      validPairs.push({ address: mintPk.toBase58(), pda });
+    } catch {
+      // Skip invalid mint address
+    }
+  }
+
+  if (validPairs.length === 0) return [];
+
+  const rpcUrl = process.env.SOLANA_RPC_URL?.trim() || clusterApiUrl("mainnet-beta");
+  const connection = options?.connection ?? new Connection(rpcUrl, "confirmed");
+  const accountInfos = await connection.getMultipleAccountsInfo(
+    validPairs.map((p) => p.pda),
+  );
+
+  const results: BatchedPumpFunCurveEntry[] = [];
+  for (let i = 0; i < validPairs.length; i++) {
+    const pair = validPairs[i]!;
+    const info = accountInfos[i];
+    if (!info || !info.owner.equals(PUMP_FUN_PROGRAM_ID)) continue;
+    const decoded = decodePumpFunBondingCurveAccount(info.data);
+    if (!decoded) continue;
+    results.push({ address: pair.address, decoded });
+  }
+
+  return results;
+}
+
 export async function derivePumpFunBondingCurvePda(
   mint: PublicKey,
 ): Promise<PublicKey> {
