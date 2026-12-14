@@ -435,7 +435,12 @@ export class CoinGeckoOnchainAdapter
       volume24hUsd: normalizedPool.volume24hUsd,
       change24hPct: parseFinite(changeObj?.h24),
       provider: providerName,
-      updatedAt: now,
+      updatedAt:
+        (parseIsoTimestamp(attrs.updated_at) ??
+          parseIsoTimestamp(attrs.last_updated_at)) !== null
+          ? (parseIsoTimestamp(attrs.updated_at) ??
+              parseIsoTimestamp(attrs.last_updated_at))! * 1000
+          : now,
     };
   }
 

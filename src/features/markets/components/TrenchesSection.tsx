@@ -15,11 +15,12 @@ import { useMemo, useState } from "react";
 import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, GlassPanel, Input } from "@/components/ui";
 import { JupiterSwapPanel } from "@/features/trading/components/JupiterSwapPanel";
-import type {
-  BondingCurveState,
-  DexPool,
-  MarketInstrument,
-  SpotAsset,
+import {
+  isConfirmedGraduatedSpotAsset,
+  type BondingCurveState,
+  type DexPool,
+  type MarketInstrument,
+  type SpotAsset,
 } from "@/lib/market-engine";
 
 interface TrenchesDiscoverResponse {
@@ -131,16 +132,15 @@ export function TrenchesSection({
     if (view === "watchlist") {
       base = base.filter((a) => watchlistByCanonical.has(a.canonicalId));
     }
-    const graduated = base.filter(
-      (a) => a.dexId === "pumpswap" || a.bondingCurve?.graduated === true,
-    );
+    const graduated = base.filter((a) => isConfirmedGraduatedSpotAsset(a));
     const postGraduated = base.filter(
       (a) =>
-        a.dexId === "raydium" ||
-        a.dexId === "raydium_cpmm" ||
-        a.dexId === "orca" ||
-        a.dexId === "meteora" ||
-        (a.dexId === "pumpswap" && (a.liquidityUsd ?? 0) >= 25_000),
+        isConfirmedGraduatedSpotAsset(a) &&
+        (a.dexId === "raydium" ||
+          a.dexId === "raydium_cpmm" ||
+          a.dexId === "orca" ||
+          a.dexId === "meteora" ||
+          (a.dexId === "pumpswap" && (a.liquidityUsd ?? 0) >= 25_000)),
     );
     const newest = [...base].sort(
       (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0),

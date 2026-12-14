@@ -4,6 +4,9 @@ import { parseAbi } from "viem";
 import { z } from "zod";
 import {
   coinGeckoOnchainAdapter,
+  isBondingCurveDexId,
+  isConfirmedGraduatedSpotAsset,
+  isListedSpotDexId,
   marketDataEngine,
   PUMP_FUN_PROGRAM_ID,
   robinhoodRpcAdapter,
@@ -11,6 +14,7 @@ import {
 } from "@/lib/market-engine";
 import {
   classifyOriginFromDexOrProgram,
+  hasIngestionEvent,
   recordIngestionEvent,
   upsertMarketAsset,
   upsertMarketPool,
@@ -163,28 +167,26 @@ export async function ingestNormalizedEvent(
   }
 
   const eventKey = `${event.network}:${event.txSignature}:${event.eventType}:${event.eventId}`;
-  const dedup = await recordIngestionEvent({
-    eventKey,
-    network: event.network,
-    source: "webhook",
-    txSignature: event.txSignature,
-    eventTimestamp: new Date(event.timestamp * 1000),
-  });
+  const canonicalId = `spot:${event.network}:${event.network === "solana" ? event.token.address : event.token.address.toLowerCase()}`;
 
-  if (!dedup.accepted) {
+  if (await hasIngestionEvent(eventKey)) {
     return {
       accepted: false,
       duplicate: true,
-      canonicalId: `spot:${event.network}:${event.network === "solana" ? event.token.address : event.token.address.toLowerCase()}`,
+      canonicalId,
       origin,
     };
   }
 
+  const poolDexId = event.pool?.dexId;
   const graduated =
-    event.eventType === "pool_initialized" ||
     event.eventType === "curve_graduated" ||
-    Boolean(event.pool);
+    (event.eventType === "pool_initialized" &&
+      Boolean(event.pool) &&
+      !isBondingCurveDexId(poolDexId) &&
+      isListedSpotDexId(poolDexId));
 
+  const observedAt = new Date(event.timestamp * 1000);
   const assetRow = await upsertMarketAsset({
     network: event.network,
     address: event.token.address,
@@ -203,9 +205,12 @@ export async function ingestNormalizedEvent(
     bondingCurveProgressPct:
       event.token.bondingCurveProgressPct ?? (graduated ? 100 : 0),
     graduated,
+    authoritativeGraduation:
+      graduated || isBondingCurveDexId(event.pool?.dexId ?? origin),
     primaryPoolAddress: event.pool?.poolAddress ?? null,
     providerSource: "Verified Webhook",
-    tokenCreatedAt: new Date(event.timestamp * 1000),
+    tokenCreatedAt: observedAt,
+    observedAt,
   });
 
   if (event.pool) {
@@ -220,9 +225,28 @@ export async function ingestNormalizedEvent(
       priceUsd: event.pool.priceUsd ?? null,
       liquidityUsd: event.pool.liquidityUsd ?? null,
       volume24hUsd: event.pool.volume24hUsd ?? null,
-      poolCreatedAt: new Date(event.timestamp * 1000),
+      poolCreatedAt: observedAt,
+      observedAt,
       providerSource: "Verified Webhook",
     });
+  }
+
+  // Record completion only after asset and pool persistence succeed so transient failures remain retryable.
+  const dedup = await recordIngestionEvent({
+    eventKey,
+    network: event.network,
+    source: "webhook",
+    txSignature: event.txSignature,
+    eventTimestamp: new Date(event.timestamp * 1000),
+  });
+
+  if (!dedup.accepted) {
+    return {
+      accepted: false,
+      duplicate: true,
+      canonicalId: assetRow.canonicalId,
+      origin,
+    };
   }
 
   return {
@@ -253,16 +277,7 @@ async function discoverRecentPumpFunMints(limit = 4): Promise<number> {
       if (sigInfo.err || ingestedCount >= limit) continue;
 
       const dedupKey = `solana:${sigInfo.signature}:pumpfun_scan`;
-      const seen = await recordIngestionEvent({
-        eventKey: dedupKey,
-        network: "solana",
-        source: "solana_rpc",
-        txSignature: sigInfo.signature,
-        eventTimestamp: sigInfo.blockTime
-          ? new Date(Number(sigInfo.blockTime) * 1000)
-          : new Date(),
-      });
-      if (!seen.accepted) continue;
+      if (await hasIngestionEvent(dedupKey)) continue;
 
       const tx = await connection.getParsedTransaction(sigInfo.signature, {
         maxSupportedTransactionVersion: 0,
@@ -310,6 +325,9 @@ async function discoverRecentPumpFunMints(limit = 4): Promise<number> {
         // non-fatal authority enrichment failure
       }
 
+      const blockObservedAt = sigInfo.blockTime
+        ? new Date(Number(sigInfo.blockTime) * 1000)
+        : null;
       await upsertMarketAsset({
         network: "solana",
         address: candidateMint,
@@ -322,14 +340,26 @@ async function discoverRecentPumpFunMints(limit = 4): Promise<number> {
         freezeAuthority,
         bondingCurveProgressPct: originRes.bondingCurve.progressPct,
         graduated: originRes.bondingCurve.graduated,
+        authoritativeGraduation: true,
         primaryPoolAddress: originRes.bondingCurve.pumpSwapPoolAddress,
         providerSource: "Solana RPC (Pump.fun)",
-        tokenCreatedAt: sigInfo.blockTime
+        tokenCreatedAt: blockObservedAt ?? new Date(),
+        observedAt: blockObservedAt,
+      });
+
+      const recorded = await recordIngestionEvent({
+        eventKey: dedupKey,
+        network: "solana",
+        source: "solana_rpc",
+        txSignature: sigInfo.signature,
+        eventTimestamp: sigInfo.blockTime
           ? new Date(Number(sigInfo.blockTime) * 1000)
           : new Date(),
       });
 
-      ingestedCount += 1;
+      if (recorded.accepted) {
+        ingestedCount += 1;
+      }
     }
   } catch {
     // Public Solana RPC may rate-limit; fail gracefully without crashing catalog reads
@@ -378,6 +408,9 @@ export async function syncExternalMarketsToCatalog(
       }
 
       const origin = classifyOriginFromDexOrProgram(network, spot.dexId);
+      const authoritativeGraduated = isConfirmedGraduatedSpotAsset(spot);
+      const isCurveDex = isBondingCurveDexId(spot.dexId);
+      const spotObservedAt = spot.updatedAt ? new Date(spot.updatedAt) : null;
       const assetRow = await upsertMarketAsset({
         network,
         address: spot.address,
@@ -391,9 +424,11 @@ export async function syncExternalMarketsToCatalog(
         liquidityUsd: spot.liquidityUsd,
         volume24hUsd: spot.volume24hUsd,
         change24hPct: spot.change24hPct,
-        graduated: Boolean(spot.primaryPoolAddress),
+        graduated: authoritativeGraduated,
+        authoritativeGraduation: authoritativeGraduated || isCurveDex,
         primaryPoolAddress: spot.primaryPoolAddress,
         providerSource: discovered.providerName ?? spot.provider,
+        observedAt: spotObservedAt,
       });
       syncedAssets += 1;
 
@@ -411,6 +446,7 @@ export async function syncExternalMarketsToCatalog(
           priceUsd: spot.priceUsd,
           liquidityUsd: spot.liquidityUsd,
           volume24hUsd: spot.volume24hUsd,
+          observedAt: spotObservedAt,
           providerSource: discovered.providerName ?? spot.provider,
         });
         syncedPools += 1;

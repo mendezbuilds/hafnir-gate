@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import {
+  isBondingCurveDexId,
   isConfirmedGraduatedSpotAsset,
   marketDataEngine,
   type MarketResult,
@@ -37,6 +38,54 @@ export interface EcosystemProviderStatus {
   status: "live" | "unavailable";
   providerName: string | null;
   reason: string | null;
+}
+
+function mergeSpotAsset(
+  existing: SpotAsset | undefined,
+  incoming: SpotAsset,
+): SpotAsset {
+  if (!existing) {
+    const isCurve = isBondingCurveDexId(incoming.dexId);
+    return {
+      ...incoming,
+      graduated: isCurve ? false : isConfirmedGraduatedSpotAsset(incoming),
+    };
+  }
+  const incomingIsNewer = (incoming.updatedAt ?? 0) >= (existing.updatedAt ?? 0);
+  const primary = incomingIsNewer ? incoming : existing;
+  const secondary = incomingIsNewer ? existing : incoming;
+  const resolvedDexId = primary.dexId ?? secondary.dexId;
+  const isCurve = isBondingCurveDexId(resolvedDexId);
+
+  return {
+    ...secondary,
+    ...primary,
+    name:
+      primary.name && primary.name !== "Unknown Token"
+        ? primary.name
+        : secondary.name,
+    symbol:
+      primary.symbol && primary.symbol !== "UNKNOWN"
+        ? primary.symbol
+        : secondary.symbol,
+    dexId: resolvedDexId,
+    primaryPoolAddress:
+      primary.primaryPoolAddress ?? secondary.primaryPoolAddress,
+    priceUsd: primary.priceUsd ?? secondary.priceUsd,
+    liquidityUsd: primary.liquidityUsd ?? secondary.liquidityUsd,
+    volume24hUsd: primary.volume24hUsd ?? secondary.volume24hUsd,
+    change24hPct: primary.change24hPct ?? secondary.change24hPct,
+    graduated: isCurve ? false : isConfirmedGraduatedSpotAsset(primary),
+    metadata: {
+      ...secondary.metadata,
+      ...primary.metadata,
+      logoUrl: primary.metadata.logoUrl ?? secondary.metadata.logoUrl,
+    },
+    bondingCurve:
+      primary.bondingCurve ?? (isCurve ? secondary.bondingCurve : null),
+    verificationSummary:
+      primary.verificationSummary ?? secondary.verificationSummary,
+  };
 }
 
 export async function GET(request: NextRequest) {
@@ -139,16 +188,7 @@ export async function GET(request: NextRequest) {
       });
       for (const row of catalogRes.items) {
         const spot = mapCatalogAssetToSpotAsset(row);
-        if (
-          minLiquidity !== undefined &&
-          (spot.liquidityUsd ?? 0) < minLiquidity
-        ) {
-          continue;
-        }
-        if (minVolume !== undefined && (spot.volume24hUsd ?? 0) < minVolume) {
-          continue;
-        }
-        spotMap.set(spot.canonicalId, spot);
+        spotMap.set(spot.canonicalId, mergeSpotAsset(spotMap.get(spot.canonicalId), spot));
       }
     } catch {
       // Non-fatal: continue with live engine results if DB is unavailable
@@ -158,21 +198,22 @@ export async function GET(request: NextRequest) {
   for (const res of [rhRes, solRes]) {
     if (res?.status === "live" && res.data) {
       for (const item of res.data) {
-        if (
-          minLiquidity !== undefined &&
-          (item.liquidityUsd ?? 0) < minLiquidity
-        ) {
-          continue;
-        }
-        if (minVolume !== undefined && (item.volume24hUsd ?? 0) < minVolume) {
-          continue;
-        }
-        spotMap.set(item.canonicalId, item);
+        spotMap.set(item.canonicalId, mergeSpotAsset(spotMap.get(item.canonicalId), item));
       }
     }
   }
 
-  const sortedSpots = Array.from(spotMap.values()).sort((a, b) => {
+  const filteredSpots = Array.from(spotMap.values()).filter((item) => {
+    if (minLiquidity !== undefined && (item.liquidityUsd ?? 0) < minLiquidity) {
+      return false;
+    }
+    if (minVolume !== undefined && (item.volume24hUsd ?? 0) < minVolume) {
+      return false;
+    }
+    return true;
+  });
+
+  const sortedSpots = filteredSpots.sort((a, b) => {
     switch (sort) {
       case "liquidity":
         return (b.liquidityUsd ?? -1) - (a.liquidityUsd ?? -1);

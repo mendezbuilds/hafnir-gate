@@ -11,6 +11,8 @@ import {
 } from "@/lib/db/schema";
 import {
   buildSpotCanonicalId,
+  isBondingCurveDexId,
+  isListedSpotDexId,
   type ChainNetworkId,
   type SpotAsset,
 } from "@/lib/market-engine";
@@ -75,9 +77,11 @@ export const upsertMarketAssetSchema = z.object({
   change24hPct: z.number().finite().nullable().optional(),
   bondingCurveProgressPct: z.number().finite().min(0).max(100).nullable().optional(),
   graduated: z.boolean().optional(),
+  authoritativeGraduation: z.boolean().optional(),
   primaryPoolAddress: z.string().trim().max(128).nullable().optional(),
   providerSource: z.string().trim().max(64).nullable().optional(),
   tokenCreatedAt: z.date().nullable().optional(),
+  observedAt: z.date().nullable().optional(),
 });
 
 export type UpsertMarketAssetInput = z.infer<typeof upsertMarketAssetSchema>;
@@ -95,6 +99,7 @@ export const upsertMarketPoolSchema = z.object({
   liquidityUsd: z.number().finite().nonnegative().nullable().optional(),
   volume24hUsd: z.number().finite().nonnegative().nullable().optional(),
   poolCreatedAt: z.date().nullable().optional(),
+  observedAt: z.date().nullable().optional(),
   providerSource: z.string().trim().min(1).max(64),
 });
 
@@ -190,6 +195,21 @@ export function mapCatalogAssetToSpotAsset(row: MarketAssetRow): SpotAsset {
 }
 
 /**
+ * Checks whether an ingestion eventKey has already completed persistence.
+ * Safe read-only pre-flight check; never mutates state on transient failures.
+ */
+export async function hasIngestionEvent(eventKey: string): Promise<boolean> {
+  const db = getDb();
+  const finder = db.query.ingestionEvent?.findFirst;
+  if (!finder) return false;
+  const existing = await finder({
+    where: eq(ingestionEvent.eventKey, eventKey),
+    columns: { id: true },
+  });
+  return Boolean(existing);
+}
+
+/**
  * Records an ingestion event atomically for replay protection and deduplication.
  * Returns { accepted: false } if the exact eventKey was already processed.
  */
@@ -232,8 +252,15 @@ export async function upsertMarketAsset(
   const canonicalId = buildSpotCanonicalId(parsed.network, address);
   const db = getDb();
   const now = new Date();
+  const incomingObservedAt = parsed.observedAt ?? null;
+  const hasMarketMetrics =
+    parsed.priceUsd != null ||
+    parsed.liquidityUsd != null ||
+    parsed.volume24hUsd != null ||
+    parsed.change24hPct != null ||
+    parsed.bondingCurveProgressPct != null;
 
-  const existing = await db.query.marketAsset.findFirst({
+  let existing = await db.query.marketAsset.findFirst({
     where: and(
       eq(marketAsset.network, parsed.network),
       eq(marketAsset.addressNormalized, addressNormalized),
@@ -267,16 +294,16 @@ export async function upsertMarketAsset(
         volume24hUsd: parsed.volume24hUsd ?? null,
         change24hPct: parsed.change24hPct ?? null,
         bondingCurveProgressPct: parsed.bondingCurveProgressPct ?? null,
-        graduated: parsed.graduated ?? false,
+        graduated:
+          parsed.graduated === true && !isBondingCurveDexId(parsed.launchPlatform),
         primaryPoolAddress: parsed.primaryPoolAddress ?? null,
         providerSource: parsed.providerSource ?? null,
         tokenCreatedAt: parsed.tokenCreatedAt ?? null,
         firstDiscoveredAt: now,
         lastMetadataUpdatedAt: now,
-        lastMarketDataUpdatedAt:
-          parsed.priceUsd !== undefined || parsed.liquidityUsd !== undefined
-            ? now
-            : null,
+        lastMarketDataUpdatedAt: hasMarketMetrics
+          ? (incomingObservedAt ?? now)
+          : null,
       })
       .onConflictDoNothing({
         target: [marketAsset.network, marketAsset.addressNormalized],
@@ -284,7 +311,21 @@ export async function upsertMarketAsset(
       .returning();
 
     if (created) return created;
+
+    // Concurrent worker won the INSERT race; re-fetch the committed row before fallback UPDATE.
+    existing = await db.query.marketAsset.findFirst({
+      where: and(
+        eq(marketAsset.network, parsed.network),
+        eq(marketAsset.addressNormalized, addressNormalized),
+      ),
+    });
   }
+
+  const storedObservedAt = existing?.lastMarketDataUpdatedAt ?? null;
+  const canOverwriteMarketMetrics =
+    storedObservedAt === null ||
+    (incomingObservedAt !== null &&
+      incomingObservedAt.getTime() >= storedObservedAt.getTime());
 
   const resolvedOrigin =
     existing && existing.origin !== "unknown"
@@ -298,22 +339,51 @@ export async function upsertMarketAsset(
         : parsed.tokenCreatedAt
       : existing?.tokenCreatedAt ?? parsed.tokenCreatedAt ?? null;
 
+  const isPlaceholderName = (val: string) =>
+    val === "Unknown Token" ||
+    val.trim() === "" ||
+    /^Pump\.fun\s+[1-9A-HJ-NP-Za-km-z]{4,8}$/i.test(val.trim());
+  const isPlaceholderSymbol = (val: string, addr: string) =>
+    val === "UNKNOWN" ||
+    val.trim() === "" ||
+    val.trim().toUpperCase() === addr.slice(0, 6).toUpperCase();
+
+  const resolvedGraduated = (() => {
+    if (!canOverwriteMarketMetrics) {
+      return existing?.graduated ?? false;
+    }
+    const isCurvePlatform = isBondingCurveDexId(parsed.launchPlatform);
+    if (parsed.authoritativeGraduation) {
+      return parsed.graduated === true && !isCurvePlatform;
+    }
+    if (isCurvePlatform && parsed.graduated === false) {
+      return false;
+    }
+    if (parsed.graduated === true && !isCurvePlatform) {
+      return true;
+    }
+    return existing?.graduated ?? false;
+  })();
+
   const [updated] = await db
     .update(marketAsset)
     .set({
       name:
-        parsed.name !== "Unknown Token" && parsed.name.trim() !== ""
+        !isPlaceholderName(parsed.name) || !existing?.name
           ? parsed.name
-          : existing?.name,
+          : existing.name,
       symbol:
-        parsed.symbol !== "UNKNOWN" && parsed.symbol.trim() !== ""
+        !isPlaceholderSymbol(parsed.symbol, address) || !existing?.symbol
           ? parsed.symbol
-          : existing?.symbol,
+          : existing.symbol,
       decimals: parsed.decimals ?? existing?.decimals ?? null,
       logoUrl: parsed.logoUrl ?? existing?.logoUrl ?? null,
       metadataUri: parsed.metadataUri ?? existing?.metadataUri ?? null,
       origin: resolvedOrigin,
-      launchPlatform: parsed.launchPlatform ?? existing?.launchPlatform ?? null,
+      launchPlatform:
+        canOverwriteMarketMetrics
+          ? (parsed.launchPlatform ?? existing?.launchPlatform ?? null)
+          : (existing?.launchPlatform ?? parsed.launchPlatform ?? null),
       mintAuthority:
         parsed.mintAuthority !== undefined
           ? parsed.mintAuthority
@@ -323,35 +393,38 @@ export async function upsertMarketAsset(
           ? parsed.freezeAuthority
           : existing?.freezeAuthority ?? null,
       priceUsd:
-        parsed.priceUsd !== undefined
+        canOverwriteMarketMetrics && parsed.priceUsd != null
           ? parsed.priceUsd
-          : existing?.priceUsd ?? null,
+          : existing?.priceUsd ?? parsed.priceUsd ?? null,
       liquidityUsd:
-        parsed.liquidityUsd !== undefined
+        canOverwriteMarketMetrics && parsed.liquidityUsd != null
           ? parsed.liquidityUsd
-          : existing?.liquidityUsd ?? null,
+          : existing?.liquidityUsd ?? parsed.liquidityUsd ?? null,
       volume24hUsd:
-        parsed.volume24hUsd !== undefined
+        canOverwriteMarketMetrics && parsed.volume24hUsd != null
           ? parsed.volume24hUsd
-          : existing?.volume24hUsd ?? null,
+          : existing?.volume24hUsd ?? parsed.volume24hUsd ?? null,
       change24hPct:
-        parsed.change24hPct !== undefined
+        canOverwriteMarketMetrics && parsed.change24hPct != null
           ? parsed.change24hPct
-          : existing?.change24hPct ?? null,
+          : existing?.change24hPct ?? parsed.change24hPct ?? null,
       bondingCurveProgressPct:
-        parsed.bondingCurveProgressPct !== undefined
+        canOverwriteMarketMetrics && parsed.bondingCurveProgressPct != null
           ? parsed.bondingCurveProgressPct
-          : existing?.bondingCurveProgressPct ?? null,
-      graduated: (existing?.graduated ?? false) || (parsed.graduated ?? false),
-      primaryPoolAddress:
-        parsed.primaryPoolAddress ?? existing?.primaryPoolAddress ?? null,
+          : existing?.bondingCurveProgressPct ??
+            parsed.bondingCurveProgressPct ??
+            null,
+      graduated: resolvedGraduated,
+      primaryPoolAddress: canOverwriteMarketMetrics
+        ? (parsed.primaryPoolAddress ?? existing?.primaryPoolAddress ?? null)
+        : (existing?.primaryPoolAddress ?? parsed.primaryPoolAddress ?? null),
       providerSource: parsed.providerSource ?? existing?.providerSource ?? null,
       tokenCreatedAt: earliestCreatedAt,
       lastMetadataUpdatedAt: now,
       lastMarketDataUpdatedAt:
-        parsed.priceUsd !== undefined || parsed.liquidityUsd !== undefined
-          ? now
-          : existing?.lastMarketDataUpdatedAt ?? null,
+        canOverwriteMarketMetrics && hasMarketMetrics
+          ? (incomingObservedAt ?? storedObservedAt ?? now)
+          : storedObservedAt,
     })
     .where(
       and(
@@ -451,15 +524,36 @@ export async function upsertMarketPool(
       !parentAsset.primaryPoolAddress ||
       (parsed.liquidityUsd ?? 0) > (parentAsset.liquidityUsd ?? 0);
     if (shouldPromote) {
+      const incomingObservedAt = parsed.observedAt ?? null;
+      const storedObservedAt = parentAsset.lastMarketDataUpdatedAt ?? null;
+      const canPromoteMetrics =
+        storedObservedAt === null ||
+        (incomingObservedAt !== null &&
+          incomingObservedAt.getTime() >= storedObservedAt.getTime());
+      const poolConfirmsGraduation =
+        !isBondingCurveDexId(parsed.dexId) && isListedSpotDexId(parsed.dexId);
       await db
         .update(marketAsset)
         .set({
-          primaryPoolAddress: poolAddress,
-          priceUsd: parsed.priceUsd ?? parentAsset.priceUsd,
-          liquidityUsd: parsed.liquidityUsd ?? parentAsset.liquidityUsd,
-          volume24hUsd: parsed.volume24hUsd ?? parentAsset.volume24hUsd,
-          graduated: true,
-          lastMarketDataUpdatedAt: now,
+          primaryPoolAddress: canPromoteMetrics
+            ? poolAddress
+            : (parentAsset.primaryPoolAddress ?? poolAddress),
+          priceUsd: canPromoteMetrics
+            ? (parsed.priceUsd ?? parentAsset.priceUsd)
+            : parentAsset.priceUsd,
+          liquidityUsd: canPromoteMetrics
+            ? (parsed.liquidityUsd ?? parentAsset.liquidityUsd)
+            : parentAsset.liquidityUsd,
+          volume24hUsd: canPromoteMetrics
+            ? (parsed.volume24hUsd ?? parentAsset.volume24hUsd)
+            : parentAsset.volume24hUsd,
+          graduated:
+            canPromoteMetrics && poolConfirmsGraduation
+              ? true
+              : parentAsset.graduated,
+          lastMarketDataUpdatedAt: canPromoteMetrics
+            ? (incomingObservedAt ?? storedObservedAt ?? now)
+            : storedObservedAt,
         })
         .where(eq(marketAsset.id, parentAsset.id));
     }
