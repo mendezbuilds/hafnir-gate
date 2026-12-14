@@ -200,9 +200,9 @@ export function mapCatalogAssetToSpotAsset(row: MarketAssetRow): SpotAsset {
  */
 export async function hasIngestionEvent(eventKey: string): Promise<boolean> {
   const db = getDb();
-  const finder = db.query.ingestionEvent?.findFirst;
-  if (!finder) return false;
-  const existing = await finder({
+  const ingestionQuery = db.query?.ingestionEvent;
+  if (typeof ingestionQuery?.findFirst !== "function") return false;
+  const existing = await ingestionQuery.findFirst({
     where: eq(ingestionEvent.eventKey, eventKey),
     columns: { id: true },
   });

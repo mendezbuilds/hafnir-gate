@@ -162,6 +162,96 @@ describe("Stage 1.1: Discovery Integrity Hardening", () => {
       expect(events.size).toBe(1);
     });
 
+    it("invokes Drizzle ingestionEvent.findFirst with its query receiver (no detached fullSchema crash), preserves idempotency and retryability", async () => {
+      const { db, assets, events } = createInMemoryCatalogDb({
+        failAssetInsertOnce: true,
+      });
+
+      let receiverMatched = false;
+      const drizzleStyleQueryBuilder = {
+        fullSchema: { ingestionEvent: true },
+        async findFirst(
+          this: { fullSchema?: unknown } | undefined | void,
+          args?: { where?: unknown },
+        ) {
+          // Mirrors Drizzle RelationalQueryBuilder.findFirst reading `this.fullSchema`
+          if (!(this as { fullSchema?: unknown }).fullSchema) {
+            throw new Error("Missing fullSchema on Drizzle query receiver");
+          }
+          receiverMatched = this === drizzleStyleQueryBuilder;
+          const queryChunks = (args?.where as { queryChunks?: Array<{ value?: unknown }> } | undefined)?.queryChunks ?? [];
+          for (const chunk of queryChunks) {
+            if (typeof chunk?.value === "string" && events.has(chunk.value)) {
+              return { id: "existing-ev-1" };
+            }
+          }
+          return undefined;
+        },
+      };
+
+      // Confirm detaching the method reproduces the exact production TypeError
+      const detached = drizzleStyleQueryBuilder.findFirst;
+      await expect(detached()).rejects.toThrow(
+        /Cannot read properties of undefined \(reading 'fullSchema'\)/,
+      );
+
+      db.query.ingestionEvent = drizzleStyleQueryBuilder as unknown as typeof db.query.ingestionEvent;
+
+      vi.doMock("@/lib/db", () => ({
+        getDb: () => db,
+      }));
+
+      const { hasIngestionEvent } = await import("@/lib/services/market-catalog");
+      const { ingestNormalizedEvent } = await import(
+        "@/lib/services/external-discovery"
+      );
+
+      const payload = {
+        eventId: "helius:sig-drizzle-1:token_created:71u2nzLdwfMeA3VFJxncexRKb5mk8q6oMQkCiuR3YZ8R",
+        network: "solana" as const,
+        eventType: "token_created" as const,
+        txSignature: "sig-drizzle-1",
+        programOrFactoryAddress: "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P",
+        timestamp: 1797240317,
+        token: {
+          address: "71u2nzLdwfMeA3VFJxncexRKb5mk8q6oMQkCiuR3YZ8R",
+          name: "Drizzle Context Token",
+          symbol: "DCT",
+          decimals: 6,
+        },
+      };
+
+      // First attempt fails at market_asset insert -> ingestion_event must NOT be recorded yet
+      await expect(ingestNormalizedEvent(payload)).rejects.toThrow(
+        "Simulated transient DB failure on market_asset",
+      );
+      expect(receiverMatched).toBe(true);
+      expect(assets).toHaveLength(0);
+      expect(events.size).toBe(0);
+
+      // Retry succeeds and records asset before ingestion_event
+      const firstOk = await ingestNormalizedEvent(payload);
+      expect(firstOk.accepted).toBe(true);
+      expect(firstOk.duplicate).toBe(false);
+      expect(assets).toHaveLength(1);
+      expect(events.size).toBe(1);
+
+      // Direct hasIngestionEvent check detects persisted eventKey with valid receiver
+      const expectedKey = `solana:${payload.txSignature}:${payload.eventType}:${payload.eventId}`;
+      expect(await hasIngestionEvent(expectedKey)).toBe(true);
+
+      // Duplicate delivery is idempotent and does not insert a second asset
+      const dup = await ingestNormalizedEvent(payload);
+      expect(dup.accepted).toBe(false);
+      expect(dup.duplicate).toBe(true);
+      expect(assets).toHaveLength(1);
+      expect(events.size).toBe(1);
+
+      // Missing query fallback remains safe
+      (db.query as Record<string, unknown>).ingestionEvent = undefined;
+      expect(await hasIngestionEvent(expectedKey)).toBe(false);
+    });
+
     it("handles concurrent duplicate asset INSERT conflict by re-fetching and preserving valid metadata", async () => {
       const { db, assets } = createInMemoryCatalogDb({
         simulateInitialSelectMiss: true,
