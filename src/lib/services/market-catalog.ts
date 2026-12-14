@@ -172,6 +172,13 @@ export function mapCatalogAssetToSpotAsset(row: MarketAssetRow): SpotAsset {
     priceUsd: row.priceUsd,
     marketCapUsd: row.marketCapUsd ?? null,
     liquidityUsd: row.liquidityUsd,
+    liquidityType:
+      row.liquidityUsd === null
+        ? null
+        : !row.graduated &&
+            (row.origin === "pumpfun" || isBondingCurveDexId(row.launchPlatform))
+          ? "bonding_curve"
+          : "amm_pool",
     volume24hUsd: row.volume24hUsd,
     change24hPct: row.change24hPct,
     graduated: row.graduated,
@@ -727,8 +734,8 @@ export async function listPumpFunCurveEnrichmentCandidates(options?: {
   enrichedLimit?: number;
 }): Promise<MarketAssetRow[]> {
   const db = getDb();
-  const unenrichedLimit = Math.max(1, Math.min(options?.unenrichedLimit ?? 60, 120));
-  const enrichedLimit = Math.max(1, Math.min(options?.enrichedLimit ?? 60, 120));
+  const unenrichedLimit = Math.max(1, Math.min(options?.unenrichedLimit ?? 60, 200));
+  const enrichedLimit = Math.max(1, Math.min(options?.enrichedLimit ?? 60, 200));
 
   const baseWhere = and(
     eq(marketAsset.isActive, true),
@@ -798,4 +805,100 @@ export async function recordPumpFunCurveAttemptFailures(params: {
         inArray(marketAsset.addressNormalized, params.addresses),
       ),
     );
+}
+
+export interface PumpFunCurveEnrichmentUpdate {
+  addressNormalized: string;
+  priceUsd: number | null;
+  liquidityUsd: number | null;
+  bondingCurveProgressPct: number;
+  graduated: boolean;
+  providerSource: string;
+  observedAt: Date;
+}
+
+/**
+ * Atomically updates a batch of Solana Pump.fun assets with decoded bonding-curve
+ * metrics in a single PostgreSQL `UPDATE ... FROM (VALUES ...)` statement.
+ * Preserves freshness ordering (`observedAt >= lastMarketDataUpdatedAt`),
+ * leaves `market_cap_usd` / `volume_24h_usd` / `change_24h_pct` untouched,
+ * and resets `curve_failure_count` to 0.
+ */
+export async function batchUpdatePumpFunCurveEnrichment(
+  entries: PumpFunCurveEnrichmentUpdate[],
+): Promise<number> {
+  if (entries.length === 0) return 0;
+
+  const dedupedByAddress = new Map<string, PumpFunCurveEnrichmentUpdate>();
+  for (const entry of entries) {
+    if (!entry.addressNormalized) continue;
+    dedupedByAddress.set(entry.addressNormalized, entry);
+  }
+  const uniqueEntries = Array.from(dedupedByAddress.values());
+  if (uniqueEntries.length === 0) return 0;
+
+  const db = getDb();
+  const valuesSql = sql.join(
+    uniqueEntries.map(
+      (entry) =>
+        sql`(${entry.addressNormalized}::text, ${entry.priceUsd}::double precision, ${entry.liquidityUsd}::double precision, ${entry.bondingCurveProgressPct}::double precision, ${entry.graduated}::boolean, ${entry.providerSource}::text, ${entry.observedAt.toISOString()}::timestamp)`,
+    ),
+    sql`, `,
+  );
+
+  const result = await db.execute(sql`
+    UPDATE market_asset AS m
+    SET
+      price_usd = CASE
+        WHEN (m.last_market_data_updated_at IS NULL OR v.observed_at >= m.last_market_data_updated_at)
+          AND v.price_usd IS NOT NULL
+        THEN v.price_usd
+        ELSE m.price_usd
+      END,
+      liquidity_usd = CASE
+        WHEN (m.last_market_data_updated_at IS NULL OR v.observed_at >= m.last_market_data_updated_at)
+          AND v.liquidity_usd IS NOT NULL
+        THEN v.liquidity_usd
+        ELSE m.liquidity_usd
+      END,
+      bonding_curve_progress_pct = CASE
+        WHEN (m.last_market_data_updated_at IS NULL OR v.observed_at >= m.last_market_data_updated_at)
+          AND v.bonding_curve_progress_pct IS NOT NULL
+        THEN v.bonding_curve_progress_pct
+        ELSE m.bonding_curve_progress_pct
+      END,
+      graduated = CASE
+        WHEN (m.last_market_data_updated_at IS NULL OR v.observed_at >= m.last_market_data_updated_at)
+        THEN v.graduated
+        ELSE m.graduated
+      END,
+      provider_source = CASE
+        WHEN (m.last_market_data_updated_at IS NULL OR v.observed_at >= m.last_market_data_updated_at)
+        THEN v.provider_source
+        ELSE m.provider_source
+      END,
+      last_market_data_updated_at = CASE
+        WHEN (m.last_market_data_updated_at IS NULL OR v.observed_at >= m.last_market_data_updated_at)
+          AND (v.price_usd IS NOT NULL OR v.liquidity_usd IS NOT NULL)
+        THEN v.observed_at
+        ELSE m.last_market_data_updated_at
+      END,
+      last_curve_attempt_at = v.observed_at,
+      curve_failure_count = 0,
+      updated_at = NOW()
+    FROM (VALUES ${valuesSql}) AS v(
+      address_normalized,
+      price_usd,
+      liquidity_usd,
+      bonding_curve_progress_pct,
+      graduated,
+      provider_source,
+      observed_at
+    )
+    WHERE m.network = 'solana'
+      AND m.address_normalized = v.address_normalized
+  `);
+
+  const rowCount = (result as { rowCount?: number } | null)?.rowCount;
+  return typeof rowCount === "number" ? rowCount : uniqueEntries.length;
 }

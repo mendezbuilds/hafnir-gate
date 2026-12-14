@@ -1,7 +1,8 @@
 import type { NextRequest } from "next/server";
-import { NextResponse } from "next/server";
+import { after, NextResponse } from "next/server";
 import { ZodError } from "zod";
 import {
+  enrichUngraduatedPumpFunCurves,
   ingestNormalizedEvent,
   verifyWebhookAuthentication,
 } from "@/lib/services/external-discovery";
@@ -9,6 +10,8 @@ import {
   adaptWebhookPayloadItem,
   logWebhookEvent,
 } from "@/lib/services/helius-webhook-adapter";
+
+export const maxDuration = 60;
 
 const MAX_WEBHOOK_BODY_BYTES = 2 * 1024 * 1024; // 2 MB
 const MAX_WEBHOOK_BATCH_SIZE = 100;
@@ -198,6 +201,29 @@ export async function POST(request: NextRequest) {
       },
       { status: 400 },
     );
+  }
+
+  const shouldEnrichCurves = results.some(
+    (res) => !res.duplicate && res.origin === "pumpfun",
+  );
+  if (shouldEnrichCurves) {
+    try {
+      after(async () => {
+        try {
+          const enrichedCount = await enrichUngraduatedPumpFunCurves();
+          logWebhookEvent("info", "webhook_curve_enrichment_completed", {
+            enrichedCount,
+          });
+        } catch (err) {
+          logWebhookEvent("warn", "webhook_curve_enrichment_failed", {
+            reason:
+              err instanceof Error ? err.message : "Unknown enrichment error",
+          });
+        }
+      });
+    } catch {
+      // `after()` requires an active Next.js request scope; ignore in unit-test invocations
+    }
   }
 
   return NextResponse.json({

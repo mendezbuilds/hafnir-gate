@@ -100,7 +100,7 @@ export function decodePumpFunBondingCurveAccount(
 
 const BONDING_CURVE_PRICE_SCALE = BigInt(1_000_000_000_000);
 const LAMPORTS_PER_SOL_BIGINT = BigInt(1_000_000_000);
-export const MAX_PUMPFUN_CURVE_BATCH_SIZE = 24;
+export const MAX_PUMPFUN_CURVE_BATCH_SIZE = 100;
 
 /**
  * Derives spot USD price from decoded Pump.fun virtual reserves and a fresh SOL/USD price.
@@ -150,6 +150,35 @@ export function computePumpFunBondingCurvePriceUsd(params: {
   return Number.isFinite(priceUsd) && priceUsd > 0 ? priceUsd : null;
 }
 
+/**
+ * Derives verified Pump.fun bonding-curve liquidity (USD) from on-chain `realSolReserves`
+ * and a fresh SOL/USD price. Returns null if migrated (`complete`), reserves are negative,
+ * or SOL/USD is unavailable.
+ */
+export function computePumpFunBondingCurveLiquidityUsd(params: {
+  realSolReserves: bigint;
+  solUsdPrice: number | null;
+  complete: boolean;
+}): number | null {
+  const { realSolReserves, solUsdPrice, complete } = params;
+
+  if (complete) return null;
+  if (
+    solUsdPrice === null ||
+    !Number.isFinite(solUsdPrice) ||
+    solUsdPrice <= 0
+  ) {
+    return null;
+  }
+  if (realSolReserves < BigInt(0)) {
+    return null;
+  }
+
+  const realSol = Number(realSolReserves) / 1_000_000_000;
+  const liquidityUsd = realSol * solUsdPrice;
+  return Number.isFinite(liquidityUsd) && liquidityUsd >= 0 ? liquidityUsd : null;
+}
+
 export interface BatchedPumpFunCurveEntry {
   address: string;
   decoded: DecodedPumpFunBondingCurve;
@@ -165,7 +194,10 @@ export async function batchFetchPumpFunBondingCurves(
 ): Promise<BatchedPumpFunCurveEntry[]> {
   const batchLimit = Math.max(
     1,
-    Math.min(options?.maxBatchSize ?? MAX_PUMPFUN_CURVE_BATCH_SIZE, 50),
+    Math.min(
+      options?.maxBatchSize ?? MAX_PUMPFUN_CURVE_BATCH_SIZE,
+      MAX_PUMPFUN_CURVE_BATCH_SIZE,
+    ),
   );
   const validPairs: Array<{ address: string; pda: PublicKey }> = [];
 

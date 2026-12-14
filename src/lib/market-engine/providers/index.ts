@@ -23,6 +23,7 @@ export {
 } from "./robinhood-rpc";
 export {
   batchFetchPumpFunBondingCurves,
+  computePumpFunBondingCurveLiquidityUsd,
   computePumpFunBondingCurvePriceUsd,
   decodePumpFunBondingCurveAccount,
   derivePumpFunBondingCurvePda,

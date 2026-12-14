@@ -68,6 +68,8 @@ export interface SpotAsset {
   priceUsd: number | null;
   marketCapUsd?: number | null;
   liquidityUsd: number | null;
+  /** Distinguishes Pump.fun bonding-curve real SOL liquidity from AMM pool liquidity. */
+  liquidityType?: "bonding_curve" | "amm_pool" | null;
   volume24hUsd: number | null;
   change24hPct: number | null;
   graduated?: boolean | null;
