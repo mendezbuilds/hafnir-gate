@@ -19,12 +19,15 @@ import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, GlassPanel, Input } from "@/components/ui";
 import { JupiterSwapPanel } from "@/features/trading/components/JupiterSwapPanel";
 import {
-  isConfirmedGraduatedSpotAsset,
   type BondingCurveState,
   type DexPool,
   type MarketInstrument,
   type SpotAsset,
 } from "@/lib/market-engine";
+import {
+  getTrenchesLifecycleInfo,
+  partitionTrenchesStageBuckets,
+} from "../lib/trenches-lifecycle";
 
 interface TrenchesDiscoverResponse {
   spotAssets: SpotAsset[];
@@ -32,6 +35,14 @@ interface TrenchesDiscoverResponse {
     solana: { status: "live" | "unavailable"; reason: string | null } | null;
   };
   fetchedAt: number;
+}
+
+interface TrenchesCatalogNewResponse {
+  items?: SpotAsset[];
+  records?: Array<{
+    canonicalId: string;
+    firstDiscoveredAt?: string | null;
+  }>;
 }
 
 interface SolanaMintDetailResponse {
@@ -75,71 +86,6 @@ function formatUsd(v: number | null): string {
 const TRENCHES_POLL_INTERVAL_MS = 20_000;
 const TRENCHES_STALE_TIME_MS = 15_000;
 
-interface TrenchesLifecycleInfo {
-  stage: "new" | "post_graduated" | "graduated";
-  label: string;
-  badgeVariant: "silver" | "emerald" | "positive";
-  venueLabel: string;
-  liquidityLabel: string;
-  routeLabel: string;
-  executionSupported: boolean;
-}
-
-function getTrenchesLifecycleInfo(asset: SpotAsset): TrenchesLifecycleInfo {
-  const isGraduated = isConfirmedGraduatedSpotAsset(asset);
-  const isPostGraduated =
-    isGraduated &&
-    (asset.dexId === "raydium" ||
-      asset.dexId === "raydium_cpmm" ||
-      asset.dexId === "orca" ||
-      asset.dexId === "meteora" ||
-      (asset.dexId === "pumpswap" && (asset.liquidityUsd ?? 0) >= 25_000));
-
-  if (isPostGraduated) {
-    const venue =
-      asset.dexId === "pumpswap"
-        ? "Graduated · PumpSwap"
-        : (asset.dexId ?? "Solana AMM");
-    return {
-      stage: "post_graduated",
-      label: "Post-Graduated",
-      badgeVariant: "emerald",
-      venueLabel: venue,
-      liquidityLabel: "Post-Graduation Pool Liquidity",
-      routeLabel: "Jupiter Aggregator · Migrated Pool",
-      executionSupported: true,
-    };
-  }
-
-  if (isGraduated) {
-    const venue =
-      asset.dexId === "pumpswap"
-        ? "PumpSwap"
-        : (asset.dexId ?? "Migrated DEX");
-    return {
-      stage: "graduated",
-      label: asset.dexId === "pumpswap" ? "Graduated · PumpSwap" : "Graduated",
-      badgeVariant: "positive",
-      venueLabel: venue,
-      liquidityLabel: "Migrated Pool Liquidity",
-      routeLabel: "Jupiter Aggregator · Migrated Pool",
-      executionSupported: true,
-    };
-  }
-
-  return {
-    stage: "new",
-    label: "New · Bonding Curve",
-    badgeVariant: "silver",
-    venueLabel: asset.bondingCurve?.program
-      ? `${asset.bondingCurve.program} Curve`
-      : (asset.dexId ?? "Pump.fun Bonding Curve"),
-    liquidityLabel: "Bonding-Curve Liquidity",
-    routeLabel: "Bonding Curve (Execution Unsupported)",
-    executionSupported: false,
-  };
-}
-
 export function TrenchesSection({
   isAuthenticated,
   watchlistByCanonical,
@@ -167,26 +113,52 @@ export function TrenchesSection({
   const [inspectorOpen, setInspectorOpen] = useState(false);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
 
-  const { data, isLoading } = useQuery<TrenchesDiscoverResponse>({
-    queryKey: ["assets-trenches-solana", search],
-    queryFn: async () => {
-      const params = new URLSearchParams({
-        ecosystem: "solana",
-        kind: "spot",
-        sort: "volume",
-        limit: "30",
-        sync: "false",
-      });
-      if (search.trim()) params.set("q", search.trim());
-      const res = await fetch(`/api/markets/discover?${params.toString()}`);
-      if (!res.ok) throw new Error(`HTTP ${res.status}`);
-      return (await res.json()) as TrenchesDiscoverResponse;
-    },
-    staleTime: TRENCHES_STALE_TIME_MS,
-    refetchInterval: TRENCHES_POLL_INTERVAL_MS,
-    refetchIntervalInBackground: false,
-    refetchOnWindowFocus: true,
-  });
+  const { data, isLoading: isDiscoverLoading } =
+    useQuery<TrenchesDiscoverResponse>({
+      queryKey: ["assets-trenches-solana", search],
+      queryFn: async () => {
+        const params = new URLSearchParams({
+          ecosystem: "solana",
+          kind: "spot",
+          sort: "volume",
+          limit: "30",
+          sync: "false",
+        });
+        if (search.trim()) params.set("q", search.trim());
+        const res = await fetch(`/api/markets/discover?${params.toString()}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as TrenchesDiscoverResponse;
+      },
+      staleTime: TRENCHES_STALE_TIME_MS,
+      refetchInterval: TRENCHES_POLL_INTERVAL_MS,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: true,
+    });
+
+  const { data: catalogNewData, isLoading: isCatalogNewLoading } =
+    useQuery<TrenchesCatalogNewResponse>({
+      queryKey: ["assets-trenches-solana-new-catalog", search],
+      queryFn: async () => {
+        const params = new URLSearchParams({
+          network: "solana",
+          graduated: "false",
+          sort: "newest",
+          limit: "24",
+          sync: "false",
+        });
+        if (search.trim()) params.set("search", search.trim());
+        const res = await fetch(`/api/markets/catalog?${params.toString()}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as TrenchesCatalogNewResponse;
+      },
+      staleTime: TRENCHES_STALE_TIME_MS,
+      refetchInterval: TRENCHES_POLL_INTERVAL_MS,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: true,
+    });
+
+  const isLoading =
+    isDiscoverLoading || (isCatalogNewLoading && !data?.spotAssets);
 
   const { data: mintDetail, isLoading: loadingMint } =
     useQuery<SolanaMintDetailResponse>({
@@ -203,30 +175,35 @@ export function TrenchesSection({
       refetchOnWindowFocus: false,
     });
 
-  const stageBuckets = useMemo(() => {
-    let base = data?.spotAssets ?? [];
-    if (view === "watchlist") {
-      base = base.filter((a) => watchlistByCanonical.has(a.canonicalId));
+  const catalogDiscoveredAtByCanonical = useMemo(() => {
+    const map = new Map<string, number>();
+    for (const rec of catalogNewData?.records ?? []) {
+      if (!rec.firstDiscoveredAt) continue;
+      const ms = Date.parse(rec.firstDiscoveredAt);
+      if (Number.isFinite(ms)) {
+        map.set(rec.canonicalId, ms);
+      }
     }
-    const graduated = base.filter((a) => isConfirmedGraduatedSpotAsset(a));
-    const postGraduated = base.filter(
-      (a) =>
-        isConfirmedGraduatedSpotAsset(a) &&
-        (a.dexId === "raydium" ||
-          a.dexId === "raydium_cpmm" ||
-          a.dexId === "orca" ||
-          a.dexId === "meteora" ||
-          (a.dexId === "pumpswap" && (a.liquidityUsd ?? 0) >= 25_000)),
-    );
-    const newest = [...base].sort(
-      (a, b) => (b.updatedAt ?? 0) - (a.updatedAt ?? 0),
-    );
-    return {
-      new: newest,
-      post_graduated: postGraduated,
-      graduated,
-    };
-  }, [data?.spotAssets, view, watchlistByCanonical]);
+    return map;
+  }, [catalogNewData?.records]);
+
+  const stageBuckets = useMemo(
+    () =>
+      partitionTrenchesStageBuckets({
+        discoverAssets: data?.spotAssets ?? [],
+        catalogNewAssets: catalogNewData?.items ?? [],
+        catalogDiscoveredAtByCanonical,
+        watchlistByCanonical,
+        onlyWatchlist: view === "watchlist",
+      }),
+    [
+      data?.spotAssets,
+      catalogNewData?.items,
+      catalogDiscoveredAtByCanonical,
+      watchlistByCanonical,
+      view,
+    ],
+  );
 
   const filteredTokens = useMemo(() => {
     if (stage === "graduated") return stageBuckets.graduated;
@@ -649,7 +626,13 @@ export function TrenchesSection({
                 Loading Solana Trenches...
               </span>
             </GlassPanel>
-          ) : filteredTokens.length === 0 ? (
+          ) : (
+              boardMode
+                ? stageBuckets.new.length === 0 &&
+                  stageBuckets.post_graduated.length === 0 &&
+                  stageBuckets.graduated.length === 0
+                : filteredTokens.length === 0
+            ) ? (
             <GlassPanel padding="lg">
               <p className="text-center text-xs text-[#96aab6]">
                 {view === "watchlist"

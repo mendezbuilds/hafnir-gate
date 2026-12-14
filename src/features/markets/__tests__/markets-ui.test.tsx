@@ -290,41 +290,42 @@ describe("TrenchesPageClient (Trenches only)", () => {
   });
 
   it("renders dedicated Trenches discovery without internal Spots or Perps tabs", async () => {
-    vi.spyOn(globalThis, "fetch").mockResolvedValue(
-      new Response(
-        JSON.stringify({
-          ecosystem: "solana",
-          page: 1,
-          limit: 30,
-          totalSpot: 1,
-          spotAssets: [
-            {
-              kind: "spot",
-              canonicalId: "spot:solana:PumpSwapMint",
-              network: "solana",
-              address: "PumpSwapMint",
-              addressNormalized: "PumpSwapMint",
-              name: "Trench Token",
-              symbol: "TRNCH",
-              decimals: 6,
-              metadata: { logoUrl: null },
-              primaryPoolAddress: "Pool1",
-              dexId: "pumpswap",
-              priceUsd: 0.02,
-              liquidityUsd: 40000,
-              volume24hUsd: 80000,
-              change24hPct: 15.0,
-              provider: "CoinGecko Onchain",
-              updatedAt: 1000,
+    vi.spyOn(globalThis, "fetch").mockImplementation(
+      async () =>
+        new Response(
+          JSON.stringify({
+            ecosystem: "solana",
+            page: 1,
+            limit: 30,
+            totalSpot: 1,
+            spotAssets: [
+              {
+                kind: "spot",
+                canonicalId: "spot:solana:PumpSwapMint",
+                network: "solana",
+                address: "PumpSwapMint",
+                addressNormalized: "PumpSwapMint",
+                name: "Trench Token",
+                symbol: "TRNCH",
+                decimals: 6,
+                metadata: { logoUrl: null },
+                primaryPoolAddress: "Pool1",
+                dexId: "pumpswap",
+                priceUsd: 0.02,
+                liquidityUsd: 40000,
+                volume24hUsd: 80000,
+                change24hPct: 15.0,
+                provider: "CoinGecko Onchain",
+                updatedAt: 1000,
+              },
+            ],
+            providerStatus: {
+              solana: { status: "live", reason: null },
             },
-          ],
-          providerStatus: {
-            solana: { status: "live", reason: null },
-          },
-          fetchedAt: 1000,
-        }),
-        { status: 200 },
-      ),
+            fetchedAt: 1000,
+          }),
+          { status: 200 },
+        ),
     );
 
     const qc = new QueryClient({
@@ -347,6 +348,11 @@ describe("TrenchesPageClient (Trenches only)", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Solana Trenches")).toBeInTheDocument();
+      expect(screen.getAllByText("TRNCH").length).toBeGreaterThanOrEqual(1);
+    });
+
+    fireEvent.click(screen.getByRole("tab", { name: /Post-Graduated/i }));
+    await waitFor(() => {
       expect(screen.getAllByText("Graduated · PumpSwap").length).toBeGreaterThanOrEqual(1);
     });
   });

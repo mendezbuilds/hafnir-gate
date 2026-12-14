@@ -2,6 +2,10 @@ import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TrenchesSection } from "@/features/markets/components/TrenchesSection";
+import {
+  getTrenchesLifecycleInfo,
+  partitionTrenchesStageBuckets,
+} from "@/features/markets/lib/trenches-lifecycle";
 import type { SpotAsset } from "@/lib/market-engine";
 
 let mockWalletState = {
@@ -420,5 +424,259 @@ describe("TrenchesSection automatic discovery refresh", () => {
     expect(
       fetchMock.mock.calls.some((c) => String(c[0]) === "/api/trade/prepare"),
     ).toBe(false);
+  });
+});
+
+describe("Trenches lifecycle classification and new-launch discovery", () => {
+  beforeEach(() => {
+    vi.useFakeTimers();
+    mockWalletState = {
+      publicKey: null,
+      connected: false,
+      connecting: false,
+      signTransaction: undefined,
+      sendTransaction: undefined,
+    };
+    Object.defineProperty(document, "visibilityState", {
+      configurable: true,
+      get: () => "visible",
+    });
+  });
+
+  afterEach(() => {
+    vi.useRealTimers();
+    vi.restoreAllMocks();
+  });
+
+  it("partitions Pump.fun, PumpSwap (<$25k vs >=$25k), Raydium, Orca, and Meteora into mutually exclusive buckets with DEX normalization", () => {
+    const pumpfunNew = makeSolanaSpot({
+      address: "MintPumpNew11111111111111111111111111111111",
+      symbol: "PNEW",
+      name: "Pump New",
+      dexId: "pump.fun",
+      graduated: false,
+      liquidityUsd: null,
+    });
+    const pumpSwapGraduated = makeSolanaSpot({
+      address: "MintPumpSwapLow1111111111111111111111111111",
+      symbol: "PSLOW",
+      name: "PumpSwap Low Liq",
+      dexId: "pump_swap",
+      primaryPoolAddress: "PoolPumpSwapLow11111111111111111111111111",
+      graduated: true,
+      bondingCurve: null,
+      liquidityUsd: 12_500,
+    });
+    const pumpSwapPostGrad = makeSolanaSpot({
+      address: "MintPumpSwapHigh111111111111111111111111111",
+      symbol: "PSHIGH",
+      name: "PumpSwap High Liq",
+      dexId: "pumpswap",
+      primaryPoolAddress: "PoolPumpSwapHigh1111111111111111111111111",
+      graduated: true,
+      bondingCurve: null,
+      liquidityUsd: 25_000,
+    });
+    const raydiumCpmm = makeSolanaSpot({
+      address: "MintRaydiumCpmm1111111111111111111111111111",
+      symbol: "RAYCPMM",
+      name: "Raydium CPMM",
+      dexId: "raydium-cpmm",
+      primaryPoolAddress: "PoolRayCpmm111111111111111111111111111111",
+      graduated: true,
+      bondingCurve: null,
+      liquidityUsd: 18_000,
+    });
+    const raydiumUnderscore = makeSolanaSpot({
+      address: "MintRaydiumUnder111111111111111111111111111",
+      symbol: "RAYUND",
+      name: "Raydium Underscore",
+      dexId: "raydium_cpmm",
+      primaryPoolAddress: "PoolRayUnder11111111111111111111111111111",
+      graduated: true,
+      bondingCurve: null,
+      liquidityUsd: 15_000,
+    });
+    const orcaAsset = makeSolanaSpot({
+      address: "MintOrca11111111111111111111111111111111111",
+      symbol: "ORCAX",
+      name: "Orca Pool",
+      dexId: "orca",
+      primaryPoolAddress: "PoolOrca1111111111111111111111111111111111",
+      graduated: true,
+      bondingCurve: null,
+      liquidityUsd: 20_000,
+    });
+    const meteoraDlmm = makeSolanaSpot({
+      address: "MintMeteoraDlmm1111111111111111111111111111",
+      symbol: "METDLMM",
+      name: "Meteora DLMM",
+      dexId: "meteora-dlmm",
+      primaryPoolAddress: "PoolMeteora1111111111111111111111111111111",
+      graduated: true,
+      bondingCurve: null,
+      liquidityUsd: 22_000,
+    });
+
+    const allAssets = [
+      pumpfunNew,
+      pumpSwapGraduated,
+      pumpSwapPostGrad,
+      raydiumCpmm,
+      raydiumUnderscore,
+      orcaAsset,
+      meteoraDlmm,
+    ];
+
+    expect(getTrenchesLifecycleInfo(pumpfunNew).stage).toBe("new");
+    expect(getTrenchesLifecycleInfo(pumpSwapGraduated).stage).toBe("graduated");
+    expect(getTrenchesLifecycleInfo(pumpSwapPostGrad).stage).toBe("post_graduated");
+    expect(getTrenchesLifecycleInfo(raydiumCpmm).stage).toBe("post_graduated");
+    expect(getTrenchesLifecycleInfo(raydiumUnderscore).stage).toBe("post_graduated");
+    expect(getTrenchesLifecycleInfo(orcaAsset).stage).toBe("post_graduated");
+    expect(getTrenchesLifecycleInfo(meteoraDlmm).stage).toBe("post_graduated");
+
+    const buckets = partitionTrenchesStageBuckets({ discoverAssets: allAssets });
+    expect(buckets.new.map((a) => a.symbol)).toEqual(["PNEW"]);
+    expect(buckets.graduated.map((a) => a.symbol)).toEqual(["PSLOW"]);
+    expect(buckets.post_graduated.map((a) => a.symbol)).toEqual([
+      "PSHIGH",
+      "RAYCPMM",
+      "RAYUND",
+      "ORCAX",
+      "METDLMM",
+    ]);
+
+    const seen = new Set<string>();
+    for (const item of [...buckets.new, ...buckets.graduated, ...buckets.post_graduated]) {
+      expect(seen.has(item.canonicalId)).toBe(false);
+      seen.add(item.canonicalId);
+    }
+    expect(seen.size).toBe(allAssets.length);
+  });
+
+  it("surfaces newly ingested catalog launches in the first 12 Board items ordered by firstDiscoveredAt even when 30+ high-volume graduated pools exist", async () => {
+    const graduatedPools: SpotAsset[] = Array.from({ length: 32 }, (_, idx) =>
+      makeSolanaSpot({
+        address: `GradPoolMint${String(idx).padStart(32, "0")}`,
+        symbol: `GRAD${idx}`,
+        name: `Graduated Pool ${idx}`,
+        dexId: idx % 2 === 0 ? "pumpswap" : "raydium",
+        primaryPoolAddress: `PoolAddr${String(idx).padStart(36, "2")}`,
+        graduated: true,
+        bondingCurve: null,
+        liquidityUsd: 80_000 + idx * 1000,
+        volume24hUsd: 1_000_000 - idx * 1000,
+        provider: "CoinGecko Onchain",
+        // Refreshed provider timestamp is newer than webhook ingestion timestamps
+        updatedAt: Date.parse("2026-12-14T11:30:00.000Z"),
+      }),
+    );
+
+    const olderLaunch = makeSolanaSpot({
+      address: "MintOlderLaunch1111111111111111111111111111",
+      symbol: "OLDNEW",
+      name: "Older Launch",
+      dexId: "pumpfun",
+      graduated: false,
+      liquidityUsd: null,
+      volume24hUsd: null,
+      // Artificially newer updatedAt to verify firstDiscoveredAt takes precedence
+      updatedAt: Date.parse("2026-12-14T11:29:59.000Z"),
+    });
+
+    const newestLaunch = makeSolanaSpot({
+      address: "MintNewestLaunch222222222222222222222222222",
+      symbol: "FRESHV2",
+      name: "Fresh V2 Launch",
+      dexId: "pumpfun",
+      graduated: false,
+      liquidityUsd: null,
+      volume24hUsd: null,
+      updatedAt: Date.parse("2026-12-14T11:29:10.000Z"),
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/markets/discover")) {
+        return {
+          ok: true,
+          json: async () => ({
+            ecosystem: "solana",
+            spotAssets: graduatedPools.slice(0, 30),
+            providerStatus: {
+              solana: {
+                status: "live",
+                providerName: "CoinGecko Onchain",
+                reason: null,
+              },
+            },
+            fetchedAt: Date.parse("2026-12-14T11:30:00.000Z"),
+          }),
+        };
+      }
+      if (url.startsWith("/api/markets/catalog")) {
+        return {
+          ok: true,
+          json: async () => ({
+            page: 1,
+            limit: 24,
+            total: 2,
+            items: [newestLaunch, olderLaunch],
+            records: [
+              {
+                canonicalId: newestLaunch.canonicalId,
+                firstDiscoveredAt: "2026-12-14T11:29:50.000Z",
+              },
+              {
+                canonicalId: olderLaunch.canonicalId,
+                firstDiscoveredAt: "2026-12-14T11:29:20.000Z",
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderTrenches();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    const catalogUrls = fetchMock.mock.calls
+      .map((c) => String(c[0]))
+      .filter((u) => u.startsWith("/api/markets/catalog"));
+    expect(catalogUrls).toHaveLength(1);
+    expect(catalogUrls[0]).toContain("network=solana");
+    expect(catalogUrls[0]).toContain("graduated=false");
+    expect(catalogUrls[0]).toContain("sort=newest");
+    expect(catalogUrls[0]).toContain("sync=false");
+
+    // Both ungraduated launches are visible in the New tab & Board (not crowded out by 30 graduated pools)
+    expect(screen.getAllByText("FRESHV2").length).toBeGreaterThan(0);
+    expect(screen.getAllByText("OLDNEW").length).toBeGreaterThan(0);
+
+    // Verify New tab count is 2 (no graduated pools leaked into New) and ordering is FRESHV2 then OLDNEW
+    const newTab = screen.getByRole("tab", { name: /^New/i });
+    expect(within(newTab).getByText("2")).toBeInTheDocument();
+
+    fireEvent.click(newTab);
+    const cards = screen.getAllByTestId(/^trenches-card-/);
+    expect(cards.map((el) => el.getAttribute("data-testid"))).toEqual([
+      "trenches-card-FRESHV2",
+      "trenches-card-OLDNEW",
+    ]);
+
+    // Advance 20s to confirm both discover and catalog poll on the 20s interval
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    const catalogCallsAfterPoll = fetchMock.mock.calls
+      .map((c) => String(c[0]))
+      .filter((u) => u.startsWith("/api/markets/catalog"));
+    expect(catalogCallsAfterPoll).toHaveLength(2);
   });
 });
