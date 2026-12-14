@@ -19,6 +19,11 @@ const PUMP_FUN_CREATE_DISCRIMINATOR = Uint8Array.from([
   0x18, 0x1e, 0xc8, 0x28, 0x05, 0x1c, 0x07, 0x77,
 ]);
 
+/** Anchor discriminator for Pump.fun `global:create_v2` instruction: sha256("global:create_v2")[0..8] */
+const PUMP_FUN_CREATE_V2_DISCRIMINATOR = Uint8Array.from([
+  0xd6, 0x90, 0x4c, 0xec, 0x5f, 0x8b, 0x31, 0xb4,
+]);
+
 const METADATA_FETCH_TIMEOUT_MS = 2_500;
 const MAX_METADATA_BYTES = 1_048_576; // 1 MB
 const MAX_METADATA_REDIRECTS = 3;
@@ -234,19 +239,74 @@ function isValidSolanaPublicKey(value: string | null | undefined): value is stri
   }
 }
 
-function hasPumpFunCreateDiscriminator(dataBase58: string | null | undefined): boolean {
-  if (!dataBase58) return false;
+function matchesDiscriminator(decoded: Uint8Array, expected: Uint8Array): boolean {
+  if (decoded.length < expected.length) return false;
+  for (let i = 0; i < expected.length; i++) {
+    if (decoded[i] !== expected[i]) return false;
+  }
+  return true;
+}
+
+function getPumpFunCreateInstructionKind(
+  dataBase58: string | null | undefined,
+): "create" | "create_v2" | null {
+  if (!dataBase58) return null;
   try {
     const decoded = bs58.decode(dataBase58.trim());
-    if (decoded.length < PUMP_FUN_CREATE_DISCRIMINATOR.length) return false;
-    for (let i = 0; i < PUMP_FUN_CREATE_DISCRIMINATOR.length; i++) {
-      if (decoded[i] !== PUMP_FUN_CREATE_DISCRIMINATOR[i]) {
-        return false;
-      }
+    if (matchesDiscriminator(decoded, PUMP_FUN_CREATE_DISCRIMINATOR)) {
+      return "create";
     }
-    return true;
+    if (matchesDiscriminator(decoded, PUMP_FUN_CREATE_V2_DISCRIMINATOR)) {
+      return "create_v2";
+    }
+    return null;
   } catch {
-    return false;
+    return null;
+  }
+}
+
+function hasPumpFunCreateDiscriminator(dataBase58: string | null | undefined): boolean {
+  return getPumpFunCreateInstructionKind(dataBase58) !== null;
+}
+
+function decodePumpFunCreateInstructionArgs(dataBase58: string | null | undefined): {
+  name: string | null;
+  symbol: string | null;
+  uri: string | null;
+} | null {
+  if (!dataBase58) return null;
+  try {
+    const decoded = bs58.decode(dataBase58.trim());
+    if (!getPumpFunCreateInstructionKind(dataBase58) || decoded.length <= 8) {
+      return null;
+    }
+
+    const buf = Buffer.from(decoded);
+    let offset = 8;
+    const readBorshString = (): string | null => {
+      if (offset + 4 > buf.length) return null;
+      const len = buf.readUInt32LE(offset);
+      offset += 4;
+      if (len > 1024 || offset + len > buf.length) return null;
+      const value = buf.subarray(offset, offset + len).toString("utf8");
+      offset += len;
+      return value;
+    };
+
+    const rawName = readBorshString();
+    const rawSymbol = readBorshString();
+    const rawUri = readBorshString();
+    if (rawName === null || rawSymbol === null || rawUri === null) {
+      return null;
+    }
+
+    return {
+      name: sanitizeTokenText(rawName, MAX_NAME_LENGTH),
+      symbol: sanitizeTokenText(rawSymbol, MAX_SYMBOL_LENGTH),
+      uri: sanitizeMetadataUri(rawUri),
+    };
+  } catch {
+    return null;
   }
 }
 
@@ -912,7 +972,12 @@ function extractMintFromEnhancedTx(tx: HeliusEnhancedTransaction): {
 
   const pumpIxs = extractPumpFunInstructions(tx);
   for (const ix of pumpIxs) {
-    if (hasPumpFunCreateDiscriminator(ix.data) && isValidSolanaPublicKey(ix.accounts[0])) {
+    if (
+      hasPumpFunCreateDiscriminator(ix.data) &&
+      ix.accounts.length >= 3 &&
+      isValidSolanaPublicKey(ix.accounts[0]) &&
+      ix.accounts[0] !== WSOL_MINT
+    ) {
       return { mint: new PublicKey(ix.accounts[0]).toBase58(), decimals };
     }
   }
@@ -983,7 +1048,10 @@ async function adaptHeliusRawTransaction(
   const postBalance = (rawTx.meta?.postTokenBalances ?? []).find(
     (b) => isValidSolanaPublicKey(b.mint) && b.mint !== WSOL_MINT,
   );
-  const firstIxAccount = createIx.accounts?.[0];
+  const hasRequiredCreateAccounts = (createIx.accounts?.length ?? 0) >= 3;
+  const firstIxAccount = hasRequiredCreateAccounts
+    ? createIx.accounts?.[0]
+    : undefined;
   const ixMintCandidate =
     typeof firstIxAccount === "number"
       ? accountKeys[firstIxAccount]
@@ -1010,6 +1078,7 @@ async function adaptHeliusRawTransaction(
 
   const mint = new PublicKey(mintRaw).toBase58();
   const decimals = postBalance?.uiTokenAmount?.decimals ?? null;
+  const decodedArgs = decodePumpFunCreateInstructionArgs(createIx.data);
 
   const normalized = normalizedWebhookEventSchema.parse({
     eventId: `helius:${signature}:token_created:${mint}`,
@@ -1020,11 +1089,11 @@ async function adaptHeliusRawTransaction(
     timestamp: rawTx.blockTime,
     token: {
       address: mint,
-      name: "Unknown Token",
-      symbol: "UNKNOWN",
+      name: decodedArgs?.name ?? "Unknown Token",
+      symbol: decodedArgs?.symbol ?? "UNKNOWN",
       decimals,
       logoUrl: null,
-      metadataUri: null,
+      metadataUri: decodedArgs?.uri ?? null,
       bondingCurveProgressPct: 0,
     },
   });
@@ -1116,9 +1185,20 @@ export async function adaptWebhookPayloadItem(
     }
 
     const eventData = getParsedPumpEventData(tx);
-    let name = sanitizeTokenText(eventData?.name, MAX_NAME_LENGTH);
-    let symbol = sanitizeTokenText(eventData?.symbol, MAX_SYMBOL_LENGTH);
-    const metadataUri = sanitizeMetadataUri(eventData?.uri);
+    const createIx = extractPumpFunInstructions(tx).find((ix) =>
+      hasPumpFunCreateDiscriminator(ix.data),
+    );
+    const decodedArgs = decodePumpFunCreateInstructionArgs(createIx?.data);
+    let name =
+      sanitizeTokenText(eventData?.name, MAX_NAME_LENGTH) ??
+      decodedArgs?.name ??
+      null;
+    let symbol =
+      sanitizeTokenText(eventData?.symbol, MAX_SYMBOL_LENGTH) ??
+      decodedArgs?.symbol ??
+      null;
+    const metadataUri =
+      sanitizeMetadataUri(eventData?.uri) ?? decodedArgs?.uri ?? null;
     let logoUrl: string | null = null;
     let enrichmentFailed = false;
 

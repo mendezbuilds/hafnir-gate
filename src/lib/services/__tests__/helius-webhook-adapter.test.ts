@@ -1116,4 +1116,228 @@ describe("Stage 2 & 2.1: Helius Ingestion Adapter, Security & Classification", (
     ).toBe(200);
     expect(assets).toHaveLength(2);
   });
+
+  it("13. ingests real Pump.fun global:create_v2 Enhanced payload (empty events.data, Borsh metadata, 16-account layout) and stays idempotent", async () => {
+    const { db, assets, events } = createInMemoryWebhookDb();
+    vi.doMock("@/lib/db", () => ({ getDb: () => db }));
+    mockNetworkTransport({
+      onRequest: () => ({
+        statusCode: 200,
+        headers: { "content-type": "application/json" },
+        chunks: [
+          Buffer.from(
+            JSON.stringify({
+              name: "Anthropic | Official Team",
+              symbol: "Anthropic",
+              image: "https://cdn.example.com/logo.png",
+            }),
+          ),
+        ],
+      }),
+    });
+
+    const { POST } = await import("@/app/api/markets/ingest/webhook/route");
+
+    const createV2Data = bs58.encode(
+      Buffer.concat([
+        Buffer.from([0xd6, 0x90, 0x4c, 0xec, 0x5f, 0x8b, 0x31, 0xb4]),
+        Buffer.from(
+          "19000000416e7468726f706963207c204f6666696369616c205465616d09000000416e7468726f7069634300000068747470733a2f2f697066732e696f2f697066732f516d51555a52386d726139434646355977776579524a6739457068336a4a647037737a78655161746a7847346643",
+          "hex",
+        ),
+      ]),
+    );
+    const createV2Mint = "71u2nzLdwfMeA3VFJxncexRKb5mk8q6oMQkCiuR3YZ8R";
+    const createV2Sig =
+      "4RSYd8dbaWzjMv99TzHqcqvb8G4tGsyLztWuxF2bUkpjiqRZni3AA1T8dcDcaCsemJneuXLAdDVm35mvan23tsa7";
+
+    const realCreateV2Payload = [
+      {
+        signature: createV2Sig,
+        type: "CREATE",
+        source: "PUMP_FUN",
+        timestamp: 1797240317,
+        slot: 481000000,
+        transactionError: null,
+        tokenTransfers: [],
+        accountData: [
+          {
+            account: "6CasgVMu63MGarGGFH6Av295SaDUDBmM2GHvwe2k3AE4",
+            nativeBalanceChange: 767350,
+            tokenBalanceChanges: [
+              {
+                mint: createV2Mint,
+                rawTokenAmount: { tokenAmount: "1000000000000000", decimals: 6 },
+              },
+            ],
+          },
+        ],
+        instructions: [
+          {
+            programId: PUMP_PROGRAM,
+            data: createV2Data,
+            accounts: [
+              createV2Mint,
+              "TSLvdd1pWpHVjahSpsvCXUbgwsL3JAcvokwaKt1eokM",
+              "FTjnCQQKm6oVE2h8zsbfK6Ur1uAJBtt1TVMdZQmFwbvQ",
+              "6CasgVMu63MGarGGFH6Av295SaDUDBmM2GHvwe2k3AE4",
+              "4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf",
+              "Cnb4fapAdwJ5bQtpLMbwfLTDTWHZpM5bdR3q16jBDxwZ",
+              "11111111111111111111111111111111",
+              "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+              "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+              "MAyhSmzXzV1pTf7LsNkrNwkWKTo4ougAJ1PPg47MD4e",
+              "13ec7XdrjF3h3YcqBTFDSReRcUFwbCnJaAQspM4j6DDJ",
+              "BwWK17cbHxwWBKZkUYvzxLcNQ1YVyaFezduWbtm2de6s",
+              "FmtHekc6SAJi48QHuLUr8EaKu9UUvai3jSsXrpf82N7J",
+              "DQYrhUxZKDUNKkYkhpPRtd3sDh2LTJJvvf2uCd3vXHUy",
+              "Ce6TQqeHC9p8KetsN6JsjHK7UTZk7nasjjnr7XxXp9F1",
+              PUMP_PROGRAM,
+            ],
+            innerInstructions: [],
+          },
+        ],
+        events: {},
+      },
+    ];
+
+    const res1 = await POST(makeSignedRequest(realCreateV2Payload, "bearer"));
+    expect(res1.status).toBe(200);
+    const json1 = (await res1.json()) as {
+      processed: number;
+      results: Array<{ accepted: boolean; duplicate: boolean; canonicalId: string }>;
+    };
+    expect(json1.processed).toBe(1);
+    expect(json1.results[0]?.accepted).toBe(true);
+    expect(json1.results[0]?.canonicalId).toBe(`spot:solana:${createV2Mint}`);
+    expect(assets).toHaveLength(1);
+    expect(assets[0]).toMatchObject({
+      address: createV2Mint,
+      name: "Anthropic | Official Team",
+      symbol: "Anthropic",
+      decimals: 6,
+      metadataUri:
+        "https://ipfs.io/ipfs/QmQUZR8mra9CFF5YwweyRJg9Eph3jJdp7szxeQatjxG4fC",
+      logoUrl: "https://cdn.example.com/logo.png",
+      origin: "pumpfun",
+      graduated: false,
+    });
+    expect(events.size).toBe(1);
+
+    // Duplicate delivery is idempotent
+    const res2 = await POST(makeSignedRequest(realCreateV2Payload, "bearer"));
+    expect(res2.status).toBe(200);
+    const json2 = (await res2.json()) as {
+      results: Array<{ accepted: boolean; duplicate: boolean }>;
+    };
+    expect(json2.results[0]?.accepted).toBe(false);
+    expect(json2.results[0]?.duplicate).toBe(true);
+    expect(assets).toHaveLength(1);
+    expect(events.size).toBe(1);
+  });
+
+  it("14. ingests Pump.fun global:create_v2 Raw payload with loadedAddresses and decodes Borsh metadata", async () => {
+    const { adaptWebhookPayloadItem } = await import(
+      "@/lib/services/helius-webhook-adapter"
+    );
+
+    const encodeStr = (s: string) => {
+      const b = Buffer.from(s, "utf8");
+      const len = Buffer.alloc(4);
+      len.writeUInt32LE(b.length, 0);
+      return Buffer.concat([len, b]);
+    };
+    const createV2Data = bs58.encode(
+      Buffer.concat([
+        Buffer.from([0xd6, 0x90, 0x4c, 0xec, 0x5f, 0x8b, 0x31, 0xb4]),
+        encodeStr("V2 Token"),
+        encodeStr("V2T"),
+        encodeStr("https://cdn.example.com/v2.json"),
+      ]),
+    );
+
+    const res = await adaptWebhookPayloadItem({
+      blockTime: 1797240400,
+      slot: 481000001,
+      meta: {
+        err: null,
+        loadedAddresses: {
+          writable: [MINT_2, "TSLvdd1pWpHVjahSpsvCXUbgwsL3JAcvokwaKt1eokM"],
+          readonly: [PUMP_PROGRAM],
+        },
+        postTokenBalances: [
+          {
+            mint: MINT_2,
+            uiTokenAmount: { decimals: 6 },
+          },
+        ],
+      },
+      transaction: {
+        signatures: ["8zRawV2Sig11111111111111111111111111111"],
+        message: {
+          accountKeys: ["Cnb4fapAdwJ5bQtpLMbwfLTDTWHZpM5bdR3q16jBDxwZ"],
+          instructions: [
+            {
+              programIdIndex: 3, // loadedAddresses.readonly[0] -> PUMP_PROGRAM
+              accounts: [1, 2, 0],
+              data: createV2Data,
+            },
+          ],
+        },
+      },
+    });
+
+    expect(res.kind).toBe("normalized");
+    if (res.kind === "normalized") {
+      expect(res.sourceFormat).toBe("helius_raw");
+      expect(res.event.token.address).toBe(MINT_2);
+      expect(res.event.token.name).toBe("V2 Token");
+      expect(res.event.token.symbol).toBe("V2T");
+      expect(res.event.token.metadataUri).toBe("https://cdn.example.com/v2.json");
+    }
+  });
+
+  it("15. rejects malformed create_v2 layouts (<3 accounts without mint evidence) and failed create_v2 transactions", async () => {
+    const { adaptWebhookPayloadItem } = await import(
+      "@/lib/services/helius-webhook-adapter"
+    );
+
+    const createV2DiscOnly = bs58.encode(
+      Buffer.from([0xd6, 0x90, 0x4c, 0xec, 0x5f, 0x8b, 0x31, 0xb4]),
+    );
+
+    // Malformed: only 1 account in instruction and no tokenTransfers/accountData
+    const malformed = await adaptWebhookPayloadItem({
+      signature: "7zMalformedV2Sig111111111111111111111111",
+      type: "CREATE",
+      source: "PUMP_FUN",
+      timestamp: 1797240500,
+      transactionError: null,
+      instructions: [
+        {
+          programId: PUMP_PROGRAM,
+          data: createV2DiscOnly,
+          accounts: [MINT_1],
+        },
+      ],
+    });
+    expect(malformed.kind).toBe("invalid");
+
+    // Failed on-chain transaction
+    const failed = await adaptWebhookPayloadItem({
+      signature: "7zFailedV2Sig111111111111111111111111111",
+      type: "CREATE",
+      source: "PUMP_FUN",
+      timestamp: 1797240500,
+      transactionError: { InstructionError: [0, { Custom: 1 }] },
+      instructions: [
+        {
+          programId: PUMP_PROGRAM,
+          data: createV2DiscOnly,
+          accounts: [MINT_1, "TSLvdd1pWpHVjahSpsvCXUbgwsL3JAcvokwaKt1eokM", "FTjnCQQKm6oVE2h8zsbfK6Ur1uAJBtt1TVMdZQmFwbvQ"],
+        },
+      ],
+    });
+    expect(failed.kind).toBe("ignored");
+  });
 });
