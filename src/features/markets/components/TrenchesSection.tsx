@@ -69,6 +69,9 @@ function formatUsd(v: number | null): string {
   })}`;
 }
 
+const TRENCHES_POLL_INTERVAL_MS = 20_000;
+const TRENCHES_STALE_TIME_MS = 15_000;
+
 export function TrenchesSection({
   isAuthenticated,
   watchlistByCanonical,
@@ -102,14 +105,17 @@ export function TrenchesSection({
         kind: "spot",
         sort: "volume",
         limit: "30",
+        sync: "false",
       });
       if (search.trim()) params.set("q", search.trim());
       const res = await fetch(`/api/markets/discover?${params.toString()}`);
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return (await res.json()) as TrenchesDiscoverResponse;
     },
-    staleTime: 60_000,
-    refetchOnWindowFocus: false,
+    staleTime: TRENCHES_STALE_TIME_MS,
+    refetchInterval: TRENCHES_POLL_INTERVAL_MS,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
   });
 
   const { data: mintDetail, isLoading: loadingMint } =
