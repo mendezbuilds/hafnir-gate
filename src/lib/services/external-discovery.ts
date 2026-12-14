@@ -72,6 +72,7 @@ export interface PumpFunCurveCandidate {
   address: string;
   firstDiscoveredAt: Date | string | number;
   lastMarketDataUpdatedAt: Date | string | number | null;
+  priceUsd?: number | null;
   lastCurveAttemptAt?: Date | string | number | null;
   curveFailureCount?: number | null;
   volume24hUsd?: number | null;
@@ -158,7 +159,8 @@ export function selectPumpFunCurveBatch<T extends PumpFunCurveCandidate>(
 
     const discoveredMs = toTimestampMs(item.firstDiscoveredAt) ?? 0;
     const updatedMs = toTimestampMs(item.lastMarketDataUpdatedAt);
-    if (updatedMs === null) {
+    const isUnenriched = updatedMs === null || item.priceUsd === null;
+    if (isUnenriched) {
       if (nowMs - discoveredMs <= NEW_DISCOVERY_PRIORITY_WINDOW_MS) {
         freshUnenriched.push(item);
       } else {

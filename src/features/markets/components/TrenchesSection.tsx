@@ -1236,11 +1236,7 @@ export function TrenchesSection({
                                     <span>Dump</span>
                                   </button>
                                 </div>
-                              ) : (
-                                <span className="text-[10px] text-[#8fa3ae]">
-                                  Curve · View Only
-                                </span>
-                              )}
+                              ) : null}
                               <button
                                 type="button"
                                 onClick={() => openTokenInspector(asset)}
@@ -1389,11 +1385,7 @@ export function TrenchesSection({
                             <span>Dump</span>
                           </button>
                         </div>
-                      ) : (
-                        <span className="text-[11px] text-[#8fa3ae]">
-                          Bonding Curve · View Only
-                        </span>
-                      )}
+                      ) : null}
                       <button
                         type="button"
                         onClick={() => openTokenInspector(asset)}

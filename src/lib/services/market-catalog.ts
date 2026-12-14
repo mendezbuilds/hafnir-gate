@@ -263,8 +263,7 @@ export async function upsertMarketAsset(
     parsed.marketCapUsd != null ||
     parsed.liquidityUsd != null ||
     parsed.volume24hUsd != null ||
-    parsed.change24hPct != null ||
-    parsed.bondingCurveProgressPct != null;
+    parsed.change24hPct != null;
 
   let existing = await db.query.marketAsset.findFirst({
     where: and(
@@ -742,7 +741,15 @@ export async function listPumpFunCurveEnrichmentCandidates(options?: {
     db
       .select()
       .from(marketAsset)
-      .where(and(baseWhere, isNull(marketAsset.lastMarketDataUpdatedAt)))
+      .where(
+        and(
+          baseWhere,
+          or(
+            isNull(marketAsset.priceUsd),
+            isNull(marketAsset.lastMarketDataUpdatedAt),
+          )!,
+        ),
+      )
       .orderBy(
         sql`${marketAsset.lastCurveAttemptAt} ASC NULLS FIRST`,
         desc(marketAsset.firstDiscoveredAt),
@@ -751,7 +758,13 @@ export async function listPumpFunCurveEnrichmentCandidates(options?: {
     db
       .select()
       .from(marketAsset)
-      .where(and(baseWhere, isNotNull(marketAsset.lastMarketDataUpdatedAt)))
+      .where(
+        and(
+          baseWhere,
+          isNotNull(marketAsset.priceUsd),
+          isNotNull(marketAsset.lastMarketDataUpdatedAt),
+        ),
+      )
       .orderBy(
         sql`${marketAsset.lastMarketDataUpdatedAt} ASC`,
         desc(marketAsset.firstDiscoveredAt),

@@ -818,4 +818,350 @@ describe("Trenches Dynamic Refresh Improvements", () => {
       mixedBatch.filter((b) => b.lastMarketDataUpdatedAt !== null).length,
     ).toBeGreaterThanOrEqual(18);
   });
+
+  it("selects newly webhook-ingested tokens (priceUsd: null) immediately even behind 5,000+ older unenriched records while preserving backoff and enriched rotation", () => {
+    const nowMs = 1_750_000_000_000;
+
+    // 5,000 older unenriched records (some with stale webhook timestamps, some in backoff)
+    const older5000: PumpFunCurveCandidate[] = Array.from(
+      { length: 5000 },
+      (_, i) => ({
+        address: `Old${String(i).padStart(4, "0")}1111111111111111111111111111111111`,
+        firstDiscoveredAt: new Date(nowMs - (30 + i) * 60_000),
+        lastMarketDataUpdatedAt: i % 2 === 0 ? new Date(nowMs - (30 + i) * 60_000) : null,
+        priceUsd: null,
+        lastCurveAttemptAt: i < 20 ? new Date(nowMs - 30_000) : null,
+        curveFailureCount: i < 20 ? 1 : 0, // first 20 in 2m backoff
+      }),
+    );
+
+    // 30 previously enriched Bonding tokens
+    const enriched30: PumpFunCurveCandidate[] = Array.from(
+      { length: 30 },
+      (_, i) => ({
+        address: `Enr${String(i).padStart(2, "0")}111111111111111111111111111111111111`,
+        firstDiscoveredAt: new Date(nowMs - (120 + i) * 60_000),
+        lastMarketDataUpdatedAt: new Date(nowMs - (5 + i) * 60_000),
+        priceUsd: 0.0002,
+        lastCurveAttemptAt: new Date(nowMs - (5 + i) * 60_000),
+        curveFailureCount: 0,
+      }),
+    );
+
+    // 4 newly webhook-ingested tokens (priceUsd: null, even if lastMarketDataUpdatedAt was set)
+    const freshWebhooks: PumpFunCurveCandidate[] = Array.from(
+      { length: 4 },
+      (_, i) => ({
+        address: `USMS${String(i).padStart(2, "0")}1111111111111111111111111111111111`,
+        firstDiscoveredAt: new Date(nowMs - i * 10_000),
+        lastMarketDataUpdatedAt: new Date(nowMs - i * 10_000),
+        priceUsd: null,
+        lastCurveAttemptAt: null,
+        curveFailureCount: 0,
+      }),
+    );
+
+    const batch = selectPumpFunCurveBatch(
+      [...older5000, ...enriched30, ...freshWebhooks],
+      { maxBatchSize: 24, nowMs },
+    );
+
+    expect(batch).toHaveLength(24);
+    // All 4 newly discovered tokens are at the front of the batch
+    const first4 = batch.slice(0, 4).map((b) => b.address);
+    for (const fw of freshWebhooks) {
+      expect(first4).toContain(fw.address);
+    }
+    // Backed-off missing accounts are excluded
+    expect(
+      batch.some((b) => b.address.startsWith("Old000") && (b.curveFailureCount ?? 0) > 0),
+    ).toBe(false);
+    // Previously enriched tokens still receive fair slots alongside older unenriched
+    const enrichedSelected = batch.filter((b) => typeof b.priceUsd === "number");
+    expect(enrichedSelected.length).toBeGreaterThanOrEqual(14);
+  });
+
+  it("upsertMarketAsset does not mark lastMarketDataUpdatedAt on progress-only (null-price) updates, preserves graduated updates, and resets failure count on curve decode", async () => {
+    const insertedRows: Array<Record<string, unknown>> = [];
+    const updatedSets: Array<Record<string, unknown>> = [];
+
+    const mockDb = {
+      query: {
+        marketAsset: {
+          findFirst: vi.fn(async () => undefined),
+        },
+      },
+      insert: vi.fn(() => ({
+        values: vi.fn((vals: Record<string, unknown>) => {
+          insertedRows.push(vals);
+          return {
+            onConflictDoNothing: vi.fn(() => ({
+              returning: vi.fn(async () => [{ id: "asset_1", ...vals }]),
+            })),
+          };
+        }),
+      })),
+      update: vi.fn(() => ({
+        set: vi.fn((vals: Record<string, unknown>) => {
+          updatedSets.push(vals);
+          return {
+            where: vi.fn(() => ({
+              returning: vi.fn(async () => [{ id: "asset_1", ...vals }]),
+            })),
+          };
+        }),
+      })),
+    };
+
+    vi.doMock("@/lib/db", () => ({
+      getDb: () => mockDb,
+    }));
+
+    const { upsertMarketAsset } = await import("@/lib/services/market-catalog");
+    const observedAt = new Date("2026-12-14T14:00:00.000Z");
+
+    // 1. Webhook / progress-only insert (price/liq/vol all null, progress=0) -> lastMarketDataUpdatedAt stays null
+    await upsertMarketAsset({
+      network: "solana",
+      address: "HcnBGGqaDgLVN5qpjvjt7GXw7TvQVXCQsWzmkMvdpump",
+      name: "USMS",
+      symbol: "USMS",
+      origin: "pumpfun",
+      launchPlatform: "pumpfun",
+      priceUsd: null,
+      liquidityUsd: null,
+      volume24hUsd: null,
+      bondingCurveProgressPct: 0,
+      graduated: false,
+      observedAt,
+    });
+    expect(insertedRows[0]?.lastMarketDataUpdatedAt).toBeNull();
+
+    // 2. Graduated token insert with real price/liquidity -> lastMarketDataUpdatedAt is set
+    await upsertMarketAsset({
+      network: "solana",
+      address: "So11111111111111111111111111111111111111112",
+      name: "Graduated Token",
+      symbol: "GRAD",
+      origin: "raydium",
+      launchPlatform: "raydium",
+      priceUsd: 0.42,
+      marketCapUsd: null,
+      liquidityUsd: 100_000,
+      volume24hUsd: 50_000,
+      graduated: true,
+      observedAt,
+    });
+    expect(insertedRows[1]?.lastMarketDataUpdatedAt).toEqual(observedAt);
+    expect(insertedRows[1]?.marketCapUsd).toBeNull();
+
+    // 3. Successful curve decode persists priceUsd and resets curveFailureCount to 0
+    await upsertMarketAsset({
+      network: "solana",
+      address: "HcnBGGqaDgLVN5qpjvjt7GXw7TvQVXCQsWzmkMvdpump",
+      name: "USMS",
+      symbol: "USMS",
+      origin: "pumpfun",
+      launchPlatform: "pumpfun",
+      priceUsd: 0.0000005,
+      bondingCurveProgressPct: 3.04,
+      graduated: false,
+      observedAt,
+      lastCurveAttemptAt: observedAt,
+      curveFailureCount: 0,
+    });
+    expect(insertedRows[2]?.priceUsd).toBe(0.0000005);
+    expect(insertedRows[2]?.lastMarketDataUpdatedAt).toEqual(observedAt);
+    expect(insertedRows[2]?.curveFailureCount).toBe(0);
+  });
+
+  it("TrenchesSection does not render obsolete Curve · View Only or Bonding Curve · View Only labels", async () => {
+    vi.doMock("@solana/wallet-adapter-react", () => ({
+      useConnection: () => ({ connection: {} }),
+      useWallet: () => ({ publicKey: null, connected: false }),
+    }));
+
+    const newLaunch = makeSpotAsset({
+      symbol: "USMS",
+      name: "USMS",
+      priceUsd: 0.000001,
+      graduated: false,
+    });
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/markets/discover")) {
+          return {
+            ok: true,
+            json: async () => ({
+              spotAssets: [],
+              providerStatus: { solana: { status: "live", reason: null } },
+              fetchedAt: Date.now(),
+            }),
+          };
+        }
+        if (url.startsWith("/api/markets/catalog")) {
+          return {
+            ok: true,
+            json: async () => ({
+              page: 1,
+              limit: 24,
+              total: 1,
+              items: [newLaunch],
+              records: [
+                {
+                  canonicalId: newLaunch.canonicalId,
+                  firstDiscoveredAt: new Date().toISOString(),
+                },
+              ],
+            }),
+          };
+        }
+        return { ok: true, json: async () => ({ ok: true, skippedCooldown: true }) };
+      }),
+    );
+
+    const { TrenchesSection } = await import(
+      "@/features/markets/components/TrenchesSection"
+    );
+    const qc = new QueryClient({ defaultOptions: { queries: { retry: false } } });
+    const { container } = render(
+      React.createElement(
+        QueryClientProvider,
+        { client: qc },
+        React.createElement(TrenchesSection, {
+          isAuthenticated: false,
+          watchlistByCanonical: new Map(),
+          onSelectInstrument: vi.fn(),
+          onToggleWatchlist: vi.fn(),
+        }),
+      ),
+    );
+
+    await act(async () => {
+      await Promise.resolve();
+    });
+
+    expect(container.textContent).not.toContain("Curve · View Only");
+    expect(container.textContent).not.toContain("Bonding Curve · View Only");
+  });
+
+  it("listPumpFunCurveEnrichmentCandidates compiles and executes separate Drizzle SQL queries for unenriched and enriched slices", async () => {
+    const { drizzle } = await import("drizzle-orm/neon-http");
+    const schema = await import("@/lib/db/schema");
+
+    const capturedQueries: Array<{ sql: string; params: unknown[] }> = [];
+    const makeSnakeRow = (idx: number, isEnriched: boolean): Record<string, unknown> => ({
+      id: `id_${isEnriched ? "enr" : "un"}_${idx}`,
+      network: "solana",
+      address: `${isEnriched ? "Enr" : "Un"}${String(idx).padStart(2, "0")}11111111111111111111111111111111111111`,
+      address_normalized: `${isEnriched ? "Enr" : "Un"}${String(idx).padStart(2, "0")}11111111111111111111111111111111111111`,
+      canonical_id: `spot:solana:${isEnriched ? "Enr" : "Un"}${idx}`,
+      name: `Token ${idx}`,
+      symbol: `TK${idx}`,
+      decimals: 6,
+      logo_url: null,
+      metadata_uri: null,
+      origin: "pumpfun",
+      launch_platform: "pumpfun",
+      mint_authority: null,
+      freeze_authority: null,
+      verification_status: "discovered",
+      risk_status: "unassessed",
+      tradability_status: "unverified",
+      price_usd: isEnriched ? 0.0001 : null,
+      market_cap_usd: null,
+      liquidity_usd: null,
+      volume_24h_usd: null,
+      change_24h_pct: null,
+      bonding_curve_progress_pct: isEnriched ? 10 : 0,
+      graduated: false,
+      primary_pool_address: null,
+      provider_source: "Verified Webhook",
+      token_created_at: null,
+      first_discovered_at: "2026-12-14T14:00:00.000Z",
+      last_metadata_updated_at: null,
+      last_market_data_updated_at: isEnriched
+        ? "2026-12-14T13:50:00.000Z"
+        : null,
+      last_curve_attempt_at: null,
+      curve_failure_count: 0,
+      is_active: true,
+      created_at: "2026-12-14T14:00:00.000Z",
+      updated_at: "2026-12-14T14:00:00.000Z",
+    });
+
+    const executeMockQuery = async (queryText: string, params: unknown[] = []) => {
+      capturedQueries.push({ sql: queryText, params });
+      const isUnenrichedQuery = queryText.toLowerCase().includes("is null");
+      const selectMatch = queryText.match(/^select\s+(.+?)\s+from\s+/i);
+      const cols = (selectMatch?.[1] ?? "")
+        .split(",")
+        .map((c) => c.trim().replace(/^"|"$/g, ""));
+      const rows = Array.from({ length: 60 }, (_, i) => {
+        const record = makeSnakeRow(i, !isUnenrichedQuery);
+        return cols.map((c) => record[c]);
+      });
+      return { rows, rowCount: rows.length, fields: [] };
+    };
+
+    const mockClient = Object.assign(executeMockQuery, {
+      query: executeMockQuery,
+    });
+
+    const realDrizzleDb = drizzle(
+      mockClient as unknown as ReturnType<
+        typeof import("@neondatabase/serverless").neon
+      >,
+      { schema },
+    );
+
+    vi.doMock("@/lib/db", () => ({
+      getDb: () => realDrizzleDb,
+    }));
+
+    const { listPumpFunCurveEnrichmentCandidates } = await import(
+      "@/lib/services/market-catalog"
+    );
+
+    const result = await listPumpFunCurveEnrichmentCandidates();
+
+    expect(capturedQueries).toHaveLength(2);
+
+    const unenrichedQuery = capturedQueries.find((q) =>
+      q.sql.toLowerCase().includes("is null"),
+    )!;
+    const enrichedQuery = capturedQueries.find((q) =>
+      q.sql.toLowerCase().includes("is not null"),
+    )!;
+    expect(unenrichedQuery).toBeDefined();
+    expect(enrichedQuery).toBeDefined();
+
+    // 1. Verify unenriched Drizzle SQL predicates, ordering, and LIMIT 60
+    const unSql = unenrichedQuery.sql.toLowerCase();
+    expect(unSql).toContain('"price_usd" is null or');
+    expect(unSql).toContain('"last_market_data_updated_at" is null');
+    expect(unSql).toContain(
+      'order by "market_asset"."last_curve_attempt_at" asc nulls first, "market_asset"."first_discovered_at" desc',
+    );
+    expect(unSql).toContain("limit $");
+    expect(unenrichedQuery.params[unenrichedQuery.params.length - 1]).toBe(60);
+
+    // 2. Verify enriched Drizzle SQL predicates, ordering, and LIMIT 60
+    const enSql = enrichedQuery.sql.toLowerCase();
+    expect(enSql).toContain('"price_usd" is not null and');
+    expect(enSql).toContain('"last_market_data_updated_at" is not null');
+    expect(enSql).toContain(
+      'order by "market_asset"."last_market_data_updated_at" asc, "market_asset"."first_discovered_at" desc',
+    );
+    expect(enSql).toContain("limit $");
+    expect(enrichedQuery.params[enrichedQuery.params.length - 1]).toBe(60);
+
+    // 3. Verify both 60-row slices remain separate (total 120: 60 unenriched + 60 enriched)
+    expect(result).toHaveLength(120);
+    expect(result.filter((r) => r.priceUsd === null)).toHaveLength(60);
+    expect(result.filter((r) => r.priceUsd !== null)).toHaveLength(60);
+  });
 });
