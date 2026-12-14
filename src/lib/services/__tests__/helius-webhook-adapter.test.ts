@@ -1340,4 +1340,334 @@ describe("Stage 2 & 2.1: Helius Ingestion Adapter, Security & Classification", (
     });
     expect(failed.kind).toBe("ignored");
   });
+
+  it("16. extracts create_v2 mint from ix.accounts[0] when events.data, tokenTransfers, and accountData are empty, including innerInstruction and UNKNOWN type/source", async () => {
+    const { adaptWebhookPayloadItem } = await import(
+      "@/lib/services/helius-webhook-adapter"
+    );
+
+    const encodeStr = (s: string) => {
+      const b = Buffer.from(s, "utf8");
+      const len = Buffer.alloc(4);
+      len.writeUInt32LE(b.length, 0);
+      return Buffer.concat([len, b]);
+    };
+    const createV2Data = bs58.encode(
+      Buffer.concat([
+        Buffer.from([0xd6, 0x90, 0x4c, 0xec, 0x5f, 0x8b, 0x31, 0xb4]),
+        encodeStr("Inner V2"),
+        encodeStr("IV2"),
+        encodeStr("https://cdn.example.com/inner-v2.json"),
+      ]),
+    );
+
+    // Top-level create_v2 with empty events/tokenTransfers/accountData and UNKNOWN type/source
+    const topLevelRes = await adaptWebhookPayloadItem(
+      {
+        signature: "9zUnknownTopV2Sig111111111111111111111111",
+        type: "UNKNOWN",
+        source: "UNKNOWN",
+        timestamp: 1797240600,
+        transactionError: null,
+        tokenTransfers: [],
+        accountData: [],
+        instructions: [
+          {
+            programId: PUMP_PROGRAM,
+            data: createV2Data,
+            accounts: [
+              MINT_1,
+              "TSLvdd1pWpHVjahSpsvCXUbgwsL3JAcvokwaKt1eokM",
+              BONDING_CURVE_1,
+            ],
+            innerInstructions: [],
+          },
+        ],
+        events: {},
+      },
+      { skipMetadataFetch: true },
+    );
+
+    expect(topLevelRes.kind).toBe("normalized");
+    if (topLevelRes.kind === "normalized") {
+      expect(topLevelRes.event.token.address).toBe(MINT_1);
+      expect(topLevelRes.event.token.name).toBe("Inner V2");
+      expect(topLevelRes.event.token.symbol).toBe("IV2");
+      expect(topLevelRes.event.token.metadataUri).toBe(
+        "https://cdn.example.com/inner-v2.json",
+      );
+    }
+
+    // Inner-instruction create_v2 (CPI) with UNKNOWN type/source and no other mint evidence
+    const innerRes = await adaptWebhookPayloadItem(
+      {
+        signature: "9zUnknownInnerV2Sig1111111111111111111111",
+        type: "UNKNOWN",
+        source: "UNKNOWN",
+        timestamp: 1797240601,
+        transactionError: null,
+        tokenTransfers: [],
+        accountData: [],
+        instructions: [
+          {
+            programId: "11111111111111111111111111111111",
+            data: "",
+            accounts: [],
+            innerInstructions: [
+              {
+                programId: PUMP_PROGRAM,
+                data: createV2Data,
+                accounts: [
+                  MINT_2,
+                  "TSLvdd1pWpHVjahSpsvCXUbgwsL3JAcvokwaKt1eokM",
+                  BONDING_CURVE_1,
+                ],
+              },
+            ],
+          },
+        ],
+        events: {},
+      },
+      { skipMetadataFetch: true },
+    );
+
+    expect(innerRes.kind).toBe("normalized");
+    if (innerRes.kind === "normalized") {
+      expect(innerRes.event.token.address).toBe(MINT_2);
+      expect(innerRes.event.token.name).toBe("Inner V2");
+      expect(innerRes.event.token.symbol).toBe("IV2");
+    }
+  });
+
+  it("17. handles Borsh edge cases (truncated prefix, length > 1024, out-of-bounds length, invalid UTF-8, malformed base58) without blocking off-chain enrichment", async () => {
+    mockNetworkTransport({
+      onRequest: () => ({
+        statusCode: 200,
+        headers: { "content-type": "application/json" },
+        chunks: [
+          Buffer.from(
+            JSON.stringify({
+              name: "Recovered Offchain Name",
+              symbol: "REC",
+              image: "https://cdn.example.com/recovered.png",
+            }),
+          ),
+        ],
+      }),
+    });
+
+    const { adaptWebhookPayloadItem } = await import(
+      "@/lib/services/helius-webhook-adapter"
+    );
+
+    const disc = Buffer.from([0xd6, 0x90, 0x4c, 0xec, 0x5f, 0x8b, 0x31, 0xb4]);
+    const encodeStr = (b: Buffer) => {
+      const len = Buffer.alloc(4);
+      len.writeUInt32LE(b.length, 0);
+      return Buffer.concat([len, b]);
+    };
+    const makeLen = (n: number) => {
+      const b = Buffer.alloc(4);
+      b.writeUInt32LE(n, 0);
+      return b;
+    };
+
+    const makeRawCreateV2 = (dataBase58: string, sigSuffix: string) => ({
+      blockTime: 1797240700,
+      slot: 481000010,
+      meta: {
+        err: null,
+        postTokenBalances: [{ mint: MINT_1, uiTokenAmount: { decimals: 6 } }],
+      },
+      transaction: {
+        signatures: [`8zBorshEdgeSig${sigSuffix}11111111111111111111`],
+        message: {
+          accountKeys: [
+            MINT_1,
+            "TSLvdd1pWpHVjahSpsvCXUbgwsL3JAcvokwaKt1eokM",
+            BONDING_CURVE_1,
+            PUMP_PROGRAM,
+          ],
+          instructions: [
+            {
+              programIdIndex: 3,
+              accounts: [0, 1, 2],
+              data: dataBase58,
+            },
+          ],
+        },
+      },
+    });
+
+    // 1) Truncated Borsh length prefix (only 2 bytes after discriminator)
+    const truncatedPrefix = bs58.encode(
+      Buffer.concat([disc, Buffer.from([0x05, 0x00])]),
+    );
+    const r1 = await adaptWebhookPayloadItem(makeRawCreateV2(truncatedPrefix, "1"));
+    expect(r1.kind).toBe("normalized");
+    if (r1.kind === "normalized") {
+      expect(r1.event.token.name).toBe("Unknown Token");
+      expect(r1.event.token.symbol).toBe("UNKNOWN");
+      expect(r1.event.token.metadataUri).toBeNull();
+    }
+
+    // 2) Borsh string length > 1024
+    const lenTooLarge = bs58.encode(
+      Buffer.concat([disc, makeLen(1025), Buffer.alloc(1025, 0x41)]),
+    );
+    const r2 = await adaptWebhookPayloadItem(makeRawCreateV2(lenTooLarge, "2"));
+    expect(r2.kind).toBe("normalized");
+    if (r2.kind === "normalized") {
+      expect(r2.event.token.name).toBe("Unknown Token");
+      expect(r2.event.token.symbol).toBe("UNKNOWN");
+    }
+
+    // 3) Borsh string extending beyond available instruction data
+    const outOfBounds = bs58.encode(
+      Buffer.concat([disc, makeLen(50), Buffer.from("short")]),
+    );
+    const r3 = await adaptWebhookPayloadItem(makeRawCreateV2(outOfBounds, "3"));
+    expect(r3.kind).toBe("normalized");
+    if (r3.kind === "normalized") {
+      expect(r3.event.token.name).toBe("Unknown Token");
+      expect(r3.event.token.symbol).toBe("UNKNOWN");
+    }
+
+    // 4) Invalid UTF-8 in Raw mode -> rejected (no U+FFFD), falls back to Unknown Token
+    const invalidUtf8Only = bs58.encode(
+      Buffer.concat([
+        disc,
+        encodeStr(Buffer.from([0xff, 0xfe, 0x80])),
+        encodeStr(Buffer.from([0xc3, 0x28])),
+        encodeStr(Buffer.from([0xe0, 0xa0, 0x20])),
+      ]),
+    );
+    const r4 = await adaptWebhookPayloadItem(makeRawCreateV2(invalidUtf8Only, "4"));
+    expect(r4.kind).toBe("normalized");
+    if (r4.kind === "normalized") {
+      expect(r4.event.token.name).toBe("Unknown Token");
+      expect(r4.event.token.symbol).toBe("UNKNOWN");
+      expect(r4.event.token.metadataUri).toBeNull();
+    }
+
+    // 5) Invalid UTF-8 in name/symbol with valid URI in Enhanced mode -> off-chain enrichment still succeeds
+    const invalidNameValidUri = bs58.encode(
+      Buffer.concat([
+        disc,
+        encodeStr(Buffer.from([0xff, 0xfe, 0x80])),
+        encodeStr(Buffer.from([0xc3, 0x28])),
+        encodeStr(Buffer.from("https://cdn.example.com/meta.json", "utf8")),
+      ]),
+    );
+    const r5 = await adaptWebhookPayloadItem({
+      signature: "8zInvalidUtf8EnhancedSig11111111111111111",
+      type: "CREATE",
+      source: "PUMP_FUN",
+      timestamp: 1797240705,
+      transactionError: null,
+      instructions: [
+        {
+          programId: PUMP_PROGRAM,
+          data: invalidNameValidUri,
+          accounts: [
+            MINT_1,
+            "TSLvdd1pWpHVjahSpsvCXUbgwsL3JAcvokwaKt1eokM",
+            BONDING_CURVE_1,
+          ],
+        },
+      ],
+      events: {},
+    });
+    expect(r5.kind).toBe("normalized");
+    if (r5.kind === "normalized") {
+      expect(r5.event.token.name).toBe("Recovered Offchain Name");
+      expect(r5.event.token.symbol).toBe("REC");
+      expect(r5.event.token.logoUrl).toBe("https://cdn.example.com/recovered.png");
+    }
+
+    // 6) Malformed base58 instruction data -> safely ignored without throwing
+    const r6 = await adaptWebhookPayloadItem({
+      signature: "8zMalformedBase58Sig111111111111111111111",
+      type: "SWAP",
+      source: "PUMP_FUN",
+      timestamp: 1797240706,
+      transactionError: null,
+      instructions: [
+        {
+          programId: PUMP_PROGRAM,
+          data: "0OIl_invalid_base58!!!",
+          accounts: [
+            MINT_1,
+            "TSLvdd1pWpHVjahSpsvCXUbgwsL3JAcvokwaKt1eokM",
+            BONDING_CURVE_1,
+          ],
+        },
+      ],
+      events: {},
+    });
+    expect(r6.kind).toBe("ignored");
+  });
+
+  it("18. rejects Raw failed transactions and Raw create_v2 layouts with <3 accounts and no postTokenBalances", async () => {
+    const { adaptWebhookPayloadItem } = await import(
+      "@/lib/services/helius-webhook-adapter"
+    );
+
+    const createV2DiscOnly = bs58.encode(
+      Buffer.from([0xd6, 0x90, 0x4c, 0xec, 0x5f, 0x8b, 0x31, 0xb4]),
+    );
+
+    // Raw failed transaction
+    const rawFailed = await adaptWebhookPayloadItem({
+      blockTime: 1797240800,
+      slot: 481000020,
+      meta: {
+        err: { InstructionError: [0, { Custom: 1 }] },
+        postTokenBalances: [{ mint: MINT_1, uiTokenAmount: { decimals: 6 } }],
+      },
+      transaction: {
+        signatures: ["8zRawFailedV2Sig111111111111111111111111"],
+        message: {
+          accountKeys: [
+            MINT_1,
+            "TSLvdd1pWpHVjahSpsvCXUbgwsL3JAcvokwaKt1eokM",
+            BONDING_CURVE_1,
+            PUMP_PROGRAM,
+          ],
+          instructions: [
+            {
+              programIdIndex: 3,
+              accounts: [0, 1, 2],
+              data: createV2DiscOnly,
+            },
+          ],
+        },
+      },
+    });
+    expect(rawFailed.kind).toBe("ignored");
+
+    // Raw create_v2 with < 3 accounts and no postTokenBalances
+    const rawMalformed = await adaptWebhookPayloadItem({
+      blockTime: 1797240801,
+      slot: 481000021,
+      meta: {
+        err: null,
+        postTokenBalances: [],
+      },
+      transaction: {
+        signatures: ["8zRawMalformedV2Sig111111111111111111111"],
+        message: {
+          accountKeys: [MINT_1, PUMP_PROGRAM],
+          instructions: [
+            {
+              programIdIndex: 1,
+              accounts: [0],
+              data: createV2DiscOnly,
+            },
+          ],
+        },
+      },
+    });
+    expect(rawMalformed.kind).toBe("invalid");
+  });
 });

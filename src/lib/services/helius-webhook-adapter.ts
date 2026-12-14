@@ -269,6 +269,8 @@ function hasPumpFunCreateDiscriminator(dataBase58: string | null | undefined): b
   return getPumpFunCreateInstructionKind(dataBase58) !== null;
 }
 
+const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
+
 function decodePumpFunCreateInstructionArgs(dataBase58: string | null | undefined): {
   name: string | null;
   symbol: string | null;
@@ -277,33 +279,42 @@ function decodePumpFunCreateInstructionArgs(dataBase58: string | null | undefine
   if (!dataBase58) return null;
   try {
     const decoded = bs58.decode(dataBase58.trim());
-    if (!getPumpFunCreateInstructionKind(dataBase58) || decoded.length <= 8) {
+    const isCreate =
+      matchesDiscriminator(decoded, PUMP_FUN_CREATE_DISCRIMINATOR) ||
+      matchesDiscriminator(decoded, PUMP_FUN_CREATE_V2_DISCRIMINATOR);
+    if (!isCreate || decoded.length <= 8) {
       return null;
     }
 
     const buf = Buffer.from(decoded);
     let offset = 8;
-    const readBorshString = (): string | null => {
-      if (offset + 4 > buf.length) return null;
+    const readBorshString = (): { validFraming: boolean; value: string | null } => {
+      if (offset + 4 > buf.length) return { validFraming: false, value: null };
       const len = buf.readUInt32LE(offset);
       offset += 4;
-      if (len > 1024 || offset + len > buf.length) return null;
-      const value = buf.subarray(offset, offset + len).toString("utf8");
+      if (len > 1024 || offset + len > buf.length) {
+        return { validFraming: false, value: null };
+      }
+      const slice = buf.subarray(offset, offset + len);
       offset += len;
-      return value;
+      try {
+        return { validFraming: true, value: STRICT_UTF8_DECODER.decode(slice) };
+      } catch {
+        return { validFraming: true, value: null };
+      }
     };
 
     const rawName = readBorshString();
+    if (!rawName.validFraming) return null;
     const rawSymbol = readBorshString();
+    if (!rawSymbol.validFraming) return null;
     const rawUri = readBorshString();
-    if (rawName === null || rawSymbol === null || rawUri === null) {
-      return null;
-    }
+    if (!rawUri.validFraming) return null;
 
     return {
-      name: sanitizeTokenText(rawName, MAX_NAME_LENGTH),
-      symbol: sanitizeTokenText(rawSymbol, MAX_SYMBOL_LENGTH),
-      uri: sanitizeMetadataUri(rawUri),
+      name: sanitizeTokenText(rawName.value, MAX_NAME_LENGTH),
+      symbol: sanitizeTokenText(rawSymbol.value, MAX_SYMBOL_LENGTH),
+      uri: sanitizeMetadataUri(rawUri.value),
     };
   } catch {
     return null;
