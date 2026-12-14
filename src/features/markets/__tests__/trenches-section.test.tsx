@@ -1,17 +1,19 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen } from "@testing-library/react";
+import { act, fireEvent, render, screen, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { TrenchesSection } from "@/features/markets/components/TrenchesSection";
 import type { SpotAsset } from "@/lib/market-engine";
 
+let mockWalletState = {
+  publicKey: null as { toBase58: () => string } | null,
+  connected: false,
+  connecting: false,
+  signTransaction: undefined as unknown,
+  sendTransaction: undefined as unknown,
+};
+
 vi.mock("@solana/wallet-adapter-react", () => ({
-  useWallet: () => ({
-    publicKey: null,
-    connected: false,
-    connecting: false,
-    signTransaction: undefined,
-    sendTransaction: undefined,
-  }),
+  useWallet: () => mockWalletState,
   useConnection: () => ({
     connection: {},
   }),
@@ -52,7 +54,7 @@ function makeSolanaSpot(
   };
 }
 
-function renderTrenches() {
+function renderTrenches(isAuthenticated = false) {
   const qc = new QueryClient({
     defaultOptions: {
       queries: {
@@ -63,7 +65,7 @@ function renderTrenches() {
   return render(
     <QueryClientProvider client={qc}>
       <TrenchesSection
-        isAuthenticated={false}
+        isAuthenticated={isAuthenticated}
         watchlistByCanonical={new Map()}
         onSelectInstrument={vi.fn()}
         onToggleWatchlist={vi.fn()}
@@ -75,6 +77,13 @@ function renderTrenches() {
 describe("TrenchesSection automatic discovery refresh", () => {
   beforeEach(() => {
     vi.useFakeTimers();
+    mockWalletState = {
+      publicKey: null,
+      connected: false,
+      connecting: false,
+      signTransaction: undefined,
+      sendTransaction: undefined,
+    };
     Object.defineProperty(document, "visibilityState", {
       configurable: true,
       get: () => "visible",
@@ -280,5 +289,136 @@ describe("TrenchesSection automatic discovery refresh", () => {
     const searchUrl = discoverUrls[1]!;
     expect(searchUrl).toContain("q=pump");
     expect(searchUrl).toContain("sync=false");
+  });
+
+  it("handles New (unsupported curve), Post-Graduated (SNIPE/DUMP), and Graduated (SNIPE/DUMP + quote) lifecycles in-place", async () => {
+    const newCurveAsset = makeSolanaSpot({
+      address: "MintCurveNew1111111111111111111111111111111",
+      symbol: "NEWCRV",
+      name: "New Curve Token",
+      dexId: "pump-fun",
+      graduated: false,
+      liquidityUsd: 4_200,
+    });
+    const postGradAsset = makeSolanaSpot({
+      address: "MintPostGrad2222222222222222222222222222222",
+      symbol: "POSTG",
+      name: "Post Grad Token",
+      dexId: "pumpswap",
+      primaryPoolAddress: "PoolPostGrad111111111111111111111111111111",
+      graduated: true,
+      bondingCurve: null,
+      liquidityUsd: 45_000,
+    });
+    const gradOnlyAsset = makeSolanaSpot({
+      address: "MintGradOnly3333333333333333333333333333333",
+      symbol: "GRAD1",
+      name: "Graduated Pool Token",
+      dexId: "pumpswap",
+      primaryPoolAddress: "PoolGradOnly111111111111111111111111111111",
+      graduated: true,
+      bondingCurve: null,
+      liquidityUsd: 8_000,
+    });
+
+    process.env.NEXT_PUBLIC_SOLANA_TRADING_ENABLED = "true";
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/markets/discover")) {
+        return {
+          ok: true,
+          json: async () => ({
+            ecosystem: "solana",
+            spotAssets: [newCurveAsset, postGradAsset, gradOnlyAsset],
+            providerStatus: { solana: null },
+            fetchedAt: 1797244800000,
+          }),
+        };
+      }
+      if (url === "/api/trade/status") {
+        return {
+          ok: true,
+          json: async () => ({ enabled: true, reason: null }),
+        };
+      }
+      if (url === "/api/trade/quote") {
+        return {
+          ok: true,
+          json: async () => ({
+            quote: {
+              inputMint: "So11111111111111111111111111111111111111112",
+              outputMint: gradOnlyAsset.address,
+              inputAmount: "500000000",
+              outputAmount: "125000000",
+              minOutputAmount: "123750000",
+              priceImpactPct: 0.42,
+              hafnirFeeAmount: "5000000",
+              estimatedNetworkFeeLamports: 15000,
+              routeLabels: ["PumpSwap"],
+            },
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderTrenches(true);
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    // 1. New (Bonding Curve): Details opens in-place panel with honest unsupported notice
+    fireEvent.click(screen.getByRole("tab", { name: /^New/i }));
+    const newCurveCard = screen.getByTestId("trenches-card-NEWCRV");
+    expect(within(newCurveCard).queryByRole("button", { name: /Snipe/i })).not.toBeInTheDocument();
+    expect(within(newCurveCard).queryByRole("button", { name: /Dump/i })).not.toBeInTheDocument();
+
+    fireEvent.click(within(newCurveCard).getByRole("button", { name: /Details/i }));
+    const panel = screen.getByTestId("trenches-trading-panel");
+    expect(within(panel).getByText("Bonding-Curve Execution Unavailable")).toBeInTheDocument();
+    expect(within(panel).getByText("Bonding-Curve Liquidity")).toBeInTheDocument();
+
+    // 2. Post-Graduated: SNIPE opens Buy mode, DUMP opens Sell mode (no immediate execution)
+    fireEvent.click(screen.getByRole("tab", { name: /Post-Graduated/i }));
+    fireEvent.click(screen.getAllByRole("button", { name: /Snipe/i })[0]!);
+    expect(within(panel).getByText("Post-Graduated")).toBeInTheDocument();
+    expect(within(panel).getByText("Post-Graduation Pool Liquidity")).toBeInTheDocument();
+    expect(within(panel).getByText("Jupiter Aggregator · Migrated Pool")).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: /Get Live Quote/i })).toBeInTheDocument();
+
+    // Disconnected wallet shows Connect Solana Wallet button
+    expect(within(panel).getByRole("button", { name: /Connect Solana Wallet/i })).toBeInTheDocument();
+
+    // Clicking Dump switches to Sell mode without auto-executing
+    fireEvent.click(screen.getAllByRole("button", { name: /Dump/i })[0]!);
+    expect(within(panel).getByText(/Sell POSTG/i)).toBeInTheDocument();
+
+    // 3. Graduated (connected wallet): SNIPE + Get Live Quote shows quote preview without auto-confirming
+    mockWalletState = {
+      publicKey: { toBase58: () => "21s4by28gz8f6a9v8x9a29z8f8a9v8x9a29z8f8a9v8x" },
+      connected: true,
+      connecting: false,
+      signTransaction: vi.fn(),
+      sendTransaction: vi.fn(),
+    };
+    fireEvent.click(screen.getByRole("tab", { name: /^Graduated/i }));
+    const gradSnipeButtons = screen.getAllByRole("button", { name: /Snipe/i });
+    fireEvent.click(gradSnipeButtons[gradSnipeButtons.length - 1]!);
+    expect(within(panel).getByText("Migrated Pool Liquidity")).toBeInTheDocument();
+
+    await act(async () => {
+      fireEvent.click(within(panel).getByRole("button", { name: /Get Live Quote/i }));
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    expect(within(panel).getByText("Estimated Output")).toBeInTheDocument();
+    expect(
+      fetchMock.mock.calls.some((c) => String(c[0]) === "/api/trade/quote"),
+    ).toBe(true);
+    expect(
+      fetchMock.mock.calls.some((c) => String(c[0]) === "/api/trade/prepare"),
+    ).toBe(false);
   });
 });

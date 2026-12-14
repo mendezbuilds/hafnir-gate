@@ -8,7 +8,10 @@ import {
   Flame,
   Loader2,
   Search,
+  ShieldAlert,
   SlidersHorizontal,
+  TrendingDown,
+  X,
   Zap,
 } from "lucide-react";
 import { useMemo, useState } from "react";
@@ -72,6 +75,71 @@ function formatUsd(v: number | null): string {
 const TRENCHES_POLL_INTERVAL_MS = 20_000;
 const TRENCHES_STALE_TIME_MS = 15_000;
 
+interface TrenchesLifecycleInfo {
+  stage: "new" | "post_graduated" | "graduated";
+  label: string;
+  badgeVariant: "silver" | "emerald" | "positive";
+  venueLabel: string;
+  liquidityLabel: string;
+  routeLabel: string;
+  executionSupported: boolean;
+}
+
+function getTrenchesLifecycleInfo(asset: SpotAsset): TrenchesLifecycleInfo {
+  const isGraduated = isConfirmedGraduatedSpotAsset(asset);
+  const isPostGraduated =
+    isGraduated &&
+    (asset.dexId === "raydium" ||
+      asset.dexId === "raydium_cpmm" ||
+      asset.dexId === "orca" ||
+      asset.dexId === "meteora" ||
+      (asset.dexId === "pumpswap" && (asset.liquidityUsd ?? 0) >= 25_000));
+
+  if (isPostGraduated) {
+    const venue =
+      asset.dexId === "pumpswap"
+        ? "Graduated · PumpSwap"
+        : (asset.dexId ?? "Solana AMM");
+    return {
+      stage: "post_graduated",
+      label: "Post-Graduated",
+      badgeVariant: "emerald",
+      venueLabel: venue,
+      liquidityLabel: "Post-Graduation Pool Liquidity",
+      routeLabel: "Jupiter Aggregator · Migrated Pool",
+      executionSupported: true,
+    };
+  }
+
+  if (isGraduated) {
+    const venue =
+      asset.dexId === "pumpswap"
+        ? "PumpSwap"
+        : (asset.dexId ?? "Migrated DEX");
+    return {
+      stage: "graduated",
+      label: asset.dexId === "pumpswap" ? "Graduated · PumpSwap" : "Graduated",
+      badgeVariant: "positive",
+      venueLabel: venue,
+      liquidityLabel: "Migrated Pool Liquidity",
+      routeLabel: "Jupiter Aggregator · Migrated Pool",
+      executionSupported: true,
+    };
+  }
+
+  return {
+    stage: "new",
+    label: "New · Bonding Curve",
+    badgeVariant: "silver",
+    venueLabel: asset.bondingCurve?.program
+      ? `${asset.bondingCurve.program} Curve`
+      : (asset.dexId ?? "Pump.fun Bonding Curve"),
+    liquidityLabel: "Bonding-Curve Liquidity",
+    routeLabel: "Bonding Curve (Execution Unsupported)",
+    executionSupported: false,
+  };
+}
+
 export function TrenchesSection({
   isAuthenticated,
   watchlistByCanonical,
@@ -95,6 +163,8 @@ export function TrenchesSection({
   const [mintInput, setMintInput] = useState("");
   const [inspectedMint, setInspectedMint] = useState<string | null>(null);
   const [inspectedAsset, setInspectedAsset] = useState<SpotAsset | null>(null);
+  const [tradeDirection, setTradeDirection] = useState<"buy" | "sell">("buy");
+  const [inspectorOpen, setInspectorOpen] = useState(false);
   const [actionFeedback, setActionFeedback] = useState<string | null>(null);
 
   const { data, isLoading } = useQuery<TrenchesDiscoverResponse>({
@@ -166,11 +236,19 @@ export function TrenchesSection({
 
   const activeAsset = inspectedAsset ?? filteredTokens[0] ?? null;
   const boardMode = stage === "all" && view === "live";
+  const showSideInspector = !boardMode || (inspectorOpen && Boolean(activeAsset));
 
-  const handlePreviewAction = (action: "Snipe" | "Sell", symbol: string) => {
-    setActionFeedback(
-      `${action} preview for ${symbol}: ${buyAmountSol} SOL · ${slippagePct}% slippage · ${PRIORITY_FEE_SOL[priority]} priority${mevProtect ? " · MEV guard" : ""}. Live Solana execution is disabled (read-only mode).`,
-    );
+  const openTokenInspector = (
+    asset: SpotAsset,
+    direction?: "buy" | "sell",
+  ) => {
+    setInspectedAsset(asset);
+    setInspectedMint(asset.address);
+    if (direction) {
+      setTradeDirection(direction);
+    }
+    setInspectorOpen(true);
+    setActionFeedback(null);
   };
 
   return (
@@ -490,7 +568,7 @@ export function TrenchesSection({
       {/* Main Responsive Workspace: Token Discovery (left) + Contextual Inspector (right on xl+) */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <div
-          className={`flex flex-col gap-3 ${boardMode ? "xl:col-span-12" : "xl:col-span-8"}`}
+          className={`flex flex-col gap-3 ${showSideInspector ? "xl:col-span-8" : "xl:col-span-12"}`}
         >
           {view === "explorer" && inspectedMint ? (
             <GlassPanel padding="md" className="flex flex-col gap-3">
@@ -621,13 +699,11 @@ export function TrenchesSection({
                         const selected =
                           activeAsset?.canonicalId === asset.canonicalId;
                         const positive = (asset.change24hPct ?? 0) >= 0;
+                        const lifecycle = getTrenchesLifecycleInfo(asset);
                         return (
                           <div
                             key={`${col.id}-${asset.canonicalId}`}
-                            onClick={() => {
-                              setInspectedAsset(asset);
-                              setInspectedMint(asset.address);
-                            }}
+                            onClick={() => openTokenInspector(asset)}
                             className={`rounded-xl border p-2.5 text-xs transition-colors cursor-pointer ${
                               selected
                                 ? "border-[#19e6a2]/45 bg-[#19e6a2]/[0.07]"
@@ -671,19 +747,33 @@ export function TrenchesSection({
                               className="mt-2 flex items-center justify-between gap-1.5"
                               onClick={(e) => e.stopPropagation()}
                             >
+                              {lifecycle.executionSupported ? (
+                                <div className="flex items-center gap-1">
+                                  <button
+                                    type="button"
+                                    onClick={() => openTokenInspector(asset, "buy")}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/12 px-2 py-1 text-[10px] font-semibold text-[#84fbe0] hover:bg-[#19e6a2]/20 cursor-pointer"
+                                  >
+                                    <Zap className="h-2.5 w-2.5" />
+                                    <span>Snipe</span>
+                                  </button>
+                                  <button
+                                    type="button"
+                                    onClick={() => openTokenInspector(asset, "sell")}
+                                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/12 px-2 py-1 text-[10px] font-semibold text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                                  >
+                                    <TrendingDown className="h-2.5 w-2.5" />
+                                    <span>Dump</span>
+                                  </button>
+                                </div>
+                              ) : (
+                                <span className="text-[10px] text-[#8fa3ae]">
+                                  Curve · View Only
+                                </span>
+                              )}
                               <button
                                 type="button"
-                                onClick={() =>
-                                  handlePreviewAction("Snipe", asset.symbol)
-                                }
-                                className="inline-flex items-center gap-1 rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/12 px-2 py-1 text-[10px] font-semibold text-[#84fbe0] hover:bg-[#19e6a2]/20 cursor-pointer"
-                              >
-                                <Zap className="h-2.5 w-2.5" />
-                                <span>Snipe</span>
-                              </button>
-                              <button
-                                type="button"
-                                onClick={() => onSelectInstrument(asset)}
+                                onClick={() => openTokenInspector(asset)}
                                 className="rounded-lg border border-white/[0.08] px-2 py-1 text-[10px] text-[#96aab6] hover:text-[#f4f8fa] cursor-pointer"
                               >
                                 Details
@@ -702,13 +792,14 @@ export function TrenchesSection({
               className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${boardMode ? "lg:hidden" : ""}`}
             >
               {filteredTokens.map((asset) => {
-                const isPumpSwap = asset.dexId === "pumpswap";
+                const lifecycle = getTrenchesLifecycleInfo(asset);
                 const saved = watchlistByCanonical.has(asset.canonicalId);
                 const selected = activeAsset?.canonicalId === asset.canonicalId;
 
                 return (
                   <GlassPanel
                     key={asset.canonicalId}
+                    data-testid={`trenches-card-${asset.symbol}`}
                     variant="nested"
                     padding="sm"
                     className={`flex flex-col justify-between gap-2.5 transition-colors cursor-pointer ${
@@ -716,10 +807,7 @@ export function TrenchesSection({
                         ? "border-[#19e6a2]/40 bg-[#19e6a2]/[0.05]"
                         : "hover:border-white/[0.16]"
                     }`}
-                    onClick={() => {
-                      setInspectedAsset(asset);
-                      setInspectedMint(asset.address);
-                    }}
+                    onClick={() => openTokenInspector(asset)}
                   >
                     <div className="flex items-start justify-between gap-2">
                       <div className="min-w-0">
@@ -732,9 +820,10 @@ export function TrenchesSection({
                           <span className="text-sm font-semibold text-[#f4f8fa]">
                             {asset.symbol}
                           </span>
-                          <Badge variant={isPumpSwap ? "emerald" : "neutral"}>
-                            {isPumpSwap ? "Graduated · PumpSwap" : asset.dexId ?? "Solana"}
+                          <Badge variant={lifecycle.badgeVariant}>
+                            {lifecycle.label}
                           </Badge>
+                          <Badge variant="neutral">{lifecycle.venueLabel}</Badge>
                           {asset.verificationSummary ? (
                             <Badge
                               variant={
@@ -811,20 +900,36 @@ export function TrenchesSection({
                       className="flex items-center justify-between gap-2"
                       onClick={(e) => e.stopPropagation()}
                     >
+                      {lifecycle.executionSupported ? (
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            onClick={() => openTokenInspector(asset, "buy")}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/12 px-2.5 py-1 text-[11px] font-semibold text-[#84fbe0] hover:bg-[#19e6a2]/20 cursor-pointer"
+                          >
+                            <Zap className="h-3 w-3" />
+                            <span>Snipe</span>
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => openTokenInspector(asset, "sell")}
+                            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/12 px-2.5 py-1 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/20 cursor-pointer"
+                          >
+                            <TrendingDown className="h-3 w-3" />
+                            <span>Dump</span>
+                          </button>
+                        </div>
+                      ) : (
+                        <span className="text-[11px] text-[#8fa3ae]">
+                          Bonding Curve · View Only
+                        </span>
+                      )}
                       <button
                         type="button"
-                        onClick={() => handlePreviewAction("Snipe", asset.symbol)}
-                        className="inline-flex items-center gap-1 rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/12 px-2.5 py-1 text-[11px] font-semibold text-[#84fbe0] hover:bg-[#19e6a2]/20 cursor-pointer"
-                      >
-                        <Zap className="h-3 w-3" />
-                        <span>Snipe {buyAmountSol} SOL</span>
-                      </button>
-                      <button
-                        type="button"
-                        onClick={() => onSelectInstrument(asset)}
+                        onClick={() => openTokenInspector(asset)}
                         className="rounded-lg border border-white/[0.1] bg-white/[0.03] px-2.5 py-1 text-[11px] text-[#c8d6de] hover:text-[#f4f8fa] cursor-pointer"
                       >
-                        Chart &amp; Details
+                        Details
                       </button>
                     </div>
                   </GlassPanel>
@@ -835,71 +940,187 @@ export function TrenchesSection({
           )}
         </div>
 
-        {/* Desktop Contextual Token Inspector Side Panel */}
-        <div className={boardMode ? "hidden" : "hidden xl:block xl:col-span-4"}>
-          <GlassPanel padding="md" className="sticky top-20 flex flex-col gap-3">
-            <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
-              <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#96aab6]">
-                Token Inspector
-              </h3>
-              <Badge variant="silver">Read-Only</Badge>
-            </div>
+        {/* In-Place Token Inspector & Lifecycle-Aware Trading Panel */}
+        {(() => {
+          const activeLifecycle = activeAsset
+            ? getTrenchesLifecycleInfo(activeAsset)
+            : null;
+          const activeCurve = mintDetail?.bondingCurve ?? activeAsset?.bondingCurve ?? null;
+          const panelVisibilityClass = inspectorOpen && activeAsset
+            ? "block xl:col-span-4"
+            : showSideInspector
+              ? "hidden xl:block xl:col-span-4"
+              : "hidden";
 
-            {activeAsset ? (
-              <>
-                <div>
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="text-base font-semibold text-[#f4f8fa]">
-                      {activeAsset.symbol}
-                    </span>
-                    <span className="font-mono text-sm font-semibold text-[#f4f8fa] tabular-nums">
-                      {formatUsd(activeAsset.priceUsd)}
-                    </span>
+          return (
+            <div className={panelVisibilityClass} data-testid="trenches-trading-panel">
+              <GlassPanel padding="md" className="sticky top-20 flex flex-col gap-3">
+                <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
+                  <div className="flex items-center gap-2">
+                    <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#96aab6]">
+                      Token Inspector &amp; Trade
+                    </h3>
+                    {activeLifecycle ? (
+                      <Badge variant={activeLifecycle.badgeVariant}>
+                        {activeLifecycle.label}
+                      </Badge>
+                    ) : null}
                   </div>
-                  <p className="text-xs text-[#8fa3ae]">{activeAsset.name}</p>
-                  <p className="mt-1 font-mono text-[10px] break-all text-[#5e727e]">
-                    {activeAsset.address}
+                  {inspectorOpen ? (
+                    <button
+                      type="button"
+                      onClick={() => setInspectorOpen(false)}
+                      aria-label="Close token inspector"
+                      className="inline-flex h-6 w-6 items-center justify-center rounded-lg border border-white/[0.08] text-[#96aab6] hover:text-[#f4f8fa] cursor-pointer"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  ) : null}
+                </div>
+
+                {activeAsset && activeLifecycle ? (
+                  <>
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <TokenImage
+                          src={activeAsset.metadata?.logoUrl}
+                          alt={activeAsset.symbol}
+                          size="sm"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-center gap-1.5">
+                            <span className="text-base font-semibold text-[#f4f8fa]">
+                              {activeAsset.symbol}
+                            </span>
+                            <Badge variant="neutral">
+                              {activeLifecycle.venueLabel}
+                            </Badge>
+                          </div>
+                          <p className="truncate text-xs text-[#8fa3ae]">
+                            {activeAsset.name}
+                          </p>
+                        </div>
+                      </div>
+                      <span className="font-mono text-sm font-semibold text-[#f4f8fa] tabular-nums">
+                        {formatUsd(activeAsset.priceUsd)}
+                      </span>
+                    </div>
+
+                    <p className="font-mono text-[10px] break-all text-[#5e727e]">
+                      {activeAsset.address}
+                    </p>
+
+                    <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5 text-[11px]">
+                      <span className="text-[#8fa3ae]">Execution Route</span>
+                      <span
+                        className={
+                          activeLifecycle.executionSupported
+                            ? "font-medium text-[#84fbe0]"
+                            : "font-medium text-[#f6cb78]"
+                        }
+                      >
+                        {activeLifecycle.routeLabel}
+                      </span>
+                    </div>
+
+                    <div className="grid grid-cols-2 gap-2 font-mono text-xs">
+                      <GlassPanel variant="nested" padding="sm">
+                        <p className="text-[10px] uppercase text-[#5e727e]">
+                          {activeLifecycle.liquidityLabel}
+                        </p>
+                        <p className="mt-0.5 text-[#f4f8fa]">
+                          {formatUsd(activeAsset.liquidityUsd)}
+                        </p>
+                      </GlassPanel>
+                      <GlassPanel variant="nested" padding="sm">
+                        <p className="text-[10px] uppercase text-[#5e727e]">
+                          24h Volume
+                        </p>
+                        <p className="mt-0.5 text-[#f4f8fa]">
+                          {formatUsd(activeAsset.volume24hUsd)}
+                        </p>
+                      </GlassPanel>
+                    </div>
+
+                    {activeCurve && !activeLifecycle.executionSupported ? (
+                      <div className="space-y-1.5 rounded-xl border border-white/[0.06] bg-white/[0.02] p-2.5">
+                        <div className="flex items-center justify-between text-[11px]">
+                          <span className="text-[#8fa3ae]">Bonding Curve Progress</span>
+                          <span className="font-mono text-[#84fbe0]">
+                            {activeCurve.progressPct}%
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
+                          <div
+                            className="h-full rounded-full bg-[#19e6a2]"
+                            style={{
+                              width: `${Math.min(100, Math.max(0, activeCurve.progressPct))}%`,
+                            }}
+                          />
+                        </div>
+                      </div>
+                    ) : activeAsset.primaryPoolAddress ? (
+                      <div className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5 font-mono text-[10px]">
+                        <span className="text-[#5e727e]">Migrated Pool</span>
+                        <span className="truncate text-[#d2e2eb]">
+                          {activeAsset.primaryPoolAddress}
+                        </span>
+                      </div>
+                    ) : null}
+
+                    {activeLifecycle.executionSupported ? (
+                      <JupiterSwapPanel
+                        key={`${activeAsset.canonicalId}-${tradeDirection}`}
+                        asset={activeAsset}
+                        isAuthenticated={isAuthenticated}
+                        defaultPriority={priority}
+                        defaultSlippagePct={slippagePct}
+                        initialDirection={tradeDirection}
+                        initialAmount={tradeDirection === "buy" ? buyAmountSol : "0.1"}
+                      />
+                    ) : (
+                      <GlassPanel
+                        variant="nested"
+                        padding="md"
+                        className="flex flex-col gap-2 border border-amber-400/20 bg-amber-500/[0.05]"
+                      >
+                        <div className="flex items-start gap-2">
+                          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#f6cb78]" />
+                          <div className="space-y-1 text-xs">
+                            <p className="font-semibold text-[#f4f8fa]">
+                              Bonding-Curve Execution Unavailable
+                            </p>
+                            <p className="text-[#96aab6]">
+                              This token is still in the pre-graduation{" "}
+                              <strong className="text-[#d2e2eb]">New</strong>{" "}
+                              bonding-curve stage ({activeLifecycle.venueLabel}).
+                              Direct bonding-curve swaps are not yet supported;
+                              live Jupiter execution unlocks once the token
+                              migrates to a Post-Graduated or Graduated pool.
+                            </p>
+                          </div>
+                        </div>
+                      </GlassPanel>
+                    )}
+
+                    <button
+                      type="button"
+                      onClick={() => onSelectInstrument(activeAsset)}
+                      className="w-full rounded-xl border border-white/[0.1] bg-white/[0.03] px-3 py-2 text-xs text-[#d2e2eb] hover:text-[#f4f8fa] cursor-pointer"
+                    >
+                      Open Full OHLCV Chart &amp; Pools
+                    </button>
+                  </>
+                ) : (
+                  <p className="py-6 text-xs text-[#5e727e]">
+                    Select a token from the list to inspect metrics and trade
+                    eligible pools in-place.
                   </p>
-                </div>
-
-                <div className="grid grid-cols-2 gap-2 font-mono text-xs">
-                  <GlassPanel variant="nested" padding="sm">
-                    <p className="text-[10px] uppercase text-[#5e727e]">Liquidity</p>
-                    <p className="mt-0.5 text-[#f4f8fa]">
-                      {formatUsd(activeAsset.liquidityUsd)}
-                    </p>
-                  </GlassPanel>
-                  <GlassPanel variant="nested" padding="sm">
-                    <p className="text-[10px] uppercase text-[#5e727e]">24h Volume</p>
-                    <p className="mt-0.5 text-[#f4f8fa]">
-                      {formatUsd(activeAsset.volume24hUsd)}
-                    </p>
-                  </GlassPanel>
-                </div>
-
-                <JupiterSwapPanel
-                  asset={activeAsset}
-                  isAuthenticated={isAuthenticated}
-                  defaultPriority={priority}
-                  defaultSlippagePct={slippagePct}
-                />
-
-                <button
-                  type="button"
-                  onClick={() => onSelectInstrument(activeAsset)}
-                  className="w-full rounded-xl border border-white/[0.1] bg-white/[0.03] px-3 py-2 text-xs text-[#d2e2eb] hover:text-[#f4f8fa] cursor-pointer"
-                >
-                  Open Full OHLCV Chart &amp; Pools
-                </button>
-              </>
-            ) : (
-              <p className="py-6 text-xs text-[#5e727e]">
-                Select a token from the list to inspect metrics and preview
-                execution settings.
-              </p>
-            )}
-          </GlassPanel>
-        </div>
+                )}
+              </GlassPanel>
+            </div>
+          );
+        })()}
       </div>
     </div>
   );

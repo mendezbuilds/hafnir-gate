@@ -16,7 +16,10 @@ import { useMemo, useRef, useState } from "react";
 import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, Button, GlassPanel, Input } from "@/components/ui";
 import { useOptionalWalletModal } from "@/features/wallet/components/WalletModalContext";
-import type { SpotAsset } from "@/lib/market-engine";
+import {
+  isConfirmedGraduatedSpotAsset,
+  type SpotAsset,
+} from "@/lib/market-engine";
 import type {
   ConfirmedSolanaTradeResult,
   PriorityPreset,
@@ -30,6 +33,8 @@ interface JupiterSwapPanelProps {
   isAuthenticated: boolean;
   defaultPriority?: PriorityPreset;
   defaultSlippagePct?: string;
+  initialDirection?: TradeDirection;
+  initialAmount?: string;
 }
 
 type SwapPhase =
@@ -72,6 +77,8 @@ export function JupiterSwapPanel({
   isAuthenticated,
   defaultPriority = "fast",
   defaultSlippagePct = "1",
+  initialDirection = "buy",
+  initialAmount = "0.1",
 }: JupiterSwapPanelProps) {
   const queryClient = useQueryClient();
   const { connection } = useConnection();
@@ -79,8 +86,8 @@ export function JupiterSwapPanel({
   const walletModal = useOptionalWalletModal();
   const openWalletModal = walletModal?.openWalletModal ?? (() => {});
 
-  const [direction, setDirection] = useState<TradeDirection>("buy");
-  const [amountInput, setAmountInput] = useState("0.1");
+  const [direction, setDirection] = useState<TradeDirection>(initialDirection);
+  const [amountInput, setAmountInput] = useState(initialAmount);
   const [slippagePct, setSlippagePct] = useState(defaultSlippagePct);
   const [priority, setPriority] = useState<PriorityPreset>(defaultPriority);
   const [phase, setPhase] = useState<SwapPhase>("idle");
@@ -108,8 +115,7 @@ export function JupiterSwapPanel({
   });
 
   const isGraduated =
-    asset.network === "solana" &&
-    (!asset.bondingCurve || asset.bondingCurve.graduated === true);
+    asset.network === "solana" && isConfirmedGraduatedSpotAsset(asset);
 
   const executionEnabled =
     clientFlagEnabled && Boolean(featureStatus?.enabled) && isGraduated;
@@ -223,6 +229,7 @@ export function JupiterSwapPanel({
         : `swap_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
 
     let activeTradeId: string | null = null;
+    let submittedSignature: string | undefined;
     try {
       const prepRes = await fetch("/api/trade/prepare", {
         method: "POST",
@@ -246,9 +253,19 @@ export function JupiterSwapPanel({
         error?: string;
       };
 
-      if (!prepRes.ok || !prepJson.tradeId || !prepJson.serializedTransaction) {
+      if (
+        !prepRes.ok ||
+        !prepJson.tradeId ||
+        !prepJson.serializedTransaction ||
+        typeof prepJson.lastValidBlockHeight !== "number" ||
+        !Number.isFinite(prepJson.lastValidBlockHeight) ||
+        prepJson.lastValidBlockHeight <= 0
+      ) {
         setPhase("failed");
-        setErrorMsg(prepJson.error ?? "Failed to prepare Jupiter swap.");
+        setErrorMsg(
+          prepJson.error ??
+            "Failed to prepare Jupiter swap (missing transaction blockheight).",
+        );
         return;
       }
 
@@ -278,11 +295,10 @@ export function JupiterSwapPanel({
         return;
       }
 
+      submittedSignature = signature;
       setPhase("confirming");
       const txBlockhash = tx.message.recentBlockhash;
-      const lastValidHeight = prepJson.lastValidBlockHeight
-        ? BigInt(prepJson.lastValidBlockHeight)
-        : (await connection.getLatestBlockhash("confirmed")).lastValidBlockHeight;
+      const lastValidHeight = BigInt(prepJson.lastValidBlockHeight);
 
       await connection.confirmTransaction(
         {
@@ -323,12 +339,19 @@ export function JupiterSwapPanel({
       void queryClient.invalidateQueries({ queryKey: ["assets-trenches-solana"] });
       void queryClient.invalidateQueries({ queryKey: ["portfolio"] });
     } catch (err) {
-      const msg =
+      const rawMsg =
         err instanceof Error
           ? err.message
           : "Wallet rejected or transaction failed.";
+      const isExpired =
+        (err instanceof Error &&
+          err.name === "TransactionExpiredBlockheightExceededError") ||
+        /block height exceeded|blockhash not found|expired/i.test(rawMsg);
+      const msg = isExpired
+        ? "Transaction expired before confirmation (block height exceeded). Please request a fresh quote and try again."
+        : rawMsg;
       if (activeTradeId) {
-        await reportFailure(activeTradeId, msg);
+        await reportFailure(activeTradeId, msg, submittedSignature);
       }
       setPhase("failed");
       setErrorMsg(msg);
