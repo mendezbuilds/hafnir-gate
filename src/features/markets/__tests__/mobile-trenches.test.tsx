@@ -411,15 +411,16 @@ describe("Mobile Trenches Redesign", () => {
     expect(within(card).getByText("MISS")).toBeInTheDocument();
     expect(within(card).getByText(/Mint.*1111 · SOL/)).toBeInTheDocument();
     expect(within(card).queryByText("NEW")).not.toBeInTheDocument();
-    expect(within(card).getByText("PRICE")).toBeInTheDocument();
-    expect(within(card).getByText("MCAP")).toBeInTheDocument();
-    expect(within(card).getByText("24H VOL")).toBeInTheDocument();
-    expect(within(card).getByText("LIQUIDITY")).toBeInTheDocument();
-    expect(within(card).getByText("24H")).toBeInTheDocument();
-    expect(within(card).getByText("BUYS")).toBeInTheDocument();
-    expect(within(card).getByText("SELLS")).toBeInTheDocument();
-    expect(within(card).getByText("AGE")).toBeInTheDocument();
-    expect(within(card).getAllByText("—")).toHaveLength(6);
+    expect(within(card).getByTestId("mobile-card-price-MISS")).toHaveTextContent("—");
+    expect(within(card).getByTestId("mobile-card-mcap-MISS")).toHaveTextContent("MC —");
+    expect(within(card).getByText("Buys")).toBeInTheDocument();
+    expect(within(card).getByText("Sells")).toBeInTheDocument();
+    const metricsRow = within(card).getByTestId("mobile-card-metrics-MISS");
+    expect(within(metricsRow).getByText("24H")).toBeInTheDocument();
+    expect(within(metricsRow).getByText("VOL")).toBeInTheDocument();
+    expect(within(metricsRow).getByText("LIQ")).toBeInTheDocument();
+    expect(within(metricsRow).getByText("CURVE")).toBeInTheDocument();
+    expect(within(card).getAllByText("—").length).toBeGreaterThanOrEqual(6);
     expect(
       within(card).queryByText(/MintMissingMetrics111/),
     ).not.toBeInTheDocument();
@@ -432,7 +433,7 @@ describe("Mobile Trenches Redesign", () => {
     expect(snipeBtn).toBeDisabled();
   });
 
-  it("renders graduated marketCapUsd and venue label while keeping New/Bonding footer clean", () => {
+  it("renders graduated marketCapUsd, buys/sells, and venue label while keeping New/Bonding footer clean", () => {
     const gradAsset = makeSpot({
       address: "MintGradMcap11111111111111111111111111111111",
       symbol: "GMCAP",
@@ -444,6 +445,8 @@ describe("Mobile Trenches Redesign", () => {
       marketCapUsd: 2_500_000,
       volume24hUsd: 120_000,
       liquidityUsd: 80_000,
+      buys24h: 340,
+      sells24h: 112,
     });
 
     const lifecycle = getTrenchesLifecycleInfo(gradAsset);
@@ -473,8 +476,10 @@ describe("Mobile Trenches Redesign", () => {
     );
 
     const card = screen.getByTestId("trenches-card-GMCAP");
-    expect(within(card).getByText("$0.2500")).toBeInTheDocument();
-    expect(within(card).getByText("$2.50M")).toBeInTheDocument();
+    expect(within(card).getByTestId("mobile-card-price-GMCAP")).toHaveTextContent("$0.2500");
+    expect(within(card).getByTestId("mobile-card-mcap-GMCAP")).toHaveTextContent("MC $2.50M");
+    expect(within(card).getByText("340")).toBeInTheDocument();
+    expect(within(card).getByText("112")).toBeInTheDocument();
     expect(within(card).getByText("$120.0K")).toBeInTheDocument();
     expect(within(card).getByText("$80.0K")).toBeInTheDocument();
     expect(within(card).getByText("raydium")).toBeInTheDocument();
