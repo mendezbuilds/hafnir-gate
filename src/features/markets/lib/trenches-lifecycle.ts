@@ -46,8 +46,7 @@ export function classifyBondingDataEligibility(
     (asset.liquidityUsd !== null && Number.isFinite(asset.liquidityUsd)) ||
     (asset.marketCapUsd !== null &&
       asset.marketCapUsd !== undefined &&
-      Number.isFinite(asset.marketCapUsd)) ||
-    asset.bondingCurve !== null;
+      Number.isFinite(asset.marketCapUsd));
 
   if (validAddress && validSymbol && validName && hasMarketOrCurveState) {
     return "eligible";

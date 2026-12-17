@@ -1202,8 +1202,8 @@ export async function listBondingPoolRefreshCandidates(options?: {
 }
 
 /**
- * Fetches active ungraduated (Bonding) Solana assets regardless of primaryPoolAddress,
- * ordered stalest-first for batched activity/volume/txns enrichment.
+ * Fetches active, recently discovered or trading ungraduated (Bonding) Solana assets
+ * (avoiding 140k+ dead historical rows) for batched DexScreener activity enrichment.
  */
 export async function listBondingActivityCandidates(options?: {
   network?: CatalogNetwork;
@@ -1212,6 +1212,7 @@ export async function listBondingActivityCandidates(options?: {
   const db = getDb();
   const network = options?.network ?? "solana";
   const limit = Math.max(1, Math.min(options?.limit ?? 120, 200));
+  const recentCutoff = new Date(Date.now() - 24 * 60 * 60 * 1000);
 
   return db
     .select()
@@ -1221,10 +1222,14 @@ export async function listBondingActivityCandidates(options?: {
         eq(marketAsset.isActive, true),
         eq(marketAsset.network, network),
         eq(marketAsset.graduated, false),
+        or(
+          sql`${marketAsset.firstDiscoveredAt} >= ${recentCutoff.toISOString()}::timestamp`,
+          isNotNull(marketAsset.volume24hUsd),
+        )!,
       ),
     )
     .orderBy(
-      sql`${marketAsset.lastMarketDataUpdatedAt} ASC NULLS FIRST`,
+      sql`CASE WHEN ${marketAsset.volume24hUsd} IS NULL THEN 0 ELSE 1 END ASC`,
       desc(marketAsset.firstDiscoveredAt),
     )
     .limit(limit);
@@ -1430,15 +1435,17 @@ export async function listRecentMarketIntelligenceFeed(options?: {
         m.symbol,
         m.name
       FROM ingestion_event e
-      LEFT JOIN market_asset m
+      INNER JOIN market_asset m
         ON m.network = 'solana'
         AND m.address_normalized = CASE
           WHEN e.source LIKE 'helius_trade:%' THEN split_part(e.source, ':', 3)
           WHEN e.source LIKE 'bonding_milestone:%' THEN split_part(e.source, ':', 3)
           WHEN e.source LIKE 'graduation:%' THEN split_part(e.source, ':', 2)
-          ELSE split_part(e.event_key, ':', 4)
+          ELSE reverse(split_part(reverse(e.event_key), ':', 1))
         END
       WHERE e.network = 'solana'
+        AND m.symbol IS NOT NULL
+        AND m.symbol <> 'UNKNOWN'
         AND (
           e.source LIKE 'helius_trade:%'
           OR e.source LIKE 'bonding_milestone:%'

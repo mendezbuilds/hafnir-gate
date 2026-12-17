@@ -116,6 +116,31 @@ describe("Trenches Live Data & Bonding Experience", () => {
       }),
     ).toBe("pending_enrichment");
     expect(
+      classifyBondingDataEligibility(
+        makeSpot({
+          canonicalId: "spot:solana:MintZeroProg1111111111111111111111111111111",
+          address: "MintZeroProg1111111111111111111111111111111",
+          symbol: "ZEROP",
+          name: "Zero Progress Empty",
+          priceUsd: null,
+          liquidityUsd: null,
+          marketCapUsd: null,
+          bondingCurve: {
+            program: "pump-fun",
+            progressPct: 0,
+            virtualSolReserves: "0",
+            virtualTokenReserves: "0",
+            realSolReserves: null,
+            realTokenReserves: null,
+            graduated: false,
+            pumpSwapPoolAddress: null,
+            updatedAt: nowMs - 10_000,
+          },
+        }),
+        { nowMs, discoveredAtMs: nowMs - 10_000 },
+      ),
+    ).toBe("pending_enrichment");
+    expect(
       classifyBondingDataEligibility(insufficientOld, {
         nowMs,
         discoveredAtMs: nowMs - 20 * 60 * 1000,

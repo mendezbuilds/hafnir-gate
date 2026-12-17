@@ -75,6 +75,7 @@ export const ROBINHOOD_DEX_FACTORY_EVENTS = parseAbi([
 
 const SYNC_COOLDOWN_MS = 60_000;
 const CURVE_ENRICHMENT_COOLDOWN_MS = 15_000;
+const PRIORITY_CURVE_COOLDOWN_MS = 2_000;
 const GRADUATED_REFRESH_COOLDOWN_MS = 30_000;
 const MULTIDEX_DISCOVERY_COOLDOWN_MS = 120_000;
 const MIN_GRADUATED_POOL_LIQUIDITY_USD = 1_000;
@@ -724,12 +725,22 @@ export async function enrichUngraduatedPumpFunCurves(options?: {
   dbOverride?: RateLimitExecutor;
   priorityAddresses?: string[];
 }): Promise<number> {
-  if (inFlightCurveEnrichment && !options?.force && !options?.connection) {
+  const priorityList = Array.from(
+    new Set((options?.priorityAddresses ?? []).map((a) => a.trim()).filter(Boolean)),
+  );
+  const isPriorityRun = priorityList.length > 0;
+
+  if (
+    inFlightCurveEnrichment &&
+    !options?.force &&
+    !options?.connection &&
+    !isPriorityRun
+  ) {
     return inFlightCurveEnrichment;
   }
 
   const effectiveNowMs = options?.nowMs ?? Date.now();
-  if (!options?.force) {
+  if (!options?.force && !isPriorityRun) {
     if (
       lastCurveEnrichmentAttemptMs !== null &&
       effectiveNowMs - lastCurveEnrichmentAttemptMs >= 0 &&
@@ -746,10 +757,14 @@ export async function enrichUngraduatedPumpFunCurves(options?: {
     try {
       if (!options?.force) {
         const curveGate = await checkDistributedRateLimit({
-          scope: "pumpfun_curve_enrichment",
+          scope: isPriorityRun
+            ? "pumpfun_curve_priority"
+            : "pumpfun_curve_enrichment",
           identifier: "solana",
           maxRequests: 1,
-          windowMs: CURVE_ENRICHMENT_COOLDOWN_MS,
+          windowMs: isPriorityRun
+            ? PRIORITY_CURVE_COOLDOWN_MS
+            : CURVE_ENRICHMENT_COOLDOWN_MS,
           nowMs: options?.nowMs,
           dbOverride: options?.dbOverride,
           allowTestFallback: true,
@@ -782,9 +797,7 @@ export async function enrichUngraduatedPumpFunCurves(options?: {
         maxBatchSize: MAX_PUMPFUN_CURVE_BATCH_SIZE,
         nowMs: options?.nowMs,
       });
-      const prioritySet = new Set(
-        (options?.priorityAddresses ?? []).map((a) => a.trim()).filter(Boolean),
-      );
+      const prioritySet = new Set(priorityList);
       const batch =
         prioritySet.size > 0
           ? [
