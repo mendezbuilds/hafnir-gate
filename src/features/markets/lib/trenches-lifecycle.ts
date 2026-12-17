@@ -170,6 +170,8 @@ function mergeSpotPair(existing: SpotAsset, incoming: SpotAsset): SpotAsset {
     liquidityUsd: primary.liquidityUsd ?? secondary.liquidityUsd,
     volume24hUsd: primary.volume24hUsd ?? secondary.volume24hUsd,
     change24hPct: primary.change24hPct ?? secondary.change24hPct,
+    buys24h: primary.buys24h ?? secondary.buys24h ?? null,
+    sells24h: primary.sells24h ?? secondary.sells24h ?? null,
     metadata: {
       ...secondary.metadata,
       ...primary.metadata,
@@ -244,6 +246,10 @@ export function partitionTrenchesStageBuckets({
       graduated.push(asset);
     } else if (stage === "new") {
       newest.push(asset);
+    } else if (asset.graduated === true || asset.bondingCurve?.graduated === true) {
+      // Completed bonding curve awaiting verified DEX pool migration — do not
+      // pollute active Bonding with 100% progress and null curve metrics.
+      continue;
     } else {
       bonding.push(asset);
     }

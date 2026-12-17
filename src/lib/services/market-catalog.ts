@@ -197,10 +197,11 @@ export function mapCatalogAssetToSpotAsset(row: MarketAssetRow): SpotAsset {
     change24hPct: row.change24hPct,
     graduated: row.graduated,
     bondingCurve:
-      row.origin === "pumpfun" || row.bondingCurveProgressPct !== null
+      row.bondingCurveProgressPct !== null &&
+      Number.isFinite(row.bondingCurveProgressPct)
         ? {
             program: "pump-fun",
-            progressPct: row.bondingCurveProgressPct ?? (row.graduated ? 100 : 0),
+            progressPct: row.bondingCurveProgressPct,
             virtualSolReserves: "0",
             virtualTokenReserves: "0",
             realSolReserves: null,
@@ -981,6 +982,37 @@ export async function listGraduatedRefreshCandidates(options?: {
         eq(marketAsset.isActive, true),
         eq(marketAsset.network, network),
         eq(marketAsset.graduated, true),
+        isNotNull(marketAsset.primaryPoolAddress),
+      ),
+    )
+    .orderBy(
+      sql`${marketAsset.lastMarketDataUpdatedAt} ASC NULLS FIRST`,
+      desc(marketAsset.firstDiscoveredAt),
+    )
+    .limit(limit);
+}
+
+/**
+ * Fetches active ungraduated (Bonding) catalog assets with a primaryPoolAddress,
+ * ordered stalest-first (`lastMarketDataUpdatedAt ASC NULLS FIRST`) for fair
+ * round-robin market-data refresh rotation via CoinGecko/GeckoTerminal `pools/multi`.
+ */
+export async function listBondingPoolRefreshCandidates(options?: {
+  network?: CatalogNetwork;
+  limit?: number;
+}): Promise<MarketAssetRow[]> {
+  const db = getDb();
+  const network = options?.network ?? "solana";
+  const limit = Math.max(1, Math.min(options?.limit ?? 120, 200));
+
+  return db
+    .select()
+    .from(marketAsset)
+    .where(
+      and(
+        eq(marketAsset.isActive, true),
+        eq(marketAsset.network, network),
+        eq(marketAsset.graduated, false),
         isNotNull(marketAsset.primaryPoolAddress),
       ),
     )

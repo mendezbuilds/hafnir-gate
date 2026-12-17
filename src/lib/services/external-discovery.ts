@@ -29,6 +29,7 @@ import {
   batchUpdatePumpFunCurveEnrichment,
   classifyOriginFromDexOrProgram,
   hasIngestionEvent,
+  listBondingPoolRefreshCandidates,
   listCatalogAssets,
   listGraduatedRefreshCandidates,
   listPumpFunCurveEnrichmentCandidates,
@@ -268,6 +269,12 @@ const graduatedPoolBackoff = new Map<
   string,
   { failures: number; lastAttemptMs: number }
 >();
+let inFlightBondingPoolRefresh: Promise<number> | null = null;
+let lastBondingPoolRefreshAttemptMs: number | null = null;
+const bondingPoolBackoff = new Map<
+  string,
+  { failures: number; lastAttemptMs: number }
+>();
 
 export function resetDiscoverySyncCooldownForTests(): void {
   resetDistributedRateLimitsForTests();
@@ -277,6 +284,9 @@ export function resetDiscoverySyncCooldownForTests(): void {
   inFlightGraduatedRefresh = null;
   lastGraduatedRefreshAttemptMs = null;
   graduatedPoolBackoff.clear();
+  inFlightBondingPoolRefresh = null;
+  lastBondingPoolRefreshAttemptMs = null;
+  bondingPoolBackoff.clear();
 }
 
 export interface GraduatedRefreshCandidate {
@@ -306,6 +316,7 @@ export function selectGraduatedRefreshBatch<
       string,
       { failures: number; lastAttemptMs: number }
     >;
+    allowBondingCurveDex?: boolean;
   },
 ): T[] {
   const maxBatchSize = Math.max(
@@ -317,6 +328,7 @@ export function selectGraduatedRefreshBatch<
   );
   const nowMs = options?.nowMs ?? Date.now();
   const backoffMap = options?.failureBackoffByPool;
+  const allowBondingCurveDex = options?.allowBondingCurveDex ?? false;
 
   const eligible: T[] = [];
   const seenAddresses = new Set<string>();
@@ -325,7 +337,9 @@ export function selectGraduatedRefreshBatch<
   for (const item of candidates) {
     const poolAddr = item?.primaryPoolAddress?.trim();
     if (!item?.address || !poolAddr) continue;
-    if (isBondingCurveDexId(item.launchPlatform)) continue;
+    if (!allowBondingCurveDex && isBondingCurveDexId(item.launchPlatform)) {
+      continue;
+    }
     if (seenAddresses.has(item.address) || seenPools.has(poolAddr)) continue;
 
     const backoff = backoffMap?.get(poolAddr);
@@ -361,6 +375,128 @@ export function selectGraduatedRefreshBatch<
   return eligible.slice(0, maxBatchSize);
 }
 
+async function executePoolsMultiRefresh(params: {
+  network: CatalogNetwork;
+  scope: "graduated_market_refresh" | "bonding_market_refresh";
+  candidates: GraduatedRefreshCandidate[];
+  effectiveNowMs: number;
+  force: boolean;
+  dbOverride?: RateLimitExecutor;
+  backoffMap: Map<string, { failures: number; lastAttemptMs: number }>;
+  allowBondingCurveDex: boolean;
+}): Promise<number> {
+  const {
+    network,
+    scope,
+    candidates,
+    effectiveNowMs,
+    force,
+    dbOverride,
+    backoffMap,
+    allowBondingCurveDex,
+  } = params;
+
+  if (!force) {
+    const refreshGate = await checkDistributedRateLimit({
+      scope,
+      identifier: network,
+      maxRequests: 1,
+      windowMs: GRADUATED_REFRESH_COOLDOWN_MS,
+      nowMs: effectiveNowMs,
+      dbOverride,
+      allowTestFallback: true,
+    });
+    if (!refreshGate.allowed) {
+      return 0;
+    }
+  }
+
+  if (!candidates || candidates.length === 0) {
+    return 0;
+  }
+
+  const batch = selectGraduatedRefreshBatch(candidates, {
+    maxBatchSize: MAX_POOLS_MULTI_BATCH_SIZE,
+    nowMs: effectiveNowMs,
+    failureBackoffByPool: backoffMap,
+    allowBondingCurveDex,
+  });
+  if (batch.length === 0) {
+    return 0;
+  }
+
+  const poolAddresses = batch
+    .map((c) => c.primaryPoolAddress?.trim())
+    .filter((p): p is string => Boolean(p));
+  if (poolAddresses.length === 0) {
+    return 0;
+  }
+
+  const refreshed = await coinGeckoOnchainAdapter.refreshPoolsBatch(
+    network,
+    poolAddresses,
+  );
+  if (refreshed.status !== "live" || !refreshed.data) {
+    return 0;
+  }
+
+  const byPool = new Map<string, SpotAsset>();
+  const byAddress = new Map<string, SpotAsset>();
+  for (const spot of refreshed.data) {
+    if (spot.primaryPoolAddress) {
+      const poolKey =
+        network === "solana"
+          ? spot.primaryPoolAddress
+          : spot.primaryPoolAddress.toLowerCase();
+      byPool.set(poolKey, spot);
+    }
+    const addrKey =
+      network === "solana"
+        ? spot.addressNormalized
+        : spot.addressNormalized.toLowerCase();
+    byAddress.set(addrKey, spot);
+  }
+
+  const observedAt = new Date(effectiveNowMs);
+  const updates: GraduatedMarketMetricsUpdate[] = [];
+
+  for (const candidate of batch) {
+    const poolAddr = candidate.primaryPoolAddress!.trim();
+    const poolKey = network === "solana" ? poolAddr : poolAddr.toLowerCase();
+    const candAddrKey =
+      network === "solana"
+        ? (candidate.addressNormalized ?? candidate.address)
+        : (candidate.addressNormalized ?? candidate.address).toLowerCase();
+    const match = byPool.get(poolKey) ?? byAddress.get(candAddrKey);
+
+    if (!match) {
+      const prev = backoffMap.get(poolAddr);
+      backoffMap.set(poolAddr, {
+        failures: (prev?.failures ?? 0) + 1,
+        lastAttemptMs: effectiveNowMs,
+      });
+      continue;
+    }
+
+    backoffMap.delete(poolAddr);
+    updates.push({
+      addressNormalized: candidate.addressNormalized ?? candidate.address,
+      priceUsd: match.priceUsd,
+      marketCapUsd: match.marketCapUsd ?? null,
+      volume24hUsd: match.volume24hUsd,
+      liquidityUsd: match.liquidityUsd,
+      change24hPct: match.change24hPct,
+      providerSource: refreshed.providerName ?? match.provider,
+      observedAt,
+    });
+  }
+
+  if (updates.length === 0) return 0;
+  if (typeof batchUpdateGraduatedMarketMetrics !== "function") return 0;
+
+  return await batchUpdateGraduatedMarketMetrics(network, updates);
+}
+
 /**
  * Independently refreshes market metrics (price, verified market cap, 24H volume,
  * liquidity, 24H change) for the stalest batch of graduated catalog assets (<= 30 pools)
@@ -392,113 +528,23 @@ export async function refreshGraduatedMarketsBatch(options?: {
 
   const run = async (): Promise<number> => {
     try {
-      if (!options?.force) {
-        const refreshGate = await checkDistributedRateLimit({
-          scope: "graduated_market_refresh",
-          identifier: network,
-          maxRequests: 1,
-          windowMs: GRADUATED_REFRESH_COOLDOWN_MS,
-          nowMs: options?.nowMs,
-          dbOverride: options?.dbOverride,
-          allowTestFallback: true,
-        });
-        if (!refreshGate.allowed) {
-          return 0;
-        }
-      }
-
       if (typeof listGraduatedRefreshCandidates !== "function") {
         return 0;
       }
-
       const candidates = await listGraduatedRefreshCandidates({
         network,
         limit: 120,
       });
-      if (!candidates || candidates.length === 0) {
-        return 0;
-      }
-
-      const batch = selectGraduatedRefreshBatch(candidates, {
-        maxBatchSize: MAX_POOLS_MULTI_BATCH_SIZE,
-        nowMs: effectiveNowMs,
-        failureBackoffByPool: graduatedPoolBackoff,
-      });
-      if (batch.length === 0) {
-        return 0;
-      }
-
-      const poolAddresses = batch
-        .map((c) => c.primaryPoolAddress?.trim())
-        .filter((p): p is string => Boolean(p));
-      if (poolAddresses.length === 0) {
-        return 0;
-      }
-
-      const refreshed = await coinGeckoOnchainAdapter.refreshPoolsBatch(
+      return await executePoolsMultiRefresh({
         network,
-        poolAddresses,
-      );
-      if (refreshed.status !== "live" || !refreshed.data) {
-        return 0;
-      }
-
-      const byPool = new Map<string, SpotAsset>();
-      const byAddress = new Map<string, SpotAsset>();
-      for (const spot of refreshed.data) {
-        if (spot.primaryPoolAddress) {
-          const poolKey =
-            network === "solana"
-              ? spot.primaryPoolAddress
-              : spot.primaryPoolAddress.toLowerCase();
-          byPool.set(poolKey, spot);
-        }
-        const addrKey =
-          network === "solana"
-            ? spot.addressNormalized
-            : spot.addressNormalized.toLowerCase();
-        byAddress.set(addrKey, spot);
-      }
-
-      const observedAt = new Date(effectiveNowMs);
-      const updates: GraduatedMarketMetricsUpdate[] = [];
-
-      for (const candidate of batch) {
-        const poolAddr = candidate.primaryPoolAddress!.trim();
-        const poolKey =
-          network === "solana" ? poolAddr : poolAddr.toLowerCase();
-        const candAddrKey =
-          network === "solana"
-            ? (candidate.addressNormalized ?? candidate.address)
-            : (candidate.addressNormalized ?? candidate.address).toLowerCase();
-        const match = byPool.get(poolKey) ?? byAddress.get(candAddrKey);
-
-        if (!match) {
-          const prev = graduatedPoolBackoff.get(poolAddr);
-          graduatedPoolBackoff.set(poolAddr, {
-            failures: (prev?.failures ?? 0) + 1,
-            lastAttemptMs: effectiveNowMs,
-          });
-          continue;
-        }
-
-        graduatedPoolBackoff.delete(poolAddr);
-        updates.push({
-          addressNormalized: candidate.addressNormalized ?? candidate.address,
-          priceUsd: match.priceUsd,
-          marketCapUsd: match.marketCapUsd ?? null,
-          volume24hUsd: match.volume24hUsd,
-          liquidityUsd: match.liquidityUsd,
-          change24hPct: match.change24hPct,
-          providerSource: refreshed.providerName ?? match.provider,
-          observedAt,
-        });
-      }
-
-      if (updates.length === 0) return 0;
-      if (typeof batchUpdateGraduatedMarketMetrics !== "function") return 0;
-
-      return await batchUpdateGraduatedMarketMetrics(network, updates);
+        scope: "graduated_market_refresh",
+        candidates,
+        effectiveNowMs,
+        force: options?.force ?? false,
+        dbOverride: options?.dbOverride,
+        backoffMap: graduatedPoolBackoff,
+        allowBondingCurveDex: false,
+      });
     } catch {
       return 0;
     }
@@ -512,6 +558,72 @@ export async function refreshGraduatedMarketsBatch(options?: {
 
   if (!options?.force) {
     inFlightGraduatedRefresh = promise;
+  }
+
+  return promise;
+}
+
+/**
+ * Independently refreshes market metrics (price, verified market cap, 24H volume,
+ * liquidity, 24H change) for the stalest batch of active ungraduated (Bonding) assets
+ * that have an indexed primaryPoolAddress (<= 30 pools per 60s cooldown).
+ */
+export async function refreshBondingPoolsBatch(options?: {
+  network?: CatalogNetwork;
+  nowMs?: number;
+  force?: boolean;
+  dbOverride?: RateLimitExecutor;
+}): Promise<number> {
+  const network = options?.network ?? "solana";
+  if (inFlightBondingPoolRefresh && !options?.force) {
+    return inFlightBondingPoolRefresh;
+  }
+
+  const effectiveNowMs = options?.nowMs ?? Date.now();
+  if (!options?.force) {
+    if (
+      lastBondingPoolRefreshAttemptMs !== null &&
+      effectiveNowMs - lastBondingPoolRefreshAttemptMs >= 0 &&
+      effectiveNowMs - lastBondingPoolRefreshAttemptMs <
+        GRADUATED_REFRESH_COOLDOWN_MS
+    ) {
+      return 0;
+    }
+    lastBondingPoolRefreshAttemptMs = effectiveNowMs;
+  }
+
+  const run = async (): Promise<number> => {
+    try {
+      if (typeof listBondingPoolRefreshCandidates !== "function") {
+        return 0;
+      }
+      const candidates = await listBondingPoolRefreshCandidates({
+        network,
+        limit: 120,
+      });
+      return await executePoolsMultiRefresh({
+        network,
+        scope: "bonding_market_refresh",
+        candidates,
+        effectiveNowMs,
+        force: options?.force ?? false,
+        dbOverride: options?.dbOverride,
+        backoffMap: bondingPoolBackoff,
+        allowBondingCurveDex: true,
+      });
+    } catch {
+      return 0;
+    }
+  };
+
+  const promise = run().finally(() => {
+    if (inFlightBondingPoolRefresh === promise) {
+      inFlightBondingPoolRefresh = null;
+    }
+  });
+
+  if (!options?.force) {
+    inFlightBondingPoolRefresh = promise;
   }
 
   return promise;
@@ -1252,20 +1364,27 @@ export async function syncExternalMarketsToCatalog(
   }
 
   if (network === "solana") {
-    const [curveEnriched, graduatedRefreshed] = await Promise.all([
-      enrichUngraduatedPumpFunCurves({
-        nowMs: options.nowMs,
-        force: options.force,
-        dbOverride: options.dbOverride,
-      }),
-      refreshGraduatedMarketsBatch({
-        network: "solana",
-        nowMs: options.nowMs,
-        force: options.force,
-        dbOverride: options.dbOverride,
-      }),
-    ]);
-    syncedAssets += curveEnriched + graduatedRefreshed;
+    const [curveEnriched, bondingPoolRefreshed, graduatedRefreshed] =
+      await Promise.all([
+        enrichUngraduatedPumpFunCurves({
+          nowMs: options.nowMs,
+          force: options.force,
+          dbOverride: options.dbOverride,
+        }),
+        refreshBondingPoolsBatch({
+          network: "solana",
+          nowMs: options.nowMs,
+          force: options.force,
+          dbOverride: options.dbOverride,
+        }),
+        refreshGraduatedMarketsBatch({
+          network: "solana",
+          nowMs: options.nowMs,
+          force: options.force,
+          dbOverride: options.dbOverride,
+        }),
+      ]);
+    syncedAssets += curveEnriched + bondingPoolRefreshed + graduatedRefreshed;
   }
 
   if (network === "solana" && includeSolanaRpcFallback) {

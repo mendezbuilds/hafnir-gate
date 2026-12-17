@@ -233,7 +233,7 @@ export function TrenchesSection({
           network: "solana",
           graduated: "false",
           sort: "newest",
-          limit: "24",
+          limit: "60",
           sync: "false",
         });
         if (search.trim()) params.set("search", search.trim());
@@ -255,7 +255,7 @@ export function TrenchesSection({
           network: "solana",
           graduated: "true",
           sort: "newest",
-          limit: "36",
+          limit: "60",
           sync: "false",
         });
         if (search.trim()) params.set("search", search.trim());
@@ -1235,7 +1235,9 @@ export function TrenchesSection({
                             BUYS
                           </p>
                           <p className="truncate text-xs font-medium text-[#8fa3ae]">
-                            —
+                            {asset.buys24h != null
+                              ? asset.buys24h.toLocaleString("en-US")
+                              : "—"}
                           </p>
                         </div>
                         <div className="min-w-0">
@@ -1243,7 +1245,9 @@ export function TrenchesSection({
                             SELLS
                           </p>
                           <p className="truncate text-xs font-medium text-[#8fa3ae]">
-                            —
+                            {asset.sells24h != null
+                              ? asset.sells24h.toLocaleString("en-US")
+                              : "—"}
                           </p>
                         </div>
                         <div className="min-w-0">

@@ -893,4 +893,90 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
       "Stale · 45m",
     );
   });
+
+  it("excludes completed 100% curves without a verified DEX pool from Bonding and renders real buys24h/sells24h when available", async () => {
+    const completedUnmigrated = makeSolanaSpot({
+      address: "MintCompletedNoPool11111111111111111111111111",
+      symbol: "COMP100",
+      name: "Completed No Pool",
+      origin: "pumpfun",
+      dexId: "pumpfun",
+      graduated: true,
+      primaryPoolAddress: null,
+      priceUsd: null,
+      liquidityUsd: null,
+      bondingCurve: {
+        program: "pump-fun",
+        progressPct: 100,
+        virtualSolReserves: "0",
+        virtualTokenReserves: "0",
+        realSolReserves: null,
+        realTokenReserves: null,
+        graduated: true,
+        pumpSwapPoolAddress: null,
+        updatedAt: Date.now(),
+      },
+    });
+    const activeBonding = makeSolanaSpot({
+      address: "MintActiveBonding1111111111111111111111111111",
+      symbol: "ACTBOND",
+      name: "Active Bonding",
+      origin: "pumpfun",
+      dexId: "pumpfun",
+      graduated: false,
+      priceUsd: 0.000012,
+      liquidityUsd: 4_500,
+      volume24hUsd: 18_000,
+      change24hPct: 14.5,
+      buys24h: 120,
+      sells24h: 45,
+      bondingCurve: {
+        program: "pump-fun",
+        progressPct: 37,
+        virtualSolReserves: "45",
+        virtualTokenReserves: "650000",
+        realSolReserves: "15",
+        realTokenReserves: "500000",
+        graduated: false,
+        pumpSwapPoolAddress: null,
+        updatedAt: Date.now(),
+      },
+    });
+
+    const buckets = partitionTrenchesStageBuckets({
+      discoverAssets: [completedUnmigrated, activeBonding],
+    });
+    expect(buckets.bonding.map((a) => a.symbol)).toEqual(["ACTBOND"]);
+    expect(buckets.graduated).toEqual([]);
+
+    vi.stubGlobal(
+      "fetch",
+      vi.fn(async (input: RequestInfo | URL) => {
+        const url = String(input);
+        if (url.startsWith("/api/markets/discover")) {
+          return {
+            ok: true,
+            json: async () => ({
+              spotAssets: [completedUnmigrated, activeBonding],
+              providerStatus: { solana: { status: "live", reason: null } },
+              fetchedAt: Date.now(),
+            }),
+          };
+        }
+        return { ok: true, json: async () => ({ items: [], records: [] }) };
+      }),
+    );
+
+    renderTrenches();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    const bondingBoard = screen.getByTestId("trenches-board-bonding");
+    expect(within(bondingBoard).queryByTestId("trenches-card-COMP100")).not.toBeInTheDocument();
+    const activeCard = within(bondingBoard).getByTestId("trenches-card-ACTBOND");
+    expect(within(activeCard).getByText("37%")).toBeInTheDocument();
+    expect(within(activeCard).getByText("120")).toBeInTheDocument();
+    expect(within(activeCard).getByText("45")).toBeInTheDocument();
+  });
 });

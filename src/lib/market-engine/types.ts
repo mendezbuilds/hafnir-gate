@@ -72,6 +72,8 @@ export interface SpotAsset {
   liquidityType?: "bonding_curve" | "amm_pool" | null;
   volume24hUsd: number | null;
   change24hPct: number | null;
+  buys24h?: number | null;
+  sells24h?: number | null;
   graduated?: boolean | null;
   origin?: string | null;
   bondingCurve?: BondingCurveState | null;

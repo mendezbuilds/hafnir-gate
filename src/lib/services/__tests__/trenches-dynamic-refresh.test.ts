@@ -1469,4 +1469,50 @@ describe("Trenches Dynamic Refresh Improvements", () => {
     expect(third).toBe(2);
     expect(refreshBatchSpy).toHaveBeenCalledTimes(2);
   });
+
+  it("never fabricates bondingCurve progressPct when catalog bondingCurveProgressPct is null", async () => {
+    const { mapCatalogAssetToSpotAsset } = await import(
+      "@/lib/services/market-catalog"
+    );
+    const now = new Date("2026-12-17T08:00:00.000Z");
+    const spot = mapCatalogAssetToSpotAsset({
+      id: "id-null-progress",
+      canonicalId: "spot:solana:MintNullProg1111111111111111111111111111111",
+      network: "solana",
+      address: "MintNullProg1111111111111111111111111111111",
+      addressNormalized: "MintNullProg1111111111111111111111111111111",
+      symbol: "NULLP",
+      name: "Null Progress",
+      decimals: 6,
+      logoUrl: null,
+      metadataUri: null,
+      origin: "pumpfun",
+      launchPlatform: "pumpfun",
+      mintAuthority: null,
+      freezeAuthority: null,
+      verificationStatus: "discovered",
+      tradabilityStatus: "unverified",
+      riskStatus: "low",
+      priceUsd: null,
+      marketCapUsd: null,
+      liquidityUsd: null,
+      volume24hUsd: null,
+      change24hPct: null,
+      bondingCurveProgressPct: null,
+      graduated: true,
+      primaryPoolAddress: null,
+      providerSource: "Solana RPC (Bonding Curve)",
+      isActive: true,
+      firstDiscoveredAt: now,
+      tokenCreatedAt: now,
+      lastMetadataUpdatedAt: now,
+      lastMarketDataUpdatedAt: null,
+      lastCurveAttemptAt: now,
+      curveFailureCount: 0,
+      createdAt: now,
+      updatedAt: now,
+    });
+
+    expect(spot.bondingCurve).toBeNull();
+  });
 });

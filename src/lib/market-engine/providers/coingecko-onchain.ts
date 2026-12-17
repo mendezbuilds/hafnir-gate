@@ -437,6 +437,8 @@ export class CoinGeckoOnchainAdapter
     const changeObj = attrs.price_change_percentage as
       | Record<string, unknown>
       | undefined;
+    const txObj = attrs.transactions as Record<string, unknown> | undefined;
+    const tx24h = txObj?.h24 as Record<string, unknown> | undefined;
 
     const address = normalizedPool.baseAsset.address;
     const addressNormalized =
@@ -467,6 +469,8 @@ export class CoinGeckoOnchainAdapter
       liquidityUsd: normalizedPool.liquidityUsd,
       volume24hUsd: normalizedPool.volume24hUsd,
       change24hPct: parseFinite(changeObj?.h24),
+      buys24h: parseFinite(tx24h?.buys),
+      sells24h: parseFinite(tx24h?.sells),
       provider: providerName,
       updatedAt:
         (parseIsoTimestamp(attrs.updated_at) ??
