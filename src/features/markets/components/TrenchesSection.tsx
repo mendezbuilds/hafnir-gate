@@ -51,6 +51,7 @@ interface TrenchesDiscoverResponse {
 }
 
 interface TrenchesCatalogNewResponse {
+  total?: number;
   items?: SpotAsset[];
   records?: Array<{
     canonicalId: string;
@@ -225,6 +226,18 @@ export function TrenchesSection({
     retry: false,
   });
 
+  const [bondingCatalogPage, setBondingCatalogPage] = useState(1);
+  const [isLoadingOlderBonding, setIsLoadingOlderBonding] = useState(false);
+  const [retainedBondingState, setRetainedBondingState] = useState<{
+    searchKey: string;
+    byCanonical: Map<string, SpotAsset>;
+    discoveredAtByCanonical: Map<string, number>;
+  }>(() => ({
+    searchKey: "",
+    byCanonical: new Map(),
+    discoveredAtByCanonical: new Map(),
+  }));
+
   const { data: catalogNewData, isLoading: isCatalogNewLoading } =
     useQuery<TrenchesCatalogNewResponse>({
       queryKey: ["assets-trenches-solana-new-catalog", search],
@@ -233,7 +246,7 @@ export function TrenchesSection({
           network: "solana",
           graduated: "false",
           sort: "newest",
-          limit: "100",
+          limit: "60",
           sync: "false",
         });
         if (search.trim()) params.set("search", search.trim());
@@ -362,8 +375,111 @@ export function TrenchesSection({
       refetchOnWindowFocus: false,
     });
 
+  useEffect(() => {
+    const normalizedSearch = search.trim();
+    setRetainedBondingState((prev) => {
+      const isNewSearch = prev.searchKey !== normalizedSearch;
+      const nextByCanonical = isNewSearch
+        ? new Map<string, SpotAsset>()
+        : new Map(prev.byCanonical);
+      const nextDiscovered = isNewSearch
+        ? new Map<string, number>()
+        : new Map(prev.discoveredAtByCanonical);
+
+      for (const item of catalogNewData?.items ?? []) {
+        if (!item.graduated) {
+          nextByCanonical.set(item.canonicalId, item);
+        } else {
+          nextByCanonical.delete(item.canonicalId);
+        }
+      }
+      for (const rec of catalogNewData?.records ?? []) {
+        if (!rec.firstDiscoveredAt) continue;
+        const ms = Date.parse(rec.firstDiscoveredAt);
+        if (Number.isFinite(ms)) {
+          nextDiscovered.set(rec.canonicalId, ms);
+        }
+      }
+      for (const gradItem of catalogGraduatedData?.items ?? []) {
+        if (gradItem.graduated) {
+          nextByCanonical.delete(gradItem.canonicalId);
+        }
+      }
+      for (const spot of data?.spotAssets ?? []) {
+        if (spot.graduated) {
+          nextByCanonical.delete(spot.canonicalId);
+        }
+      }
+
+      return {
+        searchKey: normalizedSearch,
+        byCanonical: nextByCanonical,
+        discoveredAtByCanonical: nextDiscovered,
+      };
+    });
+    if (retainedBondingState.searchKey !== normalizedSearch) {
+      setBondingCatalogPage(1);
+    }
+  }, [
+    search,
+    catalogNewData?.items,
+    catalogNewData?.records,
+    catalogGraduatedData?.items,
+    data?.spotAssets,
+    retainedBondingState.searchKey,
+  ]);
+
+  const hasMoreOlderBonding =
+    (catalogNewData?.total ?? 0) > retainedBondingState.byCanonical.size;
+
+  async function loadMoreOlderBonding() {
+    if (isLoadingOlderBonding || !hasMoreOlderBonding) return;
+    const nextPage = bondingCatalogPage + 1;
+    setIsLoadingOlderBonding(true);
+    try {
+      const params = new URLSearchParams({
+        network: "solana",
+        graduated: "false",
+        sort: "newest",
+        page: String(nextPage),
+        limit: "60",
+        sync: "false",
+      });
+      if (search.trim()) params.set("search", search.trim());
+      const res = await fetch(`/api/markets/catalog?${params.toString()}`);
+      if (!res.ok) return;
+      const json = (await res.json()) as TrenchesCatalogNewResponse;
+      setRetainedBondingState((prev) => {
+        const nextByCanonical = new Map(prev.byCanonical);
+        const nextDiscovered = new Map(prev.discoveredAtByCanonical);
+        for (const item of json.items ?? []) {
+          if (!item.graduated) {
+            nextByCanonical.set(item.canonicalId, item);
+          }
+        }
+        for (const rec of json.records ?? []) {
+          if (!rec.firstDiscoveredAt) continue;
+          const ms = Date.parse(rec.firstDiscoveredAt);
+          if (Number.isFinite(ms)) {
+            nextDiscovered.set(rec.canonicalId, ms);
+          }
+        }
+        return {
+          ...prev,
+          byCanonical: nextByCanonical,
+          discoveredAtByCanonical: nextDiscovered,
+        };
+      });
+      setBondingCatalogPage(nextPage);
+    } finally {
+      setIsLoadingOlderBonding(false);
+    }
+  }
+
   const catalogDiscoveredAtByCanonical = useMemo(() => {
-    const map = new Map<string, number>();
+    const map = new Map<string, number>(
+      retainedBondingState.discoveredAtByCanonical,
+    );
     for (const rec of [
       ...(catalogNewData?.records ?? []),
       ...(catalogGraduatedData?.records ?? []),
@@ -375,13 +491,24 @@ export function TrenchesSection({
       }
     }
     return map;
-  }, [catalogNewData?.records, catalogGraduatedData?.records]);
+  }, [
+    retainedBondingState.discoveredAtByCanonical,
+    catalogNewData?.records,
+    catalogGraduatedData?.records,
+  ]);
+
+  const retainedCatalogNewAssets = useMemo(() => {
+    if (retainedBondingState.byCanonical.size > 0) {
+      return Array.from(retainedBondingState.byCanonical.values());
+    }
+    return catalogNewData?.items ?? [];
+  }, [retainedBondingState.byCanonical, catalogNewData?.items]);
 
   const stageBuckets = useMemo(
     () =>
       partitionTrenchesStageBuckets({
         discoverAssets: data?.spotAssets ?? [],
-        catalogNewAssets: catalogNewData?.items ?? [],
+        catalogNewAssets: retainedCatalogNewAssets,
         catalogGraduatedAssets: catalogGraduatedData?.items ?? [],
         catalogDiscoveredAtByCanonical,
         watchlistByCanonical,
@@ -389,7 +516,7 @@ export function TrenchesSection({
       }),
     [
       data?.spotAssets,
-      catalogNewData?.items,
+      retainedCatalogNewAssets,
       catalogGraduatedData?.items,
       catalogDiscoveredAtByCanonical,
       watchlistByCanonical,
@@ -1001,7 +1128,8 @@ export function TrenchesSection({
                     </div>
                   )}
 
-                  {board.boardView.totalPages > 1 ? (
+                  {board.boardView.totalPages > 1 ||
+                  (board.id === "bonding" && hasMoreOlderBonding) ? (
                     <div
                       className="flex shrink-0 items-center justify-between gap-2 border-t border-white/[0.06] pt-2"
                       data-testid={`mobile-trenches-pagination-${board.id}`}
@@ -1010,6 +1138,16 @@ export function TrenchesSection({
                         Page {board.boardView.page} of {board.boardView.totalPages}
                       </span>
                       <div className="flex items-center gap-1.5">
+                        {board.id === "bonding" && hasMoreOlderBonding ? (
+                          <button
+                            type="button"
+                            disabled={isLoadingOlderBonding}
+                            onClick={() => void loadMoreOlderBonding()}
+                            className="rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/10 px-2 py-1 text-[11px] font-medium text-[#84fbe0] disabled:opacity-40 cursor-pointer"
+                          >
+                            {isLoadingOlderBonding ? "Loading..." : "Load older"}
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           disabled={board.boardView.page <= 1}
@@ -1331,7 +1469,8 @@ export function TrenchesSection({
               })}
             </div>
                   )}
-                  {board.boardView.totalPages > 1 ? (
+                  {board.boardView.totalPages > 1 ||
+                  (board.id === "bonding" && hasMoreOlderBonding) ? (
                     <div
                       className="flex shrink-0 items-center justify-between gap-3 border-t border-white/[0.06] pt-2"
                       data-testid={`trenches-pagination-${board.id}`}
@@ -1340,6 +1479,16 @@ export function TrenchesSection({
                         Page {board.boardView.page} of {board.boardView.totalPages} ({board.boardView.totalCount} total)
                       </span>
                       <div className="flex items-center gap-1.5">
+                        {board.id === "bonding" && hasMoreOlderBonding ? (
+                          <button
+                            type="button"
+                            disabled={isLoadingOlderBonding}
+                            onClick={() => void loadMoreOlderBonding()}
+                            className="rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/10 px-2.5 py-1 text-xs font-medium text-[#84fbe0] disabled:opacity-40 cursor-pointer"
+                          >
+                            {isLoadingOlderBonding ? "Loading..." : "Load older"}
+                          </button>
+                        ) : null}
                         <button
                           type="button"
                           disabled={board.boardView.page <= 1}

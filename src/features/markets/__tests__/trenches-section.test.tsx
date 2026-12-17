@@ -979,4 +979,118 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
     expect(within(activeCard).getByText("120")).toBeInTheDocument();
     expect(within(activeCard).getByText("45")).toBeInTheDocument();
   });
+
+  it("retains older Bonding tokens when new discoveries arrive on poll and supports loading older catalog pages", async () => {
+    const t0 = Date.parse("2026-12-17T08:00:00.000Z");
+    const olderBond = makeSolanaSpot({
+      address: "MintOlderBond1111111111111111111111111111111",
+      symbol: "OLDBND",
+      name: "Older Bonding",
+      origin: "pumpfun",
+      dexId: "pumpfun",
+      graduated: false,
+      updatedAt: t0 - 600_000,
+    });
+    const newerBond = makeSolanaSpot({
+      address: "MintNewerBond2222222222222222222222222222222",
+      symbol: "NEWBND",
+      name: "Newer Bonding",
+      origin: "pumpfun",
+      dexId: "pumpfun",
+      graduated: false,
+      updatedAt: t0 - 10_000,
+    });
+    const page2OlderBond = makeSolanaSpot({
+      address: "MintPage2Older333333333333333333333333333333",
+      symbol: "P2OLD",
+      name: "Page 2 Older",
+      origin: "pumpfun",
+      dexId: "pumpfun",
+      graduated: false,
+      updatedAt: t0 - 1_200_000,
+    });
+
+    let pollCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/markets/catalog") && url.includes("graduated=false")) {
+        if (url.includes("page=2")) {
+          return {
+            ok: true,
+            json: async () => ({
+              total: 3,
+              items: [page2OlderBond],
+              records: [
+                {
+                  canonicalId: page2OlderBond.canonicalId,
+                  firstDiscoveredAt: new Date(t0 - 1_200_000).toISOString(),
+                },
+              ],
+            }),
+          };
+        }
+        pollCount += 1;
+        // First poll has olderBond; second poll simulates a new batch returning only newerBond
+        const items = pollCount === 1 ? [olderBond] : [newerBond];
+        const records = items.map((item) => ({
+          canonicalId: item.canonicalId,
+          firstDiscoveredAt: new Date(item.updatedAt).toISOString(),
+        }));
+        return {
+          ok: true,
+          json: async () => ({
+            total: 3,
+            items,
+            records,
+          }),
+        };
+      }
+      if (url.startsWith("/api/markets/discover")) {
+        return {
+          ok: true,
+          json: async () => ({
+            spotAssets: [],
+            providerStatus: { solana: { status: "live", reason: null } },
+            fetchedAt: Date.now(),
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ items: [], records: [] }) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderTrenches();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    const bondingBoard = screen.getByTestId("trenches-board-bonding");
+    expect(within(bondingBoard).getByTestId("trenches-card-OLDBND")).toBeInTheDocument();
+
+    // Advance 20s to trigger next catalog poll returning only newerBond
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+
+    // Both NEWBND (top) and OLDBND (retained below) are present
+    const cardsAfterPoll = within(bondingBoard).getAllByTestId(/^trenches-card-/);
+    expect(cardsAfterPoll.map((el) => el.getAttribute("data-testid"))).toEqual([
+      "trenches-card-NEWBND",
+      "trenches-card-OLDBND",
+    ]);
+
+    // Load older catalog page -> appends P2OLD below OLDBND
+    const loadOlderBtn = within(bondingBoard).getByRole("button", { name: /Load older/i });
+    await act(async () => {
+      fireEvent.click(loadOlderBtn);
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    const cardsAfterPage2 = within(bondingBoard).getAllByTestId(/^trenches-card-/);
+    expect(cardsAfterPage2.map((el) => el.getAttribute("data-testid"))).toEqual([
+      "trenches-card-NEWBND",
+      "trenches-card-OLDBND",
+      "trenches-card-P2OLD",
+    ]);
+  });
 });
