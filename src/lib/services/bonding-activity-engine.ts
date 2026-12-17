@@ -17,8 +17,10 @@ export interface SolanaTokenActivitySnapshot {
 const DEXSCREENER_BATCH_LIMIT = 30;
 const DEXSCREENER_TIMEOUT_MS = 5_000;
 const ACTIVITY_CACHE_TTL_MS = 10 * 60 * 1000;
+const MAX_PROCESSED_TRADE_EVENTS = 10_000;
 
 const activitySnapshotCache = new Map<string, SolanaTokenActivitySnapshot>();
+const processedTradeEventIds = new Set<string>();
 
 function parseFiniteNumber(val: unknown): number | null {
   if (typeof val === "number") {
@@ -43,6 +45,7 @@ function parsePositiveNumber(val: unknown): number | null {
 
 export function resetBondingActivityCacheForTests(): void {
   activitySnapshotCache.clear();
+  processedTradeEventIds.clear();
 }
 
 export function recordTokenActivitySnapshot(
@@ -50,6 +53,107 @@ export function recordTokenActivitySnapshot(
   snapshot: SolanaTokenActivitySnapshot,
 ): void {
   activitySnapshotCache.set(canonicalId, snapshot);
+}
+
+/**
+ * Records an on-chain buy/sell event idempotently, updating live buys/sells,
+ * volume24hUsd, and priceUsd while preventing duplicate event counting and
+ * out-of-order stale overwrites.
+ */
+export function recordOnChainTradeEvent(params: {
+  eventId: string;
+  address: string;
+  side: "buy" | "sell";
+  volumeUsd?: number | null;
+  priceUsd?: number | null;
+  timestampMs?: number;
+}): { accepted: boolean; duplicate: boolean; snapshot: SolanaTokenActivitySnapshot | null } {
+  const eventId = params.eventId.trim();
+  const address = params.address.trim();
+  if (!eventId || !address) {
+    return { accepted: false, duplicate: false, snapshot: null };
+  }
+
+  if (processedTradeEventIds.has(eventId)) {
+    return {
+      accepted: false,
+      duplicate: true,
+      snapshot: activitySnapshotCache.get(`spot:solana:${address}`) ?? null,
+    };
+  }
+
+  if (processedTradeEventIds.size >= MAX_PROCESSED_TRADE_EVENTS) {
+    const oldest = processedTradeEventIds.values().next().value;
+    if (oldest) processedTradeEventIds.delete(oldest);
+  }
+  processedTradeEventIds.add(eventId);
+
+  const canonicalId = `spot:solana:${address}`;
+  const existing = activitySnapshotCache.get(canonicalId);
+  const ts = params.timestampMs ?? Date.now();
+  const isNewerOrEqual = !existing || ts >= existing.observedAtMs;
+
+  const addedVol =
+    params.volumeUsd !== undefined &&
+    params.volumeUsd !== null &&
+    Number.isFinite(params.volumeUsd) &&
+    params.volumeUsd > 0
+      ? params.volumeUsd
+      : 0;
+
+  const nextBuys =
+    (existing?.buys24h ?? 0) + (params.side === "buy" ? 1 : 0);
+  const nextSells =
+    (existing?.sells24h ?? 0) + (params.side === "sell" ? 1 : 0);
+  const nextVol =
+    existing?.volume24hUsd != null
+      ? existing.volume24hUsd + addedVol
+      : addedVol > 0
+        ? addedVol
+        : null;
+  const nextPrice =
+    isNewerOrEqual &&
+    params.priceUsd !== undefined &&
+    params.priceUsd !== null &&
+    Number.isFinite(params.priceUsd) &&
+    params.priceUsd > 0
+      ? params.priceUsd
+      : (existing?.priceUsd ?? null);
+
+  const snapshot: SolanaTokenActivitySnapshot = {
+    address,
+    priceUsd: nextPrice,
+    marketCapUsd: existing?.marketCapUsd ?? null,
+    liquidityUsd: existing?.liquidityUsd ?? null,
+    volume24hUsd: nextVol,
+    change24hPct: existing?.change24hPct ?? null,
+    buys24h: nextBuys,
+    sells24h: nextSells,
+    primaryPoolAddress: existing?.primaryPoolAddress ?? null,
+    logoUrl: existing?.logoUrl ?? null,
+    observedAtMs: Math.max(ts, existing?.observedAtMs ?? 0),
+  };
+
+  activitySnapshotCache.set(canonicalId, snapshot);
+  return { accepted: true, duplicate: false, snapshot };
+}
+
+export function getLiveActivityUpdatesSince(
+  sinceMs: number,
+  nowMs: number = Date.now(),
+): SolanaTokenActivitySnapshot[] {
+  const updates: SolanaTokenActivitySnapshot[] = [];
+  for (const [canonicalId, snap] of activitySnapshotCache.entries()) {
+    if (nowMs - snap.observedAtMs > ACTIVITY_CACHE_TTL_MS) {
+      activitySnapshotCache.delete(canonicalId);
+      continue;
+    }
+    if (snap.observedAtMs > sinceMs) {
+      updates.push(snap);
+    }
+  }
+  updates.sort((a, b) => b.observedAtMs - a.observedAtMs);
+  return updates.slice(0, 100);
 }
 
 export function getCachedTokenActivity(

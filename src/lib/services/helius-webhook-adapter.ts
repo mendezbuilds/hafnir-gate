@@ -24,6 +24,16 @@ const PUMP_FUN_CREATE_V2_DISCRIMINATOR = Uint8Array.from([
   0xd6, 0x90, 0x4c, 0xec, 0x5f, 0x8b, 0x31, 0xb4,
 ]);
 
+/** Anchor discriminator for Pump.fun `global:buy` instruction: sha256("global:buy")[0..8] */
+const PUMP_FUN_BUY_DISCRIMINATOR = Uint8Array.from([
+  0x66, 0x06, 0x3d, 0x12, 0x01, 0xda, 0xeb, 0xea,
+]);
+
+/** Anchor discriminator for Pump.fun `global:sell` instruction: sha256("global:sell")[0..8] */
+const PUMP_FUN_SELL_DISCRIMINATOR = Uint8Array.from([
+  0x33, 0xe6, 0x85, 0xa4, 0x01, 0x7f, 0x83, 0xad,
+]);
+
 const METADATA_FETCH_TIMEOUT_MS = 2_500;
 const MAX_METADATA_BYTES = 1_048_576; // 1 MB
 const MAX_METADATA_REDIRECTS = 3;
@@ -209,12 +219,27 @@ export function logWebhookEvent(
   }
 }
 
+export interface NormalizedTradeEvent {
+  eventId: string;
+  txSignature: string;
+  mint: string;
+  side: "buy" | "sell";
+  solAmount: number | null;
+  tokenAmount: number | null;
+  timestampMs: number;
+}
+
 export type HeliusAdaptationResult =
   | {
       kind: "normalized";
       event: NormalizedWebhookEvent;
       sourceFormat: "normalized" | "helius_enhanced" | "helius_raw";
       enrichmentFailed?: boolean;
+    }
+  | {
+      kind: "trade";
+      event: NormalizedTradeEvent;
+      sourceFormat: "normalized" | "helius_enhanced";
     }
   | {
       kind: "ignored";
@@ -1176,7 +1201,111 @@ export async function adaptWebhookPayloadItem(
 
     const tx = enhancedCheck.data;
     const classification = isPumpFunCreationEnhancedTx(tx);
+function detectPumpFunTradeSide(
+  tx: HeliusEnhancedTransaction,
+): "buy" | "sell" | null {
+  if (tx.transactionError !== undefined && tx.transactionError !== null) {
+    return null;
+  }
+  const txType = tx.type.toUpperCase();
+  const txSource = (tx.source ?? "").toUpperCase();
+  if (txType === "TOKEN_MINT" && txSource !== "PUMP_FUN") {
+    return null;
+  }
+  const pumpIxs = extractPumpFunInstructions(tx);
+  for (const ix of pumpIxs) {
+    if (!ix.data) continue;
+    try {
+      const decoded = bs58.decode(ix.data);
+      if (matchesDiscriminator(decoded, PUMP_FUN_BUY_DISCRIMINATOR)) {
+        return "buy";
+      }
+      if (matchesDiscriminator(decoded, PUMP_FUN_SELL_DISCRIMINATOR)) {
+        return "sell";
+      }
+    } catch {
+      // Ignore malformed base58
+    }
+  }
+  if (
+    tx.type.toUpperCase() === "SWAP" &&
+    (tx.source ?? "").toUpperCase() === "PUMP_FUN"
+  ) {
+    const feePayer = tx.feePayer;
+    if (feePayer) {
+      const feePayerNet = (tx.accountData ?? []).find(
+        (a) => a.account === feePayer,
+      )?.nativeBalanceChange;
+      if (typeof feePayerNet === "number" && feePayerNet < 0) return "buy";
+      if (typeof feePayerNet === "number" && feePayerNet > 0) return "sell";
+    }
+  }
+  return null;
+}
+
+function extractTradeAmountsFromEnhancedTx(
+  tx: HeliusEnhancedTransaction,
+  mint: string,
+): { solAmount: number | null; tokenAmount: number | null } {
+  let solAmount: number | null = null;
+  let tokenAmount: number | null = null;
+
+  for (const t of tx.tokenTransfers ?? []) {
+    if (t.mint === mint && typeof t.tokenAmount === "number" && t.tokenAmount > 0) {
+      tokenAmount = t.tokenAmount;
+    }
+    if (
+      t.mint === WSOL_MINT &&
+      typeof t.tokenAmount === "number" &&
+      t.tokenAmount > 0
+    ) {
+      solAmount = t.tokenAmount;
+    }
+  }
+
+  if (solAmount === null && tx.feePayer) {
+    const feePayerChange = (tx.accountData ?? []).find(
+      (a) => a.account === tx.feePayer,
+    )?.nativeBalanceChange;
+    if (typeof feePayerChange === "number" && feePayerChange !== 0) {
+      const absSol = Math.abs(feePayerChange) / 1_000_000_000;
+      if (Number.isFinite(absSol) && absSol > 0) {
+        solAmount = absSol;
+      }
+    }
+  }
+
+  return { solAmount, tokenAmount };
+}
+
     if (!classification.isPumpCreate) {
+      const tradeSide = detectPumpFunTradeSide(tx);
+      if (tradeSide) {
+        const { mint } = extractMintFromEnhancedTx(tx);
+        if (mint) {
+          const { solAmount, tokenAmount } = extractTradeAmountsFromEnhancedTx(
+            tx,
+            mint,
+          );
+          const timestampMs =
+            typeof tx.timestamp === "number" && tx.timestamp > 0
+              ? tx.timestamp * 1000
+              : Date.now();
+          return {
+            kind: "trade",
+            sourceFormat: "helius_enhanced",
+            event: {
+              eventId: `helius:${tx.signature}:token_trade:${mint}:${tradeSide}`,
+              txSignature: tx.signature,
+              mint,
+              side: tradeSide,
+              solAmount,
+              tokenAmount,
+              timestampMs,
+            },
+          };
+        }
+      }
       return {
         kind: "ignored",
         reason: classification.reason ?? "Unsupported Helius transaction",

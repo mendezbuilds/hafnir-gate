@@ -11,6 +11,61 @@ export type MobileTrenchesCategory = TrenchesStage;
 export const PUMP_SWAP_POST_GRADUATED_MIN_LIQUIDITY_USD = 25_000;
 export const MOBILE_NEW_LAUNCH_WINDOW_MS = 60 * 60 * 1000; // 1 hour
 export const MOBILE_BONDING_PROGRESS_THRESHOLD_PCT = 10;
+export const BONDING_PENDING_ENRICHMENT_WINDOW_MS = 5 * 60 * 1000; // 5 minutes
+
+export type BondingDataEligibility =
+  | "eligible"
+  | "pending_enrichment"
+  | "insufficient_data";
+
+/**
+ * Minimum genuine data eligibility classifier for active Bonding tokens.
+ * Prevents empty `— — — —` tokens from cluttering the Bonding board until
+ * verified on-chain curve or market metrics are resolved.
+ */
+export function classifyBondingDataEligibility(
+  asset: SpotAsset,
+  options?: {
+    nowMs?: number;
+    discoveredAtMs?: number | null;
+    curveFailureCount?: number;
+  },
+): BondingDataEligibility {
+  const validAddress =
+    typeof asset.address === "string" && asset.address.trim().length >= 32;
+  const validSymbol =
+    typeof asset.symbol === "string" &&
+    asset.symbol.trim().length > 0 &&
+    asset.symbol.trim().toUpperCase() !== "UNKNOWN";
+  const validName =
+    typeof asset.name === "string" &&
+    asset.name.trim().length > 0 &&
+    asset.name.trim() !== "Unknown Token";
+  const hasMarketOrCurveState =
+    (asset.priceUsd !== null && Number.isFinite(asset.priceUsd)) ||
+    (asset.liquidityUsd !== null && Number.isFinite(asset.liquidityUsd)) ||
+    (asset.marketCapUsd !== null &&
+      asset.marketCapUsd !== undefined &&
+      Number.isFinite(asset.marketCapUsd)) ||
+    asset.bondingCurve !== null;
+
+  if (validAddress && validSymbol && validName && hasMarketOrCurveState) {
+    return "eligible";
+  }
+
+  const nowMs = options?.nowMs ?? Date.now();
+  const discoveredMs = options?.discoveredAtMs ?? asset.updatedAt ?? 0;
+  const failures = options?.curveFailureCount ?? 0;
+  if (
+    failures === 0 &&
+    discoveredMs > 0 &&
+    nowMs - discoveredMs <= BONDING_PENDING_ENRICHMENT_WINDOW_MS
+  ) {
+    return "pending_enrichment";
+  }
+
+  return "insufficient_data";
+}
 
 /**
  * Formats a token discovery timestamp into a compact trading-terminal age
@@ -250,7 +305,11 @@ export function partitionTrenchesStageBuckets({
       // Completed bonding curve awaiting verified DEX pool migration — do not
       // pollute active Bonding with 100% progress and null curve metrics.
       continue;
-    } else {
+    } else if (
+      classifyBondingDataEligibility(asset, {
+        discoveredAtMs: getRecencyMs(asset),
+      }) === "eligible"
+    ) {
       bonding.push(asset);
     }
   }

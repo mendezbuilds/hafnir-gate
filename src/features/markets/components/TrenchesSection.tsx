@@ -30,10 +30,10 @@ import type { TradingFeatureStatus } from "@/lib/services/trading/types";
 import {
   abbreviateContractAddress,
   formatCompactUsd,
-  formatDiscoveryAge,
   formatMarketDataFreshness,
   formatSignedPct,
 } from "../lib/trenches-card-format";
+import { LiveAgeLabel } from "./LiveAgeLabel";
 import { resolveContextualTradeAction } from "../lib/trenches-card-action";
 import {
   getTrenchesLifecycleInfo,
@@ -55,6 +55,7 @@ interface TrenchesCatalogNewResponse {
   items?: SpotAsset[];
   records?: Array<{
     canonicalId: string;
+    tokenCreatedAt?: string | null;
     firstDiscoveredAt?: string | null;
   }>;
 }
@@ -282,6 +283,66 @@ export function TrenchesSection({
       refetchOnWindowFocus: true,
     });
 
+  // Lightweight 5s incremental live-delta sync for real-time buys/sells, volume, and price updates
+  useQuery({
+    queryKey: ["assets-trenches-solana-live-deltas"],
+    queryFn: async () => {
+      try {
+        const res = await fetch("/api/markets/live?network=solana&since=0");
+        if (!res.ok) return { updates: [] };
+        const json = (await res.json()) as {
+          updates?: Array<{
+            address: string;
+            priceUsd: number | null;
+            marketCapUsd: number | null;
+            liquidityUsd: number | null;
+            volume24hUsd: number | null;
+            change24hPct: number | null;
+            buys24h: number | null;
+            sells24h: number | null;
+            observedAtMs: number;
+          }>;
+        };
+        const updates = json.updates ?? [];
+        if (updates.length > 0) {
+          setRetainedBondingState((prev) => {
+            if (prev.byCanonical.size === 0) return prev;
+            let changed = false;
+            const nextByCanonical = new Map(prev.byCanonical);
+            for (const u of updates) {
+              const cid = `spot:solana:${u.address}`;
+              const existing = nextByCanonical.get(cid);
+              if (!existing || u.observedAtMs < (existing.updatedAt ?? 0)) {
+                continue;
+              }
+              changed = true;
+              nextByCanonical.set(cid, {
+                ...existing,
+                priceUsd: u.priceUsd ?? existing.priceUsd,
+                marketCapUsd: u.marketCapUsd ?? existing.marketCapUsd ?? null,
+                liquidityUsd: u.liquidityUsd ?? existing.liquidityUsd,
+                volume24hUsd: u.volume24hUsd ?? existing.volume24hUsd,
+                change24hPct: u.change24hPct ?? existing.change24hPct,
+                buys24h: u.buys24h ?? existing.buys24h ?? null,
+                sells24h: u.sells24h ?? existing.sells24h ?? null,
+                updatedAt: u.observedAtMs,
+              });
+            }
+            return changed ? { ...prev, byCanonical: nextByCanonical } : prev;
+          });
+        }
+        return json;
+      } catch {
+        return { updates: [] };
+      }
+    },
+    staleTime: 4_000,
+    refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    retry: false,
+  });
+
   const clientTradingFlagEnabled =
     process.env.NEXT_PUBLIC_SOLANA_TRADING_ENABLED?.trim().toLowerCase() ===
     "true";
@@ -394,8 +455,9 @@ export function TrenchesSection({
         }
       }
       for (const rec of catalogNewData?.records ?? []) {
-        if (!rec.firstDiscoveredAt) continue;
-        const ms = Date.parse(rec.firstDiscoveredAt);
+        const tsRaw = rec.tokenCreatedAt ?? rec.firstDiscoveredAt;
+        if (!tsRaw) continue;
+        const ms = Date.parse(tsRaw);
         if (Number.isFinite(ms)) {
           nextDiscovered.set(rec.canonicalId, ms);
         }
@@ -480,16 +542,17 @@ export function TrenchesSection({
     const map = new Map<string, number>(
       retainedBondingState.discoveredAtByCanonical,
     );
-    for (const rec of [
-      ...(catalogNewData?.records ?? []),
-      ...(catalogGraduatedData?.records ?? []),
-    ]) {
-      if (!rec.firstDiscoveredAt) continue;
-      const ms = Date.parse(rec.firstDiscoveredAt);
-      if (Number.isFinite(ms)) {
-        map.set(rec.canonicalId, ms);
+      for (const rec of [
+        ...(catalogNewData?.records ?? []),
+        ...(catalogGraduatedData?.records ?? []),
+      ]) {
+        const tsRaw = rec.tokenCreatedAt ?? rec.firstDiscoveredAt;
+        if (!tsRaw) continue;
+        const ms = Date.parse(tsRaw);
+        if (Number.isFinite(ms)) {
+          map.set(rec.canonicalId, ms);
+        }
       }
-    }
     return map;
   }, [
     retainedBondingState.discoveredAtByCanonical,
@@ -1239,7 +1302,6 @@ export function TrenchesSection({
                 const discoveredAtMs =
                   catalogDiscoveredAtByCanonical.get(asset.canonicalId) ??
                   asset.updatedAt;
-                const ageLabel = formatDiscoveryAge(discoveredAtMs);
                 const freshness = formatMarketDataFreshness(asset.updatedAt);
                 const curveProgress =
                   board.id === "bonding" &&
@@ -1401,7 +1463,7 @@ export function TrenchesSection({
                             AGE
                           </p>
                           <p className="truncate text-xs font-medium text-[#d2e2eb]">
-                            {ageLabel}
+                            <LiveAgeLabel timestampMs={discoveredAtMs} />
                           </p>
                         </div>
                       </div>

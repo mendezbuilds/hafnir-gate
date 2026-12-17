@@ -3,9 +3,11 @@ import { after, NextResponse } from "next/server";
 import { ZodError } from "zod";
 import {
   enrichUngraduatedPumpFunCurves,
+  getFreshSolUsdPrice,
   ingestNormalizedEvent,
   verifyWebhookAuthentication,
 } from "@/lib/services/external-discovery";
+import { recordOnChainTradeEvent } from "@/lib/services/bonding-activity-engine";
 import {
   adaptWebhookPayloadItem,
   logWebhookEvent,
@@ -106,6 +108,7 @@ export async function POST(request: NextRequest) {
     signature?: string;
   }> = [];
 
+  let hasTradeEvents = false;
   for (const item of events) {
     const metadataBudgetExceeded =
       metadataFetchAttempts >= MAX_BATCH_METADATA_FETCHES ||
@@ -141,6 +144,36 @@ export async function POST(request: NextRequest) {
         reason: adapted.reason,
         signature: adapted.signature,
         type: adapted.heliusType,
+      });
+      continue;
+    }
+
+    if (adapted.kind === "trade") {
+      const solUsd =
+        adapted.event.solAmount !== null
+          ? await getFreshSolUsdPrice({ nowMs: adapted.event.timestampMs }).catch(
+              () => null,
+            )
+          : null;
+      const volumeUsd =
+        adapted.event.solAmount !== null && solUsd !== null
+          ? adapted.event.solAmount * solUsd
+          : null;
+      const tradeRes = recordOnChainTradeEvent({
+        eventId: adapted.event.eventId,
+        address: adapted.event.mint,
+        side: adapted.event.side,
+        volumeUsd,
+        timestampMs: adapted.event.timestampMs,
+      });
+      if (!tradeRes.duplicate) {
+        hasTradeEvents = true;
+      }
+      logWebhookEvent("info", "webhook_trade_processed", {
+        mint: adapted.event.mint,
+        side: adapted.event.side,
+        duplicate: tradeRes.duplicate,
+        signature: adapted.event.txSignature,
       });
       continue;
     }
@@ -203,9 +236,9 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const shouldEnrichCurves = results.some(
-    (res) => !res.duplicate && res.origin === "pumpfun",
-  );
+  const shouldEnrichCurves =
+    hasTradeEvents ||
+    results.some((res) => !res.duplicate && res.origin === "pumpfun");
   if (shouldEnrichCurves) {
     try {
       after(async () => {

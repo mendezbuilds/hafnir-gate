@@ -9,10 +9,10 @@ import type { ContextualTradeActionState } from "../lib/trenches-card-action";
 import {
   abbreviateContractAddress,
   formatCompactUsd,
-  formatDiscoveryAge,
   formatMarketDataFreshness,
   formatSignedPct,
 } from "../lib/trenches-card-format";
+import { LiveAgeLabel } from "./LiveAgeLabel";
 import type {
   MobileTrenchesCategory,
   TrenchesLifecycleInfo,
@@ -50,7 +50,7 @@ export function MobileTrenchesCard({
   const graduatedVenueText =
     category === "graduated" ? lifecycle.venueLabel : null;
   const resolvedMarketCapUsd = marketCapUsd ?? asset.marketCapUsd ?? null;
-  const ageText = formatDiscoveryAge(discoveredAtMs ?? asset.updatedAt);
+  const ageTimestampMs = discoveredAtMs ?? asset.updatedAt;
   const freshness = formatMarketDataFreshness(asset.updatedAt);
   const change24h = asset.change24hPct;
   const curvePct =
@@ -92,10 +92,10 @@ export function MobileTrenchesCard({
                 {asset.symbol}
               </span>
             </div>
-            {/* 3. Token details: shortened CA, age, freshness */}
+            {/* 3. Token details: shortened CA, live age, freshness */}
             <p className="mt-0.5 flex flex-wrap items-center gap-1 font-mono text-[10px] leading-tight text-[#5e727e]">
               <span>{abbreviateContractAddress(asset.address)} · SOL</span>
-              <span>· {ageText}</span>
+              <LiveAgeLabel timestampMs={ageTimestampMs} prefix="· " />
               <span
                 className={
                   freshness.isStale ? "text-[#f6cb78]" : "text-[#8fa3ae]"
