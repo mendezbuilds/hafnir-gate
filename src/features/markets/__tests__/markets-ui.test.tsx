@@ -349,11 +349,10 @@ describe("TrenchesPageClient (Trenches only)", () => {
     await waitFor(() => {
       expect(screen.getByText("Solana Trenches")).toBeInTheDocument();
       expect(screen.getByTestId("trenches-board-bonding")).toBeInTheDocument();
+      expect(screen.getByTestId("trenches-board-graduated")).toBeInTheDocument();
       expect(screen.getAllByText("TRNCH").length).toBeGreaterThanOrEqual(1);
     });
-    expect(screen.getAllByRole("tab")).toHaveLength(2);
-    fireEvent.click(screen.getByTestId("trenches-tab-graduated"));
-    expect(screen.getByTestId("trenches-board-graduated")).toBeInTheDocument();
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
   });
 });
 

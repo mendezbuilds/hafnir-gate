@@ -150,7 +150,7 @@ export function TrenchesSection({
   const { publicKey, connected } = useWallet();
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
-  // Discovery navigation state (two-tab Bonding & Graduated layout)
+  // Discovery navigation state: mobile uses two-tab Bonding/Graduated switcher; desktop renders both boards simultaneously
   const [view, setView] = useState<DiscoveryView>("live");
   const [activeStage, setActiveStage] = useState<"bonding" | "graduated">("bonding");
   const [bondingPage, setBondingPage] = useState(1);
@@ -664,8 +664,13 @@ export function TrenchesSection({
             ))}
           </div>
 
-          {/* Two-Tab Stage Selector (Bonding | Graduated) + Discovery View Selector */}
-          <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-3">
+          {/* Mobile Two-Tab Stage Selector (Bonding | Graduated) + Discovery View Selector */}
+          <div
+            className={`flex flex-wrap items-center gap-3 border-t border-white/[0.06] pt-3 ${
+              isMobileViewport ? "justify-between" : "justify-end"
+            }`}
+          >
+          {isMobileViewport ? (
           <div
             role="tablist"
             aria-label="Trenches stage tabs"
@@ -677,17 +682,13 @@ export function TrenchesSection({
                   id: "bonding" as const,
                   label: "Bonding",
                   count: bondingView.totalCount,
-                  countTestId: isMobileViewport
-                    ? "mobile-trenches-count-bonding"
-                    : "trenches-count-bonding",
+                  countTestId: "mobile-trenches-count-bonding",
                 },
                 {
                   id: "graduated" as const,
                   label: "Graduated",
                   count: graduatedView.totalCount,
-                  countTestId: isMobileViewport
-                    ? "mobile-trenches-count-graduated"
-                    : "trenches-count-graduated",
+                  countTestId: "mobile-trenches-count-graduated",
                 },
               ] as const
             ).map((tab) => {
@@ -717,6 +718,7 @@ export function TrenchesSection({
               );
             })}
           </div>
+          ) : null}
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
@@ -1039,7 +1041,7 @@ export function TrenchesSection({
               ))}
             </div>
           ) : (
-            <div className="flex flex-col gap-4">
+            <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
               {(
                 [
                   {
@@ -1057,9 +1059,7 @@ export function TrenchesSection({
                     loadingText: "Loading Graduated markets...",
                   },
                 ] as const
-              )
-                .filter((board) => board.id === activeStage)
-                .map((board) => (
+              ).map((board) => (
                 <GlassPanel
                   key={board.id}
                   padding="md"
@@ -1072,6 +1072,7 @@ export function TrenchesSection({
                     </h2>
                     <Badge
                       variant={board.id === "graduated" ? "positive" : "emerald"}
+                      data-testid={`trenches-count-${board.id}`}
                     >
                       {board.boardView.totalCount}
                     </Badge>

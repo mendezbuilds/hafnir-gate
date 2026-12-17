@@ -375,6 +375,7 @@ describe("TrenchesSection automatic discovery refresh", () => {
 
     // 1. Bonding board (External Bonding Curve): Snipe/Dump disabled, Details opens in-place panel
     const bondingBoard = screen.getByTestId("trenches-board-bonding");
+    const graduatedBoard = screen.getByTestId("trenches-board-graduated");
     const newCurveCard = within(bondingBoard).getByTestId("trenches-card-NEWCRV");
     expect(within(newCurveCard).getByRole("button", { name: /Snipe/i })).toBeDisabled();
     expect(within(newCurveCard).getByRole("button", { name: /Dump/i })).toBeDisabled();
@@ -384,9 +385,7 @@ describe("TrenchesSection automatic discovery refresh", () => {
     expect(within(panel).getByText("Bonding-Curve Execution Unavailable")).toBeInTheDocument();
     expect(within(panel).getByText("Bonding-Curve Liquidity")).toBeInTheDocument();
 
-    // 2. Switch to Graduated tab: SNIPE opens Buy mode, DUMP opens Sell mode
-    fireEvent.click(screen.getByTestId("trenches-tab-graduated"));
-    const graduatedBoard = screen.getByTestId("trenches-board-graduated");
+    // 2. Graduated board (simultaneously visible): SNIPE opens Buy mode, DUMP opens Sell mode
     const postGradCard = within(graduatedBoard).getByTestId("trenches-card-POSTG");
     fireEvent.click(within(postGradCard).getByRole("button", { name: /Snipe/i }));
     expect(within(panel).getByText("Graduated · PumpSwap")).toBeInTheDocument();
@@ -668,8 +667,8 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
     expect(within(bondingBoard).getByText("FRESHV2")).toBeInTheDocument();
     expect(within(bondingBoard).getByText("OLDNEW")).toBeInTheDocument();
 
-    // Verify two-tab layout (Bonding and Graduated only) and Bonding count is 2
-    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    // Desktop renders simultaneous Bonding & Graduated boards (no tabs) and Bonding count is 2
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
     expect(screen.getByTestId("trenches-count-bonding")).toHaveTextContent("2");
 
     const cards = within(bondingBoard).getAllByTestId(/^trenches-card-/);
@@ -749,25 +748,25 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
       await vi.advanceTimersByTimeAsync(100);
     });
 
-    // Two-tab layout: Bonding and Graduated only (no New tab)
-    const tabs = screen.getAllByRole("tab");
-    expect(tabs).toHaveLength(2);
-    expect(screen.getByTestId("trenches-tab-bonding")).toHaveAttribute("aria-selected", "true");
-    expect(screen.getByTestId("trenches-tab-graduated")).toHaveAttribute("aria-selected", "false");
+    // Desktop layout: simultaneous Bonding and Graduated boards (no tabs, no New board)
+    expect(screen.queryAllByRole("tab")).toHaveLength(0);
     expect(screen.queryByTestId("trenches-board-new")).not.toBeInTheDocument();
     expect(screen.queryByRole("heading", { name: /^New$/i })).not.toBeInTheDocument();
 
     const bondingBoard = screen.getByTestId("trenches-board-bonding");
-    expect(screen.queryByTestId("trenches-board-graduated")).not.toBeInTheDocument();
+    const graduatedBoard = screen.getByTestId("trenches-board-graduated");
 
-    // Both counts are simultaneously populated in the tab badges on initial load
+    // Both counts are simultaneously populated on initial load
     expect(screen.getByTestId("trenches-count-bonding")).toHaveTextContent("14");
     expect(screen.getByTestId("trenches-count-graduated")).toHaveTextContent("1");
 
-    // Bonding board has an independent internal scroll container
+    // Both boards have independent internal scroll containers
     const bondingScroll = screen.getByTestId("trenches-scroll-bonding");
+    const graduatedScroll = screen.getByTestId("trenches-scroll-graduated");
     expect(bondingScroll.className).toContain("overflow-y-auto");
     expect(bondingScroll.className).toContain("overscroll-contain");
+    expect(graduatedScroll.className).toContain("overflow-y-auto");
+    expect(graduatedScroll.className).toContain("overscroll-contain");
 
     // Bonding board shows page 1 (12 items) + terminal metrics + independent pagination
     expect(within(bondingBoard).getAllByTestId(/^trenches-card-/)).toHaveLength(12);
@@ -785,6 +784,11 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
     expect(within(firstBondCard).queryByText(/Bonding Curve/i)).not.toBeInTheDocument();
     expect(within(firstBondCard).queryByText(/Discovered/i)).not.toBeInTheDocument();
 
+    // Graduated board simultaneously shows HAFGRAD and excludes HAFINST
+    expect(within(graduatedBoard).getByTestId("trenches-card-HAFGRAD")).toBeInTheDocument();
+    expect(within(graduatedBoard).queryByTestId("trenches-card-HAFINST")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("trenches-pagination-graduated")).not.toBeInTheDocument();
+
     const initialFetchCount = fetchMock.mock.calls.filter((c) => {
       const u = String(c[0]);
       return (
@@ -793,38 +797,21 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
       );
     }).length;
 
-    // Paginate Bonding board to Page 2
+    // Paginate Bonding board without affecting Graduated board or triggering refetches
     const bondingPager = screen.getByTestId("trenches-pagination-bonding");
     fireEvent.click(within(bondingPager).getByRole("button", { name: "Next" }));
     expect(within(bondingBoard).getAllByTestId(/^trenches-card-/)).toHaveLength(2);
     expect(within(bondingPager).getByText(/Page 2 of 2/i)).toBeInTheDocument();
-
-    // Switch to Graduated tab -> shows HAFGRAD, excludes HAFINST, and has independent scroll
-    fireEvent.click(screen.getByTestId("trenches-tab-graduated"));
-    const graduatedBoard = screen.getByTestId("trenches-board-graduated");
-    const graduatedScroll = screen.getByTestId("trenches-scroll-graduated");
-    expect(graduatedScroll.className).toContain("overflow-y-auto");
-    expect(graduatedScroll.className).toContain("overscroll-contain");
     expect(within(graduatedBoard).getByTestId("trenches-card-HAFGRAD")).toBeInTheDocument();
-    expect(within(graduatedBoard).queryByTestId("trenches-card-HAFINST")).not.toBeInTheDocument();
-    expect(screen.queryByTestId("trenches-pagination-graduated")).not.toBeInTheDocument();
 
-    // Switch back to Bonding tab -> Page 2 of 2 pagination state is preserved without refetching
-    fireEvent.click(screen.getByTestId("trenches-tab-bonding"));
-    const bondingBoardAfterReturn = screen.getByTestId("trenches-board-bonding");
-    expect(within(bondingBoardAfterReturn).getAllByTestId(/^trenches-card-/)).toHaveLength(2);
-    expect(
-      within(screen.getByTestId("trenches-pagination-bonding")).getByText(/Page 2 of 2/i),
-    ).toBeInTheDocument();
-
-    const fetchCountAfterTabSwitch = fetchMock.mock.calls.filter((c) => {
+    const fetchCountAfterPagination = fetchMock.mock.calls.filter((c) => {
       const u = String(c[0]);
       return (
         u.startsWith("/api/markets/discover") ||
         u.startsWith("/api/markets/catalog")
       );
     }).length;
-    expect(fetchCountAfterTabSwitch).toBe(initialFetchCount);
+    expect(fetchCountAfterPagination).toBe(initialFetchCount);
   });
 
   it("merges catalog graduated=true tokens outside discover top-30 and distinguishes fresh vs stale timestamps", async () => {
@@ -896,7 +883,6 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
       await vi.advanceTimersByTimeAsync(100);
     });
 
-    fireEvent.click(screen.getByTestId("trenches-tab-graduated"));
     const graduatedBoard = screen.getByTestId("trenches-board-graduated");
     expect(within(graduatedBoard).getByTestId("trenches-card-FRESHGRAD")).toBeInTheDocument();
     expect(within(graduatedBoard).getByTestId("trenches-card-STALEGRAD")).toBeInTheDocument();
