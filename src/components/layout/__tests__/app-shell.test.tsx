@@ -66,5 +66,8 @@ describe("AppShell", () => {
       screen.getByRole("dialog", { name: "HAFNIR navigation menu" }),
     ).toBeInTheDocument();
     expect(screen.getByText("All Destinations")).toBeInTheDocument();
+    expect(screen.getByRole("searchbox", { name: "Mobile market search" })).toBeInTheDocument();
+    expect(screen.getByRole("link", { name: "Colosseum" })).toHaveAttribute("href", "/competition");
+    expect(screen.getByText("Predictions")).toBeInTheDocument();
   });
 });

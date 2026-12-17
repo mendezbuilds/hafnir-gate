@@ -10,9 +10,9 @@ import {
   PhantomWalletAdapter,
   SolflareWalletAdapter,
 } from "@solana/wallet-adapter-wallets";
-import { clusterApiUrl } from "@solana/web3.js";
 import { WagmiProvider } from "wagmi";
 import { wagmiConfig } from "@/features/wallet/config/wagmi";
+import { getSolanaBrowserRpcUrl } from "@/features/wallet/lib/solana-rpc";
 import { ConnectWalletModal } from "./ConnectWalletModal";
 import {
   WalletModalContext,
@@ -30,7 +30,10 @@ export function WalletProviders({ children }: { children: ReactNode }) {
     undefined,
   );
 
-  const solanaEndpoint = useMemo(() => clusterApiUrl("mainnet-beta"), []);
+  const solanaEndpoint = useMemo(
+    () => getSolanaBrowserRpcUrl("mainnet-beta"),
+    [],
+  );
   const solanaWallets = useMemo(
     () => [new PhantomWalletAdapter(), new SolflareWalletAdapter()],
     [],

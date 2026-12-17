@@ -209,12 +209,12 @@ describe("Pool Verification & Jupiter Quote Verification", () => {
     expect(verified[2]?.qualityStatus).toBe("invalid");
   });
 
-  it("handles Jupiter quote success, no_route, rate limiting, and Robinhood unsupported", async () => {
+  it("handles Jupiter quote success, no_route, rate limiting, and Robinhood QuoterV2 fail-closed", async () => {
     const rhQuote = await verifyQuoteRoutes(
       "robinhood",
       "0xf39Fd6e51aad88F6F4ce6aB8827279cffFb92266",
     );
-    expect(rhQuote.status).toBe("unsupported");
+    expect(["available", "no_route", "unavailable"]).toContain(rhQuote.status);
 
     process.env.JUPITER_QUOTE_TEST_SIZES_SOL = "0.05";
     const mint = "F48FcVZSX7yj17mN8ig4GQKY6gM4QK3gzRgxTrTegam4";

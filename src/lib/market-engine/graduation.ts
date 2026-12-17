@@ -104,9 +104,13 @@ export function isListedSpotDexId(dexId: string | null | undefined): boolean {
 export function isConfirmedGraduatedSpotAsset(
   asset: Pick<
     SpotAsset,
-    "dexId" | "primaryPoolAddress" | "bondingCurve" | "graduated"
+    "dexId" | "primaryPoolAddress" | "bondingCurve" | "graduated" | "origin"
   >,
 ): boolean {
+  if (asset.origin === "hafnir_instant_pool") {
+    return false;
+  }
+
   if (asset.graduated === false) {
     return false;
   }
@@ -131,6 +135,48 @@ export function isConfirmedGraduatedSpotAsset(
 
   // Live DEX pool from a recognized listed AMM with a valid pool address
   return isListedSpotDexId(normDex) && Boolean(asset.primaryPoolAddress?.trim());
+}
+
+/**
+ * Execution-eligibility gate: separates bonding-curve graduation from
+ * instant-pool tradability.
+ * - Instant-pool HAFNIR launches (`origin === "hafnir_instant_pool"`) are
+ *   execution-eligible once their pool is verified (`verificationStatus === "verified"`),
+ *   marked `"tradable"`, and backed by a listed spot DEX pool — without being
+ *   falsely marked `graduated = true`.
+ * - All other assets require `isConfirmedGraduatedSpotAsset(asset)` (and, when
+ *   verificationSummary is present, `tradabilityStatus === "tradable"`).
+ */
+export function isExecutionEligibleSpotAsset(
+  asset: Pick<
+    SpotAsset,
+    | "dexId"
+    | "primaryPoolAddress"
+    | "bondingCurve"
+    | "graduated"
+    | "origin"
+    | "verificationSummary"
+  >,
+): boolean {
+  if (asset.verificationSummary) {
+    if (
+      asset.verificationSummary.verificationStatus !== "verified" ||
+      asset.verificationSummary.tradabilityStatus !== "tradable"
+    ) {
+      return false;
+    }
+  }
+
+  if (asset.origin === "hafnir_instant_pool") {
+    const normDex = normalizeDexId(asset.dexId);
+    return (
+      Boolean(asset.primaryPoolAddress?.trim()) &&
+      !isBondingCurveDexId(normDex) &&
+      isListedSpotDexId(normDex)
+    );
+  }
+
+  return isConfirmedGraduatedSpotAsset(asset);
 }
 
 /**

@@ -2,12 +2,14 @@ import { randomUUID } from "node:crypto";
 import {
   createPublicClient,
   encodeAbiParameters,
+  encodeDeployData,
   encodeFunctionData,
   getAddress,
   getContractAddress,
   http,
   isAddress,
   parseAbi,
+  parseUnits,
   type Address,
 } from "viem";
 import { eq } from "drizzle-orm";
@@ -27,6 +29,7 @@ import { requireOwnedWallet } from "@/lib/wallet/service";
 import {
   FIXED_SUPPLY_ERC20_ABI,
   FIXED_SUPPLY_ERC20_BYTECODE,
+  matchesFixedSupplyErc20RuntimeBytecode,
 } from "./erc20-artifact";
 import type {
   ConfirmLaunchInput,
@@ -65,6 +68,13 @@ const SWAP_ROUTER_ABI = parseAbi([
 
 const UNISWAP_V3_FACTORY_ABI = parseAbi([
   "function getPool(address tokenA, address tokenB, uint24 fee) view returns (address pool)",
+]);
+
+const UNISWAP_V3_POOL_VERIFY_ABI = parseAbi([
+  "function token0() view returns (address)",
+  "function token1() view returns (address)",
+  "function fee() view returns (uint24)",
+  "function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint8 feeProtocol, bool unlocked)",
 ]);
 
 export function integerSqrt(value: bigint): bigint {
@@ -490,12 +500,140 @@ export async function confirmRobinhoodTokenLaunch(
     };
   }
 
-  const tokenAddress = launch.tokenMintAddress as Address;
-  const code = await publicClient.getBytecode({ address: tokenAddress });
-  if (!code || code === "0x") {
+  if (
+    receipt.to?.toLowerCase() !==
+    ROBINHOOD_UNISWAP_V3.positionManager.toLowerCase()
+  ) {
     return {
       ok: false,
-      error: "Predicted ERC-20 contract has no deployed bytecode on-chain",
+      error:
+        "Launch confirmation transaction did not target Uniswap v3 NonfungiblePositionManager",
+    };
+  }
+
+  const tokenAddress = launch.tokenMintAddress as Address;
+  const expectedTotalSupplyUnits = parseUnits(
+    launch.initialSupply,
+    launch.decimals,
+  );
+
+  if (input.setupTxSignature) {
+    let deployReceipt;
+    let deployTx;
+    try {
+      [deployReceipt, deployTx] = await Promise.all([
+        publicClient.getTransactionReceipt({
+          hash: input.setupTxSignature as `0x${string}`,
+        }),
+        publicClient.getTransaction({
+          hash: input.setupTxSignature as `0x${string}`,
+        }),
+      ]);
+    } catch (err) {
+      return {
+        ok: false,
+        error: `Unable to verify ERC-20 deployment transaction: ${
+          err instanceof Error ? err.message : "RPC error"
+        }`,
+      };
+    }
+
+    if (!deployReceipt || deployReceipt.status !== "success") {
+      return {
+        ok: false,
+        error: "ERC-20 deployment transaction reverted or not confirmed",
+      };
+    }
+    if (
+      deployReceipt.from.toLowerCase() !== launch.creatorWallet.toLowerCase()
+    ) {
+      return {
+        ok: false,
+        error: "ERC-20 deployment sender does not match launch creator wallet",
+      };
+    }
+    if (
+      deployReceipt.contractAddress?.toLowerCase() !==
+      tokenAddress.toLowerCase()
+    ) {
+      return {
+        ok: false,
+        error:
+          "ERC-20 deployment transaction did not deploy the expected token contract address",
+      };
+    }
+
+    const expectedDeployInput = encodeDeployData({
+      abi: FIXED_SUPPLY_ERC20_ABI,
+      bytecode: FIXED_SUPPLY_ERC20_BYTECODE,
+      args: [
+        launch.tokenName,
+        launch.tokenSymbol,
+        launch.decimals,
+        expectedTotalSupplyUnits,
+      ],
+    });
+    if (deployTx.input.toLowerCase() !== expectedDeployInput.toLowerCase()) {
+      return {
+        ok: false,
+        error:
+          "ERC-20 deployment calldata does not match HafnirFixedSupplyERC20 constructor payload",
+      };
+    }
+  }
+
+  const code = await publicClient.getBytecode({ address: tokenAddress });
+  if (!matchesFixedSupplyErc20RuntimeBytecode(code)) {
+    return {
+      ok: false,
+      error:
+        "Deployed ERC-20 runtime bytecode does not match HafnirFixedSupplyERC20 template",
+    };
+  }
+
+  try {
+    const [onChainName, onChainSymbol, onChainDecimals, onChainTotalSupply] =
+      await Promise.all([
+        publicClient.readContract({
+          address: tokenAddress,
+          abi: FIXED_SUPPLY_ERC20_ABI,
+          functionName: "name",
+        }),
+        publicClient.readContract({
+          address: tokenAddress,
+          abi: FIXED_SUPPLY_ERC20_ABI,
+          functionName: "symbol",
+        }),
+        publicClient.readContract({
+          address: tokenAddress,
+          abi: FIXED_SUPPLY_ERC20_ABI,
+          functionName: "decimals",
+        }),
+        publicClient.readContract({
+          address: tokenAddress,
+          abi: FIXED_SUPPLY_ERC20_ABI,
+          functionName: "totalSupply",
+        }),
+      ]);
+
+    if (
+      onChainName !== launch.tokenName ||
+      onChainSymbol !== launch.tokenSymbol ||
+      Number(onChainDecimals) !== launch.decimals ||
+      BigInt(onChainTotalSupply) !== expectedTotalSupplyUnits
+    ) {
+      return {
+        ok: false,
+        error:
+          "On-chain ERC-20 metadata or totalSupply does not match prepared launch parameters",
+      };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Unable to verify on-chain ERC-20 metadata: ${
+        err instanceof Error ? err.message : "RPC error"
+      }`,
     };
   }
 
@@ -518,6 +656,60 @@ export async function confirmRobinhoodTokenLaunch(
       ok: false,
       error:
         "Uniswap v3 pool not found on-chain for this token and WETH9 pair",
+    };
+  }
+
+  try {
+    const [poolToken0, poolToken1, poolFee, slot0] = await Promise.all([
+      publicClient.readContract({
+        address: poolAddress,
+        abi: UNISWAP_V3_POOL_VERIFY_ABI,
+        functionName: "token0",
+      }),
+      publicClient.readContract({
+        address: poolAddress,
+        abi: UNISWAP_V3_POOL_VERIFY_ABI,
+        functionName: "token1",
+      }),
+      publicClient.readContract({
+        address: poolAddress,
+        abi: UNISWAP_V3_POOL_VERIFY_ABI,
+        functionName: "fee",
+      }),
+      publicClient.readContract({
+        address: poolAddress,
+        abi: UNISWAP_V3_POOL_VERIFY_ABI,
+        functionName: "slot0",
+      }),
+    ]);
+
+    const expectedPair = [
+      tokenAddress.toLowerCase(),
+      ROBINHOOD_UNISWAP_V3.weth9.toLowerCase(),
+    ].sort();
+    const actualPair = [
+      poolToken0.toLowerCase(),
+      poolToken1.toLowerCase(),
+    ].sort();
+
+    if (
+      actualPair[0] !== expectedPair[0] ||
+      actualPair[1] !== expectedPair[1] ||
+      Number(poolFee) !== ROBINHOOD_UNISWAP_V3.defaultFeeTier ||
+      slot0[0] <= BigInt(0)
+    ) {
+      return {
+        ok: false,
+        error:
+          "Uniswap v3 pool pair, fee tier, or sqrtPriceX96 initialization check failed",
+      };
+    }
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Unable to verify Uniswap v3 pool state: ${
+        err instanceof Error ? err.message : "RPC error"
+      }`,
     };
   }
 

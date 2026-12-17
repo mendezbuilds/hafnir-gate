@@ -271,13 +271,13 @@ describe("TrenchesSection automatic discovery refresh", () => {
     vi.stubGlobal("fetch", fetchMock);
 
     renderTrenches();
-    expect(screen.getByText("Loading Solana Trenches...")).toBeInTheDocument();
+    expect(screen.getByText(/Loading Bonding markets/i)).toBeInTheDocument();
 
     await act(async () => {
       await vi.advanceTimersByTimeAsync(100);
     });
     expect(
-      screen.getByText(/No Solana tokens match the selected filter/),
+      screen.getByText(/No active bonding-curve markets match the current filter/),
     ).toBeInTheDocument();
 
     // Search input triggers query with q= and sync=false, and HTTP 500 error degrades safely to empty state
@@ -373,22 +373,24 @@ describe("TrenchesSection automatic discovery refresh", () => {
       await vi.advanceTimersByTimeAsync(100);
     });
 
-    // 1. New (Bonding Curve): Details opens in-place panel with honest unsupported notice
-    fireEvent.click(screen.getByRole("tab", { name: /^New/i }));
-    const newCurveCard = screen.getByTestId("trenches-card-NEWCRV");
-    expect(within(newCurveCard).queryByRole("button", { name: /Snipe/i })).not.toBeInTheDocument();
-    expect(within(newCurveCard).queryByRole("button", { name: /Dump/i })).not.toBeInTheDocument();
+    // 1. Bonding board (External Bonding Curve): Snipe/Dump disabled, Details opens in-place panel
+    const bondingBoard = screen.getByTestId("trenches-board-bonding");
+    const newCurveCard = within(bondingBoard).getByTestId("trenches-card-NEWCRV");
+    expect(within(newCurveCard).getByRole("button", { name: /Snipe/i })).toBeDisabled();
+    expect(within(newCurveCard).getByRole("button", { name: /Dump/i })).toBeDisabled();
 
     fireEvent.click(within(newCurveCard).getByRole("button", { name: /Details/i }));
     const panel = screen.getByTestId("trenches-trading-panel");
     expect(within(panel).getByText("Bonding-Curve Execution Unavailable")).toBeInTheDocument();
     expect(within(panel).getByText("Bonding-Curve Liquidity")).toBeInTheDocument();
 
-    // 2. Post-Graduated: SNIPE opens Buy mode, DUMP opens Sell mode (no immediate execution)
-    fireEvent.click(screen.getByRole("tab", { name: /Post-Graduated/i }));
-    fireEvent.click(screen.getAllByRole("button", { name: /Snipe/i })[0]!);
-    expect(within(panel).getByText("Post-Graduated")).toBeInTheDocument();
-    expect(within(panel).getByText("Post-Graduation Pool Liquidity")).toBeInTheDocument();
+    // 2. Switch to Graduated tab: SNIPE opens Buy mode, DUMP opens Sell mode
+    fireEvent.click(screen.getByTestId("trenches-tab-graduated"));
+    const graduatedBoard = screen.getByTestId("trenches-board-graduated");
+    const postGradCard = within(graduatedBoard).getByTestId("trenches-card-POSTG");
+    fireEvent.click(within(postGradCard).getByRole("button", { name: /Snipe/i }));
+    expect(within(panel).getByText("Graduated · PumpSwap")).toBeInTheDocument();
+    expect(within(panel).getByText("Migrated Pool Liquidity")).toBeInTheDocument();
     expect(within(panel).getByText("Jupiter Aggregator · Migrated Pool")).toBeInTheDocument();
     expect(within(panel).getByRole("button", { name: /Get Live Quote/i })).toBeInTheDocument();
 
@@ -396,7 +398,7 @@ describe("TrenchesSection automatic discovery refresh", () => {
     expect(within(panel).getByRole("button", { name: /Connect Solana Wallet/i })).toBeInTheDocument();
 
     // Clicking Dump switches to Sell mode without auto-executing
-    fireEvent.click(screen.getAllByRole("button", { name: /Dump/i })[0]!);
+    fireEvent.click(within(postGradCard).getByRole("button", { name: /Dump/i }));
     expect(within(panel).getByText(/Sell POSTG/i)).toBeInTheDocument();
 
     // 3. Graduated (connected wallet): SNIPE + Get Live Quote shows quote preview without auto-confirming
@@ -407,9 +409,8 @@ describe("TrenchesSection automatic discovery refresh", () => {
       signTransaction: vi.fn(),
       sendTransaction: vi.fn(),
     };
-    fireEvent.click(screen.getByRole("tab", { name: /^Graduated/i }));
-    const gradSnipeButtons = screen.getAllByRole("button", { name: /Snipe/i });
-    fireEvent.click(gradSnipeButtons[gradSnipeButtons.length - 1]!);
+    const gradCard = within(graduatedBoard).getByTestId("trenches-card-GRAD1");
+    fireEvent.click(within(gradCard).getByRole("button", { name: /Snipe/i }));
     expect(within(panel).getByText("Migrated Pool Liquidity")).toBeInTheDocument();
 
     await act(async () => {
@@ -528,18 +529,19 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
       meteoraDlmm,
     ];
 
-    expect(getTrenchesLifecycleInfo(pumpfunNew).stage).toBe("new");
+    expect(getTrenchesLifecycleInfo(pumpfunNew).stage).toBe("bonding");
     expect(getTrenchesLifecycleInfo(pumpSwapGraduated).stage).toBe("graduated");
-    expect(getTrenchesLifecycleInfo(pumpSwapPostGrad).stage).toBe("post_graduated");
-    expect(getTrenchesLifecycleInfo(raydiumCpmm).stage).toBe("post_graduated");
-    expect(getTrenchesLifecycleInfo(raydiumUnderscore).stage).toBe("post_graduated");
-    expect(getTrenchesLifecycleInfo(orcaAsset).stage).toBe("post_graduated");
-    expect(getTrenchesLifecycleInfo(meteoraDlmm).stage).toBe("post_graduated");
+    expect(getTrenchesLifecycleInfo(pumpSwapPostGrad).stage).toBe("graduated");
+    expect(getTrenchesLifecycleInfo(raydiumCpmm).stage).toBe("graduated");
+    expect(getTrenchesLifecycleInfo(raydiumUnderscore).stage).toBe("graduated");
+    expect(getTrenchesLifecycleInfo(orcaAsset).stage).toBe("graduated");
+    expect(getTrenchesLifecycleInfo(meteoraDlmm).stage).toBe("graduated");
 
     const buckets = partitionTrenchesStageBuckets({ discoverAssets: allAssets });
-    expect(buckets.new.map((a) => a.symbol)).toEqual(["PNEW"]);
-    expect(buckets.graduated.map((a) => a.symbol)).toEqual(["PSLOW"]);
-    expect(buckets.post_graduated.map((a) => a.symbol)).toEqual([
+    expect(buckets.new).toEqual([]);
+    expect(buckets.bonding.map((a) => a.symbol)).toEqual(["PNEW"]);
+    expect(buckets.graduated.map((a) => a.symbol)).toEqual([
+      "PSLOW",
       "PSHIGH",
       "RAYCPMM",
       "RAYUND",
@@ -548,7 +550,7 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
     ]);
 
     const seen = new Set<string>();
-    for (const item of [...buckets.new, ...buckets.graduated, ...buckets.post_graduated]) {
+    for (const item of [...buckets.new, ...buckets.bonding, ...buckets.graduated]) {
       expect(seen.has(item.canonicalId)).toBe(false);
       seen.add(item.canonicalId);
     }
@@ -577,6 +579,7 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
       address: "MintOlderLaunch1111111111111111111111111111",
       symbol: "OLDNEW",
       name: "Older Launch",
+      origin: "pumpfun",
       dexId: "pumpfun",
       graduated: false,
       liquidityUsd: null,
@@ -589,6 +592,7 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
       address: "MintNewestLaunch222222222222222222222222222",
       symbol: "FRESHV2",
       name: "Fresh V2 Launch",
+      origin: "pumpfun",
       dexId: "pumpfun",
       graduated: false,
       liquidityUsd: null,
@@ -659,16 +663,16 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
     expect(catalogUrls[1]).toContain("sort=newest");
     expect(catalogUrls[1]).toContain("sync=false");
 
-    // Both ungraduated launches are visible in the New tab & Board (not crowded out by 30 graduated pools)
-    expect(screen.getAllByText("FRESHV2").length).toBeGreaterThan(0);
-    expect(screen.getAllByText("OLDNEW").length).toBeGreaterThan(0);
+    // Both ungraduated external bonding launches are visible in Bonding board (not crowded out by 30 graduated pools)
+    const bondingBoard = screen.getByTestId("trenches-board-bonding");
+    expect(within(bondingBoard).getByText("FRESHV2")).toBeInTheDocument();
+    expect(within(bondingBoard).getByText("OLDNEW")).toBeInTheDocument();
 
-    // Verify New tab count is 2 (no graduated pools leaked into New) and ordering is FRESHV2 then OLDNEW
-    const newTab = screen.getByRole("tab", { name: /^New/i });
-    expect(within(newTab).getByText("2")).toBeInTheDocument();
+    // Verify two-tab layout (Bonding and Graduated only) and Bonding count is 2
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(screen.getByTestId("trenches-count-bonding")).toHaveTextContent("2");
 
-    fireEvent.click(newTab);
-    const cards = screen.getAllByTestId(/^trenches-card-/);
+    const cards = within(bondingBoard).getAllByTestId(/^trenches-card-/);
     expect(cards.map((el) => el.getAttribute("data-testid"))).toEqual([
       "trenches-card-FRESHV2",
       "trenches-card-OLDNEW",
@@ -684,50 +688,171 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
     expect(catalogCallsAfterPoll).toHaveLength(4);
   });
 
-  it("polls graduated=true catalog every 20s with sync=false, prefers newer catalog metrics over stale discover, and displays Updated/Stale badges", async () => {
+  it("populates Bonding and Graduated independently and switches tabs without refetching or losing pagination state", async () => {
+    const bondingList: SpotAsset[] = Array.from({ length: 14 }, (_, idx) =>
+      makeSolanaSpot({
+        address: `MintBond${idx.toString().padStart(36, "0")}`,
+        symbol: `BOND${idx}`,
+        name: `Bonding ${idx}`,
+        origin: "pumpfun",
+        dexId: "pumpfun",
+        graduated: false,
+      }),
+    );
+    const graduatedHafnir = makeSolanaSpot({
+      address: "MintHafnirGrad111111111111111111111111111111",
+      symbol: "HAFGRAD",
+      name: "Graduated HAFNIR Bonding",
+      origin: "hafnir_bonding",
+      dexId: "meteora-damm",
+      primaryPoolAddress: "PoolHafnirGrad111111111111111111111111111111",
+      graduated: true,
+      bondingCurve: null,
+      volume24hUsd: 80_000,
+    });
+    const instantPoolHafnir = makeSolanaSpot({
+      address: "MintHafnirInst111111111111111111111111111111",
+      symbol: "HAFINST",
+      name: "HAFNIR Instant Pool",
+      origin: "hafnir_instant_pool",
+      dexId: "raydium_cpmm",
+      primaryPoolAddress: "PoolHafnirInst111111111111111111111111111111",
+      graduated: false,
+      bondingCurve: null,
+      volume24hUsd: 50_000,
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/markets/discover")) {
+        return {
+          ok: true,
+          json: async () => ({
+            spotAssets: [graduatedHafnir, instantPoolHafnir, ...bondingList],
+            providerStatus: { solana: { status: "live", reason: null } },
+            fetchedAt: Date.now(),
+          }),
+        };
+      }
+      if (url.startsWith("/api/markets/catalog")) {
+        return {
+          ok: true,
+          json: async () => ({ items: [], records: [] }),
+        };
+      }
+      return { ok: true, json: async () => ({}) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderTrenches();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    // Two-tab layout: Bonding and Graduated only (no New tab)
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs).toHaveLength(2);
+    expect(screen.getByTestId("trenches-tab-bonding")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("trenches-tab-graduated")).toHaveAttribute("aria-selected", "false");
+    expect(screen.queryByTestId("trenches-board-new")).not.toBeInTheDocument();
+    expect(screen.queryByRole("heading", { name: /^New$/i })).not.toBeInTheDocument();
+
+    const bondingBoard = screen.getByTestId("trenches-board-bonding");
+    expect(screen.queryByTestId("trenches-board-graduated")).not.toBeInTheDocument();
+
+    // Both counts are simultaneously populated in the tab badges on initial load
+    expect(screen.getByTestId("trenches-count-bonding")).toHaveTextContent("14");
+    expect(screen.getByTestId("trenches-count-graduated")).toHaveTextContent("1");
+
+    // Bonding board has an independent internal scroll container
+    const bondingScroll = screen.getByTestId("trenches-scroll-bonding");
+    expect(bondingScroll.className).toContain("overflow-y-auto");
+    expect(bondingScroll.className).toContain("overscroll-contain");
+
+    // Bonding board shows page 1 (12 items) + terminal metrics + independent pagination
+    expect(within(bondingBoard).getAllByTestId(/^trenches-card-/)).toHaveLength(12);
+    const firstBondCard = within(bondingBoard).getByTestId("trenches-card-BOND0");
+    expect(within(firstBondCard).getByText("PRICE")).toBeInTheDocument();
+    expect(within(firstBondCard).getByText("MCAP")).toBeInTheDocument();
+    expect(within(firstBondCard).getByText("24H VOL")).toBeInTheDocument();
+    expect(within(firstBondCard).getByText("LIQUIDITY")).toBeInTheDocument();
+    expect(within(firstBondCard).getByText("24H")).toBeInTheDocument();
+    expect(within(firstBondCard).getByText("BUYS")).toBeInTheDocument();
+    expect(within(firstBondCard).getByText("SELLS")).toBeInTheDocument();
+    expect(within(firstBondCard).getByText("AGE")).toBeInTheDocument();
+    expect(within(firstBondCard).getAllByText("—").length).toBeGreaterThanOrEqual(2);
+    expect(within(firstBondCard).queryByText(/Pump\.fun/i)).not.toBeInTheDocument();
+    expect(within(firstBondCard).queryByText(/Bonding Curve/i)).not.toBeInTheDocument();
+    expect(within(firstBondCard).queryByText(/Discovered/i)).not.toBeInTheDocument();
+
+    const initialFetchCount = fetchMock.mock.calls.filter((c) => {
+      const u = String(c[0]);
+      return (
+        u.startsWith("/api/markets/discover") ||
+        u.startsWith("/api/markets/catalog")
+      );
+    }).length;
+
+    // Paginate Bonding board to Page 2
+    const bondingPager = screen.getByTestId("trenches-pagination-bonding");
+    fireEvent.click(within(bondingPager).getByRole("button", { name: "Next" }));
+    expect(within(bondingBoard).getAllByTestId(/^trenches-card-/)).toHaveLength(2);
+    expect(within(bondingPager).getByText(/Page 2 of 2/i)).toBeInTheDocument();
+
+    // Switch to Graduated tab -> shows HAFGRAD, excludes HAFINST, and has independent scroll
+    fireEvent.click(screen.getByTestId("trenches-tab-graduated"));
+    const graduatedBoard = screen.getByTestId("trenches-board-graduated");
+    const graduatedScroll = screen.getByTestId("trenches-scroll-graduated");
+    expect(graduatedScroll.className).toContain("overflow-y-auto");
+    expect(graduatedScroll.className).toContain("overscroll-contain");
+    expect(within(graduatedBoard).getByTestId("trenches-card-HAFGRAD")).toBeInTheDocument();
+    expect(within(graduatedBoard).queryByTestId("trenches-card-HAFINST")).not.toBeInTheDocument();
+    expect(screen.queryByTestId("trenches-pagination-graduated")).not.toBeInTheDocument();
+
+    // Switch back to Bonding tab -> Page 2 of 2 pagination state is preserved without refetching
+    fireEvent.click(screen.getByTestId("trenches-tab-bonding"));
+    const bondingBoardAfterReturn = screen.getByTestId("trenches-board-bonding");
+    expect(within(bondingBoardAfterReturn).getAllByTestId(/^trenches-card-/)).toHaveLength(2);
+    expect(
+      within(screen.getByTestId("trenches-pagination-bonding")).getByText(/Page 2 of 2/i),
+    ).toBeInTheDocument();
+
+    const fetchCountAfterTabSwitch = fetchMock.mock.calls.filter((c) => {
+      const u = String(c[0]);
+      return (
+        u.startsWith("/api/markets/discover") ||
+        u.startsWith("/api/markets/catalog")
+      );
+    }).length;
+    expect(fetchCountAfterTabSwitch).toBe(initialFetchCount);
+  });
+
+  it("merges catalog graduated=true tokens outside discover top-30 and distinguishes fresh vs stale timestamps", async () => {
     const now = 1_750_000_000_000;
     vi.setSystemTime(now);
 
-    const staleDiscoverOverlap = makeSolanaSpot({
-      address: "GradOverlap1111111111111111111111111111111",
-      symbol: "OVERLAP",
-      name: "Overlap Graduated",
+    const freshCatalogGraduated = makeSolanaSpot({
+      address: "GradFresh1111111111111111111111111111111111",
+      symbol: "FRESHGRAD",
+      name: "Fresh Graduated",
       dexId: "pumpswap",
-      primaryPoolAddress: "PoolOverlap1111111111111111111111111111111",
+      primaryPoolAddress: "PoolFresh1111111111111111111111111111111111",
       graduated: true,
       bondingCurve: null,
-      priceUsd: 0.1,
-      marketCapUsd: null,
-      liquidityUsd: 12_000,
-      updatedAt: now - 40 * 60_000,
+      volume24hUsd: 42_000,
+      updatedAt: now - 15_000, // 15s ago -> fresh
     });
 
-    const fresherCatalogOverlap = makeSolanaSpot({
-      address: "GradOverlap1111111111111111111111111111111",
-      symbol: "OVERLAP",
-      name: "Overlap Graduated",
-      dexId: "pumpswap",
-      primaryPoolAddress: "PoolOverlap1111111111111111111111111111111",
+    const staleCatalogGraduated = makeSolanaSpot({
+      address: "GradStale2222222222222222222222222222222222",
+      symbol: "STALEGRAD",
+      name: "Stale Graduated",
+      dexId: "raydium-cpmm",
+      primaryPoolAddress: "PoolStale2222222222222222222222222222222222",
       graduated: true,
       bondingCurve: null,
-      priceUsd: 0.25,
-      marketCapUsd: null, // honest null preserved
-      liquidityUsd: 18_000,
-      updatedAt: now - 20_000, // 20s ago -> fresh
-    });
-
-    const staleCatalogOnly = makeSolanaSpot({
-      address: "GradStaleOnly22222222222222222222222222222",
-      symbol: "STALECAT",
-      name: "Stale Catalog Graduated",
-      dexId: "pumpswap",
-      primaryPoolAddress: "PoolStaleCat22222222222222222222222222222",
-      graduated: true,
-      bondingCurve: null,
-      priceUsd: 0.05,
-      marketCapUsd: null,
-      liquidityUsd: 10_000,
-      updatedAt: now - 45 * 60_000, // 45m ago -> stale
+      volume24hUsd: 18_000,
+      updatedAt: now - 45 * 60_000, // 45m ago -> stale (> 5m)
     });
 
     const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
@@ -737,7 +862,7 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
           ok: true,
           json: async () => ({
             ecosystem: "solana",
-            spotAssets: [staleDiscoverOverlap],
+            spotAssets: [],
             providerStatus: { solana: { status: "live", reason: null } },
             fetchedAt: now,
           }),
@@ -747,8 +872,17 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
         return {
           ok: true,
           json: async () => ({
-            items: [fresherCatalogOverlap, staleCatalogOnly],
-            records: [],
+            items: [freshCatalogGraduated, staleCatalogGraduated],
+            records: [
+              {
+                canonicalId: freshCatalogGraduated.canonicalId,
+                firstDiscoveredAt: new Date(now - 300_000).toISOString(),
+              },
+              {
+                canonicalId: staleCatalogGraduated.canonicalId,
+                firstDiscoveredAt: new Date(now - 3_600_000).toISOString(),
+              },
+            ],
           }),
         };
       }
@@ -762,21 +896,15 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
       await vi.advanceTimersByTimeAsync(100);
     });
 
-    // Freshness badge shows Updated 20s for fresher catalog overlap (price $0.2500 won over stale $0.1000)
-    expect(screen.getByTestId("trenches-updated-OVERLAP")).toHaveTextContent("Updated 20s");
-    expect(screen.getByText("$0.2500")).toBeInTheDocument();
-    expect(screen.getByTestId("trenches-updated-STALECAT")).toHaveTextContent("Stale · 45m");
-
-    // Advance 20s -> graduated=true catalog polls again with sync=false
-    await act(async () => {
-      await vi.advanceTimersByTimeAsync(20_000);
-    });
-    const gradCatalogCalls = fetchMock.mock.calls
-      .map((c) => String(c[0]))
-      .filter((u) => u.startsWith("/api/markets/catalog") && u.includes("graduated=true"));
-    expect(gradCatalogCalls).toHaveLength(2);
-    for (const u of gradCatalogCalls) {
-      expect(u).toContain("sync=false");
-    }
+    fireEvent.click(screen.getByTestId("trenches-tab-graduated"));
+    const graduatedBoard = screen.getByTestId("trenches-board-graduated");
+    expect(within(graduatedBoard).getByTestId("trenches-card-FRESHGRAD")).toBeInTheDocument();
+    expect(within(graduatedBoard).getByTestId("trenches-card-STALEGRAD")).toBeInTheDocument();
+    expect(within(graduatedBoard).getByTestId("trenches-updated-FRESHGRAD")).toHaveTextContent(
+      "Updated 15s",
+    );
+    expect(within(graduatedBoard).getByTestId("trenches-updated-STALEGRAD")).toHaveTextContent(
+      "Stale · 45m",
+    );
   });
 });

@@ -1,7 +1,7 @@
 "use client";
 
-import { useWallet } from "@solana/wallet-adapter-react";
-import { Connection, Transaction } from "@solana/web3.js";
+import { useConnection, useWallet } from "@solana/wallet-adapter-react";
+import { type Blockhash, Connection, Transaction } from "@solana/web3.js";
 import { useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -23,6 +23,7 @@ import { useAccount, useSendTransaction, useSwitchChain } from "wagmi";
 import { Badge, GlassPanel, Input } from "@/components/ui";
 import { useGlobalNetwork } from "@/features/network/NetworkContext";
 import { useWalletModal } from "@/features/wallet/components/WalletProviders";
+import { getSolanaBrowserRpcUrl } from "@/features/wallet/lib/solana-rpc";
 import {
   PLATFORM_GRADUATION_TARGETS,
   type LaunchMechanism,
@@ -58,6 +59,7 @@ export function CreateTokenPanel({
 }: CreateTokenPanelProps) {
   const queryClient = useQueryClient();
   const { activeNetwork } = useGlobalNetwork();
+  const { connection: mainnetConnection } = useConnection();
   const { publicKey, connected: solConnected, sendTransaction: sendSolTx } =
     useWallet();
   const {
@@ -271,11 +273,21 @@ export function CreateTokenPanel({
           initialBuySignature = hashes[3];
         }
       } else {
-        const rpcEndpoint =
+        if (
+          typeof prepared.lastValidBlockHeight !== "number" ||
+          !Number.isFinite(prepared.lastValidBlockHeight) ||
+          prepared.lastValidBlockHeight <= 0
+        ) {
+          throw new Error(
+            "Prepared launch is missing blockheight metadata. Please prepare the launch again.",
+          );
+        }
+
+        const lastValidBlockHeight = BigInt(prepared.lastValidBlockHeight);
+        const connection =
           prepared.cluster === "devnet"
-            ? "https://api.devnet.solana.com"
-            : "https://api.mainnet-beta.solana.com";
-        const connection = new Connection(rpcEndpoint, "confirmed");
+            ? new Connection(getSolanaBrowserRpcUrl("devnet"), "confirmed")
+            : mainnetConnection;
 
         const signatures: string[] = [];
         for (let i = 0; i < prepared.serializedTransactions.length; i += 1) {
@@ -288,12 +300,27 @@ export function CreateTokenPanel({
             prepared.serializedTransactions[i],
           );
           const tx = Transaction.from(rawBytes);
+          const txBlockhash =
+            tx.recentBlockhash ?? (prepared.blockhash as Blockhash | undefined);
+          if (!txBlockhash) {
+            throw new Error(
+              "Prepared transaction is missing a recent blockhash. Please prepare the launch again.",
+            );
+          }
+
           const sig = await sendSolTx(tx, connection, {
             skipPreflight: false,
           });
 
           setStatusMessage(`Confirming on-chain (${sig.slice(0, 10)}...)...`);
-          await connection.confirmTransaction(sig, "confirmed");
+          await connection.confirmTransaction(
+            {
+              signature: sig,
+              blockhash: txBlockhash,
+              lastValidBlockHeight,
+            },
+            "confirmed",
+          );
           signatures.push(sig);
         }
 
@@ -341,8 +368,16 @@ export function CreateTokenPanel({
       });
       onLaunchConfirmed(launch);
     } catch (err) {
+      const rawMsg =
+        err instanceof Error ? err.message : "Transaction signing failed";
+      const isExpired =
+        (err instanceof Error &&
+          err.name === "TransactionExpiredBlockheightExceededError") ||
+        /block height exceeded|blockhash not found|expired/i.test(rawMsg);
       setErrorMessage(
-        err instanceof Error ? err.message : "Transaction signing failed",
+        isExpired
+          ? "Transaction expired before confirmation (block height exceeded). Please prepare the launch again."
+          : rawMsg,
       );
       setPhase("review");
       setStatusMessage(null);

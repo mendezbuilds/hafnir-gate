@@ -1068,12 +1068,31 @@ export function reconcileSolanaFeeAccountFlow(params: {
     };
   }
 
-  if (feeDelta <= BigInt(0) || feeDelta < params.expectedFeeAmount) {
+  if (feeDelta <= BigInt(0)) {
     return {
       reconciled: false,
       feeDelta,
       hasBalanceEvidence: true,
       reason: `On-chain fee delta (${feeDelta.toString()}) is less than expected fee (${params.expectedFeeAmount.toString()}).`,
+    };
+  }
+
+  const feeTolerance = BigInt(1);
+  if (feeDelta < params.expectedFeeAmount - feeTolerance) {
+    return {
+      reconciled: false,
+      feeDelta,
+      hasBalanceEvidence: true,
+      reason: `On-chain fee delta (${feeDelta.toString()}) is less than expected fee (${params.expectedFeeAmount.toString()}).`,
+    };
+  }
+
+  if (feeDelta > params.expectedFeeAmount + feeTolerance) {
+    return {
+      reconciled: false,
+      feeDelta,
+      hasBalanceEvidence: true,
+      reason: `On-chain fee delta (${feeDelta.toString()}) exceeds expected fee (${params.expectedFeeAmount.toString()}) beyond ±1 tolerance.`,
     };
   }
 

@@ -6,12 +6,15 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import {
   checkSafeEnvironment,
   computeSha256Hex,
+  evaluateFeeAttribution,
   KNOWN_PROGRAM_IDS,
   MAX_SUPPORTED_TRANSACTION_VERSION,
+  parseCliArgs,
   retrieveSolanaEvidence,
   SOLANA_MAINNET_GENESIS_HASH,
   summarizeSolanaTransaction,
   validateMainnetRpcEndpoint,
+  verifyOfflineRawEvidence,
   WSOL_MINT,
   type RawEvidenceRecord,
   type RpcGetTransactionResult,
@@ -820,5 +823,325 @@ describe("Phase 3.1 Task B: Tier 0 Read-Only Solana Evidence Script (Fixture Tes
     expect(summarySaved.warnings).toContain(
       "Transaction version 1 contains unknown message.transactionConfig field 'customQuota'.",
     );
+  });
+});
+
+describe("evaluateFeeAttribution & offline verification", () => {
+  const FEE_RECIPIENT_PK = bs58.encode(new Uint8Array(32).fill(11));
+  const FEE_ATA_PK = bs58.encode(new Uint8Array(32).fill(12));
+  const TRADER_PK = bs58.encode(new Uint8Array(32).fill(13));
+  const TRADER_WSOL_ATA_PK = bs58.encode(new Uint8Array(32).fill(14));
+  const POOL_WSOL_ATA_PK = bs58.encode(new Uint8Array(32).fill(15));
+  const UNRELATED_PK = bs58.encode(new Uint8Array(32).fill(99));
+
+  function makeFeeRawRecord(params: {
+    side: "buy" | "sell";
+    notionalLamports: bigint;
+    feeInflowLamports: bigint;
+    feeOutflowLamports?: bigint;
+    omitTokenBalances?: boolean;
+    omitMeta?: boolean;
+    txErr?: unknown;
+  }): RawEvidenceRecord {
+    const innerIxs: Array<{
+      programIdIndex: number;
+      accounts: number[];
+      data: string;
+      stackHeight: number;
+    }> = [
+      {
+        programIdIndex: 5, // SPL_TOKEN
+        accounts: [1, 3, 0],
+        data: encodeSplTransfer(params.feeInflowLamports),
+        stackHeight: 2,
+      },
+    ];
+    if (params.feeOutflowLamports && params.feeOutflowLamports > BigInt(0)) {
+      innerIxs.push({
+        programIdIndex: 5,
+        accounts: [3, 2, 4],
+        data: encodeSplTransfer(params.feeOutflowLamports),
+        stackHeight: 2,
+      });
+    }
+
+    const preFee = BigInt(5_000_000);
+    const postFee =
+      preFee + params.feeInflowLamports - (params.feeOutflowLamports ?? BigInt(0));
+
+    const tx: RpcGetTransactionResult = {
+      slot: 400_000_001,
+      blockTime: 1_765_000_100,
+      version: 0,
+      transaction: {
+        signatures: [VALID_SIG_1],
+        message: {
+          header: {
+            numRequiredSignatures: 1,
+            numReadonlySignedAccounts: 0,
+            numReadonlyUnsignedAccounts: 2,
+          },
+          accountKeys: [
+            TRADER_PK,
+            TRADER_WSOL_ATA_PK,
+            POOL_WSOL_ATA_PK,
+            FEE_ATA_PK,
+            JUP_PROGRAM,
+            SPL_TOKEN,
+          ],
+          instructions: [
+            {
+              programIdIndex: 4,
+              accounts: [0, 1, 2, 3],
+              data: encodeJupiterSwap(),
+            },
+          ],
+        },
+      },
+      meta: params.omitMeta
+        ? undefined
+        : {
+            err: params.txErr ?? null,
+            fee: 5000,
+            preBalances: [2_000_000_000, 2_039_280, 2_039_280, 2_039_280, 1, 1],
+            postBalances: [1_999_995_000, 2_039_280, 2_039_280, 2_039_280, 1, 1],
+            preTokenBalances: params.omitTokenBalances
+              ? null
+              : [
+                  {
+                    accountIndex: 1,
+                    mint: WSOL_MINT,
+                    owner: TRADER_PK,
+                    uiTokenAmount: {
+                      amount: params.notionalLamports.toString(),
+                      decimals: 9,
+                    },
+                  },
+                  {
+                    accountIndex: 3,
+                    mint: WSOL_MINT,
+                    owner: FEE_RECIPIENT_PK,
+                    uiTokenAmount: { amount: preFee.toString(), decimals: 9 },
+                  },
+                ],
+            postTokenBalances: params.omitTokenBalances
+              ? null
+              : [
+                  {
+                    accountIndex: 1,
+                    mint: WSOL_MINT,
+                    owner: TRADER_PK,
+                    uiTokenAmount: { amount: "0", decimals: 9 },
+                  },
+                  {
+                    accountIndex: 3,
+                    mint: WSOL_MINT,
+                    owner: FEE_RECIPIENT_PK,
+                    uiTokenAmount: { amount: postFee.toString(), decimals: 9 },
+                  },
+                ],
+            innerInstructions: [
+              {
+                index: 0,
+                instructions: innerIxs,
+              },
+            ],
+          },
+    };
+
+    return {
+      schemaVersion: "tier0-solana-evidence/1.0",
+      verifierVersion: "1.0.0",
+      retrievedAt: "2026-12-10T00:00:00.000Z",
+      rpcEndpoint: "https://api.mainnet-beta.solana.com",
+      cluster: "mainnet-beta",
+      genesisHash: SOLANA_MAINNET_GENESIS_HASH,
+      signature: VALID_SIG_1,
+      side: params.side,
+      commitment: "confirmed",
+      slot: 400_000_001,
+      rawRpcResponse: tx,
+    };
+  }
+
+  it("returns PASS for BUY with exact 100 bps WSOL fee attribution", () => {
+    const rawRecord = makeFeeRawRecord({
+      side: "buy",
+      notionalLamports: BigInt(1_000_000_000),
+      feeInflowLamports: BigInt(10_000_000),
+    });
+    const report = evaluateFeeAttribution({
+      rawRecord,
+      feeRecipient: FEE_RECIPIENT_PK,
+      feeAccount: FEE_ATA_PK,
+      notionalRaw: BigInt(1_000_000_000),
+    });
+    expect(report.verdict).toBe("PASS");
+    expect(report.observedInflowRaw).toBe("10000000");
+    expect(report.observedOutflowRaw).toBe("0");
+    expect(report.netChangeRaw).toBe("10000000");
+    expect(report.expectedFeeRaw).toBe("10000000");
+    expect(report.differenceRaw).toBe("0");
+  });
+
+  it("returns PASS for SELL with 100 bps WSOL fee attribution within tolerance", () => {
+    const rawRecord = makeFeeRawRecord({
+      side: "sell",
+      notionalLamports: BigInt(500_000_050),
+      feeInflowLamports: BigInt(5_000_000),
+    });
+    const report = evaluateFeeAttribution({
+      rawRecord,
+      feeRecipient: FEE_RECIPIENT_PK,
+      notionalRaw: "500000050",
+    });
+    expect(report.verdict).toBe("PASS");
+    expect(report.resolvedFeeAccount).toBe(FEE_ATA_PK);
+    expect(report.observedInflowRaw).toBe("5000000");
+    expect(report.expectedFeeRaw).toBe("5000000");
+    expect(report.differenceRaw).toBe("0");
+  });
+
+  it("returns INCONCLUSIVE when fee-recipient and fee-account are both missing", () => {
+    const rawRecord = makeFeeRawRecord({
+      side: "buy",
+      notionalLamports: BigInt(1_000_000_000),
+      feeInflowLamports: BigInt(10_000_000),
+    });
+    const report = evaluateFeeAttribution({
+      rawRecord,
+      notionalRaw: "1000000000",
+    });
+    expect(report.verdict).toBe("INCONCLUSIVE");
+    expect(report.observedInflowRaw).toBeNull();
+  });
+
+  it("returns NOT_APPLICABLE for an unrelated transaction without HAFNIR fee accounts", () => {
+    const rawRecord = makeFeeRawRecord({
+      side: "buy",
+      notionalLamports: BigInt(1_000_000_000),
+      feeInflowLamports: BigInt(10_000_000),
+    });
+    const report = evaluateFeeAttribution({
+      rawRecord,
+      feeRecipient: UNRELATED_PK,
+      notionalRaw: "1000000000",
+    });
+    expect(report.verdict).toBe("NOT_APPLICABLE");
+  });
+
+  it("returns INCONCLUSIVE for insufficient evidence and never treats missing balance data as zero", () => {
+    const missingTok = makeFeeRawRecord({
+      side: "buy",
+      notionalLamports: BigInt(1_000_000_000),
+      feeInflowLamports: BigInt(10_000_000),
+      omitTokenBalances: true,
+    });
+    const r1 = evaluateFeeAttribution({
+      rawRecord: missingTok,
+      feeRecipient: FEE_RECIPIENT_PK,
+      feeAccount: FEE_ATA_PK,
+      notionalRaw: "1000000000",
+    });
+    expect(r1.verdict).toBe("INCONCLUSIVE");
+    expect(r1.observedInflowRaw).toBeNull();
+    expect(r1.netChangeRaw).toBeNull();
+
+    const missingMeta = makeFeeRawRecord({
+      side: "sell",
+      notionalLamports: BigInt(1_000_000_000),
+      feeInflowLamports: BigInt(10_000_000),
+      omitMeta: true,
+    });
+    const r2 = evaluateFeeAttribution({
+      rawRecord: missingMeta,
+      feeAccount: FEE_ATA_PK,
+      notionalRaw: "1000000000",
+    });
+    expect(r2.verdict).toBe("INCONCLUSIVE");
+
+    const missingNotional = makeFeeRawRecord({
+      side: "buy",
+      notionalLamports: BigInt(1_000_000_000),
+      feeInflowLamports: BigInt(10_000_000),
+    });
+    const r3 = evaluateFeeAttribution({
+      rawRecord: missingNotional,
+      feeRecipient: FEE_RECIPIENT_PK,
+      feeAccount: FEE_ATA_PK,
+    });
+    expect(r3.verdict).toBe("INCONCLUSIVE");
+    expect(r3.observedInflowRaw).toBe("10000000");
+    expect(r3.expectedFeeRaw).toBeNull();
+  });
+
+  it("returns FAIL on fee mismatch or fee-account outflow", () => {
+    const underpaid = makeFeeRawRecord({
+      side: "buy",
+      notionalLamports: BigInt(1_000_000_000),
+      feeInflowLamports: BigInt(5_000_000), // 50 bps instead of 100 bps
+    });
+    const r1 = evaluateFeeAttribution({
+      rawRecord: underpaid,
+      feeRecipient: FEE_RECIPIENT_PK,
+      feeAccount: FEE_ATA_PK,
+      notionalRaw: "1000000000",
+    });
+    expect(r1.verdict).toBe("FAIL");
+    expect(r1.expectedFeeRaw).toBe("10000000");
+    expect(r1.netChangeRaw).toBe("5000000");
+    expect(r1.differenceRaw).toBe("-5000000");
+
+    const withOutflow = makeFeeRawRecord({
+      side: "sell",
+      notionalLamports: BigInt(1_000_000_000),
+      feeInflowLamports: BigInt(12_000_000),
+      feeOutflowLamports: BigInt(2_000_000),
+    });
+    const r2 = evaluateFeeAttribution({
+      rawRecord: withOutflow,
+      feeRecipient: FEE_RECIPIENT_PK,
+      feeAccount: FEE_ATA_PK,
+      notionalRaw: "1000000000",
+    });
+    expect(r2.verdict).toBe("FAIL");
+    expect(r2.observedOutflowRaw).toBe("2000000");
+  });
+
+  it("parses --fee-recipient, --fee-account, --raw, and --notional-lamports CLI flags and runs offline verification", () => {
+    const parsed = parseCliArgs([
+      "--raw",
+      "foo.raw.json",
+      "--fee-recipient",
+      FEE_RECIPIENT_PK,
+      "--fee-account",
+      FEE_ATA_PK,
+      "--notional-lamports",
+      "1000000000",
+    ]);
+    expect(parsed.rawFiles).toEqual(["foo.raw.json"]);
+    expect(parsed.feeRecipient).toBe(FEE_RECIPIENT_PK);
+    expect(parsed.feeAccount).toBe(FEE_ATA_PK);
+    expect(parsed.notionalLamports).toBe("1000000000");
+
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), "hafnir-offline-ev-"));
+    const rawPath = path.join(dir, "buy.raw.json");
+    const rawRecord = makeFeeRawRecord({
+      side: "buy",
+      notionalLamports: BigInt(1_000_000_000),
+      feeInflowLamports: BigInt(10_000_000),
+    });
+    fs.writeFileSync(rawPath, JSON.stringify(rawRecord), "utf8");
+
+    const res = verifyOfflineRawEvidence({
+      rawPath,
+      feeRecipient: FEE_RECIPIENT_PK,
+      feeAccount: FEE_ATA_PK,
+      notionalRaw: "1000000000",
+    });
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.feeAttribution.verdict).toBe("PASS");
+    fs.rmSync(dir, { recursive: true, force: true });
   });
 });

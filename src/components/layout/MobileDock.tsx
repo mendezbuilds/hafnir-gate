@@ -4,11 +4,11 @@ import Link from "next/link";
 import { usePathname } from "next/navigation";
 import {
   ArrowLeftRight,
+  Briefcase,
   Coins,
   Flame,
   LayoutDashboard,
   MoreHorizontal,
-  TrendingUp,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
 
@@ -26,17 +26,17 @@ export function MobileDock({ onOpenMenu }: MobileDockProps) {
   const items = [
     {
       id: "dashboard",
-      label: "Home",
+      label: "Dashboard",
       href: "/dashboard",
       icon: LayoutDashboard,
       active: pathname === "/dashboard",
     },
     {
       id: "assets",
-      label: "Spots",
+      label: "Spot",
       href: "/assets",
       icon: Coins,
-      active: pathname === "/assets",
+      active: pathname === "/assets" || pathname === "/perps",
     },
     {
       id: "trenches",
@@ -46,18 +46,18 @@ export function MobileDock({ onOpenMenu }: MobileDockProps) {
       active: pathname === "/trenches" || pathname.startsWith("/trenches/"),
     },
     {
-      id: "perps",
-      label: "Perps",
-      href: "/perps",
-      icon: TrendingUp,
-      active: pathname === "/perps" || pathname.startsWith("/perps/"),
-    },
-    {
       id: "trade",
-      label: "Trade",
+      label: "Swap",
       href: "/trade",
       icon: ArrowLeftRight,
       active: pathname === "/trade",
+    },
+    {
+      id: "portfolio",
+      label: "Portfolio",
+      href: "/portfolio",
+      icon: Briefcase,
+      active: pathname === "/portfolio",
     },
   ] as const;
 

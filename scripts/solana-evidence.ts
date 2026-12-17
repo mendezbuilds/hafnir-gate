@@ -958,6 +958,310 @@ export function summarizeSolanaTransaction(params: {
   return summaryOut;
 }
 
+// ---------------------------------------------------------------------------
+// HAFNIR fee attribution evaluation (offline, read-only analysis of a capture)
+// ---------------------------------------------------------------------------
+
+export type FeeVerdict = "PASS" | "FAIL" | "NOT_APPLICABLE" | "INCONCLUSIVE";
+
+/** HAFNIR platform fee: 100 bps of the independently verified swap notional. */
+export const HAFNIR_FEE_BPS = 100;
+/** Rounding tolerance in raw WSOL units (lamports) between expected and observed fee. */
+export const FEE_TOLERANCE_RAW = 1;
+
+export interface FeeAttributionReport {
+  verdict: FeeVerdict;
+  reasons: string[];
+  signature: string;
+  side: EvidenceSide;
+  feeRecipient: string | null;
+  feeAccountInput: string | null;
+  /** Fee token account resolved from the transaction (null if it could not be resolved). */
+  resolvedFeeAccount: string | null;
+  feeMint: string;
+  feeBps: number;
+  toleranceRaw: number;
+  notionalRaw: string | null;
+  /** Observed values are null whenever the evidence is not complete enough to establish them. */
+  observedInflowRaw: string | null;
+  observedOutflowRaw: string | null;
+  netChangeRaw: string | null;
+  expectedFeeRaw: string | null;
+  /** netChangeRaw - expectedFeeRaw */
+  differenceRaw: string | null;
+}
+
+function isValidPubkey(value: string | undefined | null): value is string {
+  if (!value) return false;
+  try {
+    return bs58.decode(value.trim()).length === 32;
+  } catch {
+    return false;
+  }
+}
+
+const SUMMARY_INCOMPLETE_WARNING =
+  /^Missing |unresolved account index|addressTableLookups but|is null\/unavailable/;
+
+export function evaluateFeeAttribution(params: {
+  rawRecord: RawEvidenceRecord;
+  feeRecipient?: string;
+  feeAccount?: string;
+  /** Independently verified swap notional in raw WSOL units (lamports). */
+  notionalRaw?: string | number | bigint;
+}): FeeAttributionReport {
+  const { rawRecord } = params;
+  const feeRecipient = params.feeRecipient?.trim() || null;
+  const feeAccountInput = params.feeAccount?.trim() || null;
+  const reasons: string[] = [];
+
+  const report: FeeAttributionReport = {
+    verdict: "INCONCLUSIVE",
+    reasons,
+    signature: rawRecord.signature,
+    side: rawRecord.side,
+    feeRecipient,
+    feeAccountInput,
+    resolvedFeeAccount: null,
+    feeMint: WSOL_MINT,
+    feeBps: HAFNIR_FEE_BPS,
+    toleranceRaw: FEE_TOLERANCE_RAW,
+    notionalRaw: null,
+    observedInflowRaw: null,
+    observedOutflowRaw: null,
+    netChangeRaw: null,
+    expectedFeeRaw: null,
+    differenceRaw: null,
+  };
+  const done = (verdict: FeeVerdict, reason: string): FeeAttributionReport => {
+    reasons.push(reason);
+    report.verdict = verdict;
+    return report;
+  };
+
+  // 1. Identifiers
+  if (!feeRecipient && !feeAccountInput) {
+    return done(
+      "INCONCLUSIVE",
+      "No --fee-recipient or --fee-account supplied; HAFNIR fee attribution cannot be evaluated.",
+    );
+  }
+  if (feeRecipient && !isValidPubkey(feeRecipient)) {
+    return done("INCONCLUSIVE", "fee-recipient is not a valid Solana public key.");
+  }
+  if (feeAccountInput && !isValidPubkey(feeAccountInput)) {
+    return done("INCONCLUSIVE", "fee-account is not a valid Solana public key.");
+  }
+
+  // 2. Transaction-level completeness
+  const tx = rawRecord.rawRpcResponse;
+  const meta = tx?.meta;
+  if (!meta) {
+    return done(
+      "INCONCLUSIVE",
+      "transaction.meta is missing; balances cannot be verified.",
+    );
+  }
+  if (meta.err !== null && meta.err !== undefined) {
+    return done(
+      "INCONCLUSIVE",
+      "Transaction failed on-chain; it moved no fee and is not attribution evidence.",
+    );
+  }
+  const summary = summarizeSolanaTransaction({
+    rawRecord,
+    rawSha256: "unavailable-offline-fee-check",
+  });
+  const incompleteWarnings = summary.warnings.filter(
+    (w) => SUMMARY_INCOMPLETE_WARNING.test(w) && !/stackHeight/.test(w),
+  );
+  if (incompleteWarnings.length > 0) {
+    return done(
+      "INCONCLUSIVE",
+      `Evidence summary is incomplete: ${incompleteWarnings.join(" | ")}`,
+    );
+  }
+  const pre = meta.preTokenBalances;
+  const post = meta.postTokenBalances;
+  if (!Array.isArray(pre) || !Array.isArray(post)) {
+    return done(
+      "INCONCLUSIVE",
+      "preTokenBalances/postTokenBalances are unavailable; missing data is never treated as zero.",
+    );
+  }
+  const preLamports = meta.preBalances;
+  const postLamports = meta.postBalances;
+  if (!Array.isArray(preLamports) || !Array.isArray(postLamports)) {
+    return done("INCONCLUSIVE", "preBalances/postBalances are unavailable.");
+  }
+
+  const keys = summary.accountKeys.resolved.map((a) => a.pubkey);
+
+  // 3. Resolve the fee token account
+  const candidateIdx = new Set<number>();
+  if (feeAccountInput) {
+    keys.forEach((k, i) => {
+      if (k === feeAccountInput) candidateIdx.add(i);
+    });
+  }
+  let recipientReferenced = false;
+  if (feeRecipient) {
+    if (keys.includes(feeRecipient)) recipientReferenced = true;
+    for (const b of [...pre, ...post]) {
+      if (b.owner === feeRecipient) {
+        recipientReferenced = true;
+        if (b.mint === WSOL_MINT && (!feeAccountInput || keys[b.accountIndex] === feeAccountInput)) {
+          candidateIdx.add(b.accountIndex);
+        }
+      }
+    }
+  }
+
+  if (candidateIdx.size === 0) {
+    const feeAccountReferenced = feeAccountInput
+      ? keys.includes(feeAccountInput)
+      : false;
+    if (!feeAccountReferenced && !recipientReferenced) {
+      return done(
+        "NOT_APPLICABLE",
+        "Neither the supplied fee account nor the fee recipient appears in this transaction; it did not use HAFNIR fee attribution.",
+      );
+    }
+    return done(
+      "INCONCLUSIVE",
+      "The fee identifier is referenced but no WSOL token balance entry for the fee account was found.",
+    );
+  }
+  const candidatePubkeys = new Set(Array.from(candidateIdx).map((i) => keys[i]));
+  if (candidatePubkeys.size > 1) {
+    return done(
+      "INCONCLUSIVE",
+      "Fee recipient owns multiple WSOL accounts in this transaction; supply --fee-account to disambiguate.",
+    );
+  }
+  const idx = Array.from(candidateIdx)[0]!;
+  const feeAccountKey = keys[idx]!;
+  report.resolvedFeeAccount = feeAccountKey;
+
+  const preEntry = pre.find((b) => b.accountIndex === idx);
+  const postEntry = post.find((b) => b.accountIndex === idx);
+  if (!preEntry && !postEntry) {
+    return done(
+      "INCONCLUSIVE",
+      "Fee account has no token balance entries before or after; balance cannot be established.",
+    );
+  }
+  for (const e of [preEntry, postEntry]) {
+    if (e && e.mint !== WSOL_MINT) {
+      return done(
+        "INCONCLUSIVE",
+        `Fee account holds mint ${e.mint}, not WSOL; WSOL fee attribution cannot be verified.`,
+      );
+    }
+  }
+  if (feeRecipient) {
+    const owner = postEntry?.owner ?? preEntry?.owner;
+    if (!owner) {
+      return done(
+        "INCONCLUSIVE",
+        "Fee account owner is not reported; cannot confirm it belongs to the fee recipient.",
+      );
+    }
+    if (owner !== feeRecipient) {
+      return done(
+        "INCONCLUSIVE",
+        "Fee account owner does not match the supplied fee recipient.",
+      );
+    }
+  }
+
+  // An absent entry is only treated as a zero balance when the account itself had 0 lamports
+  // (i.e. it was created or closed within this transaction).
+  const readAmount = (
+    entry: typeof preEntry,
+    lamports: number[],
+    label: "pre" | "post",
+  ): bigint | null => {
+    if (entry) {
+      const raw = entry.uiTokenAmount?.amount;
+      if (typeof raw !== "string" || !/^\d+$/.test(raw)) {
+        reasons.push(`Fee account ${label} token amount is missing or malformed.`);
+        return null;
+      }
+      return BigInt(raw);
+    }
+    if (lamports[idx] === 0) return BigInt(0);
+    reasons.push(
+      `Fee account has no ${label} token entry but a non-zero ${label} lamport balance; refusing to assume zero.`,
+    );
+    return null;
+  };
+  const preAmt = readAmount(preEntry, preLamports, "pre");
+  const postAmt = readAmount(postEntry, postLamports, "post");
+  if (preAmt === null || postAmt === null) {
+    report.verdict = "INCONCLUSIVE";
+    return report;
+  }
+  const net = postAmt - preAmt;
+
+  // 4. Inflow / outflow from decoded instructions, reconciled against the balance delta
+  let inflow = BigInt(0);
+  let outflow = BigInt(0);
+  for (const t of summary.balanceChanges.observedTransferCandidates) {
+    if (t.asset !== "SPL") continue;
+    if (t.mint && t.mint !== WSOL_MINT) continue;
+    const amount = BigInt(t.amount);
+    if (t.destination === feeAccountKey) inflow += amount;
+    if (t.source === feeAccountKey) outflow += amount;
+  }
+  if (inflow - outflow !== net) {
+    reasons.push(
+      `Decoded transfers (inflow ${inflow} - outflow ${outflow}) do not reconcile with the observed balance change ${net}; some fee-account movement is undecoded.`,
+    );
+    report.verdict = "INCONCLUSIVE";
+    return report;
+  }
+  report.observedInflowRaw = inflow.toString();
+  report.observedOutflowRaw = outflow.toString();
+  report.netChangeRaw = net.toString();
+
+  if (outflow > BigInt(0)) {
+    return done(
+      "FAIL",
+      `Fee account shows an outflow of ${outflow} raw WSOL units; HAFNIR fee accounts must be inflow-only.`,
+    );
+  }
+
+  // 5. Expected fee from independently verified notional
+  const rawNotional = params.notionalRaw;
+  if (rawNotional === undefined || rawNotional === null || `${rawNotional}`.trim() === "") {
+    return done(
+      "INCONCLUSIVE",
+      "No independently verified notional supplied (--notional-lamports); expected 100 bps fee cannot be computed.",
+    );
+  }
+  if (!/^\d+$/.test(`${rawNotional}`.trim()) || BigInt(`${rawNotional}`.trim()) <= BigInt(0)) {
+    return done("INCONCLUSIVE", "Notional must be a positive integer of raw WSOL units.");
+  }
+  const notional = BigInt(`${rawNotional}`.trim());
+  const expected = (notional * BigInt(HAFNIR_FEE_BPS)) / BigInt(10_000);
+  const diff = net - expected;
+  report.notionalRaw = notional.toString();
+  report.expectedFeeRaw = expected.toString();
+  report.differenceRaw = diff.toString();
+  const absDiff = diff < BigInt(0) ? -diff : diff;
+  if (absDiff <= BigInt(FEE_TOLERANCE_RAW)) {
+    return done(
+      "PASS",
+      `Observed net inflow ${net} matches expected ${HAFNIR_FEE_BPS} bps fee ${expected} within ±${FEE_TOLERANCE_RAW} raw unit.`,
+    );
+  }
+  return done(
+    "FAIL",
+    `Observed net inflow ${net} differs from expected ${HAFNIR_FEE_BPS} bps fee ${expected} by ${diff} (tolerance ±${FEE_TOLERANCE_RAW}).`,
+  );
+}
+
 async function rpcPost<T>(
   rpcUrl: string,
   method: string,
@@ -1175,14 +1479,81 @@ export async function retrieveSolanaEvidence(params: {
   };
 }
 
+export function verifyOfflineRawEvidence(params: {
+  rawPath: string;
+  feeRecipient?: string;
+  feeAccount?: string;
+  notionalRaw?: string | number | bigint;
+}):
+  | {
+      ok: true;
+      rawPath: string;
+      rawSha256: string;
+      summary: EvidenceSummary;
+      feeAttribution: FeeAttributionReport;
+    }
+  | { ok: false; reason: string } {
+  const resolvedPath = path.resolve(params.rawPath);
+  if (!fs.existsSync(resolvedPath)) {
+    return {
+      ok: false,
+      reason: `Raw evidence file not found: ${resolvedPath}`,
+    };
+  }
+
+  let rawBytes: string;
+  let rawRecord: RawEvidenceRecord;
+  try {
+    rawBytes = fs.readFileSync(resolvedPath, "utf8");
+    rawRecord = JSON.parse(rawBytes) as RawEvidenceRecord;
+  } catch (err) {
+    return {
+      ok: false,
+      reason: `Failed to parse raw evidence JSON '${resolvedPath}': ${err instanceof Error ? err.message : "parse error"}`,
+    };
+  }
+
+  if (!rawRecord || typeof rawRecord !== "object" || !rawRecord.rawRpcResponse) {
+    return {
+      ok: false,
+      reason: `Invalid raw evidence structure in '${resolvedPath}'.`,
+    };
+  }
+
+  const rawSha256 = computeSha256Hex(rawBytes);
+  const summary = summarizeSolanaTransaction({ rawRecord, rawSha256 });
+  const feeAttribution = evaluateFeeAttribution({
+    rawRecord,
+    feeRecipient: params.feeRecipient,
+    feeAccount: params.feeAccount,
+    notionalRaw: params.notionalRaw,
+  });
+
+  return {
+    ok: true,
+    rawPath: resolvedPath,
+    rawSha256,
+    summary,
+    feeAttribution,
+  };
+}
+
 export function parseCliArgs(argv: string[]): {
   rpcUrl: string | undefined;
   outDir: string;
   targets: Array<{ signature: string; side: EvidenceSide }>;
+  rawFiles: string[];
+  feeRecipient: string | undefined;
+  feeAccount: string | undefined;
+  notionalLamports: string | undefined;
 } {
   let rpcUrl = process.env.EVIDENCE_SOLANA_RPC_URL;
   let outDir = path.join(process.cwd(), ".evidence", "solana");
   const targets: Array<{ signature: string; side: EvidenceSide }> = [];
+  const rawFiles: string[] = [];
+  let feeRecipient: string | undefined;
+  let feeAccount: string | undefined;
+  let notionalLamports: string | undefined;
 
   for (let i = 0; i < argv.length; i++) {
     const arg = argv[i];
@@ -1196,20 +1567,75 @@ export function parseCliArgs(argv: string[]): {
       targets.push({ signature: argv[++i]!, side: "sell" });
     } else if (arg === "--sig" && argv[i + 1]) {
       targets.push({ signature: argv[++i]!, side: "unknown" });
+    } else if (arg === "--raw" && argv[i + 1]) {
+      rawFiles.push(argv[++i]!);
+    } else if (arg === "--fee-recipient" && argv[i + 1]) {
+      feeRecipient = argv[++i];
+    } else if (arg === "--fee-account" && argv[i + 1]) {
+      feeAccount = argv[++i];
+    } else if (arg === "--notional-lamports" && argv[i + 1]) {
+      notionalLamports = argv[++i];
     }
   }
 
-  return { rpcUrl, outDir, targets };
+  return {
+    rpcUrl,
+    outDir,
+    targets,
+    rawFiles,
+    feeRecipient,
+    feeAccount,
+    notionalLamports,
+  };
 }
 
 async function main(): Promise<void> {
-  const { rpcUrl, outDir, targets } = parseCliArgs(process.argv.slice(2));
-  if (targets.length === 0) {
+  const {
+    rpcUrl,
+    outDir,
+    targets,
+    rawFiles,
+    feeRecipient,
+    feeAccount,
+    notionalLamports,
+  } = parseCliArgs(process.argv.slice(2));
+  if (targets.length === 0 && rawFiles.length === 0) {
     console.error(
-      "Usage: node scripts/solana-evidence.ts --rpc <mainnet-https-url> [--buy <sig>] [--sell <sig>] [--sig <sig>] [--out <dir>]",
+      "Usage: node scripts/solana-evidence.ts [--rpc <mainnet-https-url> --buy <sig> | --sell <sig> | --sig <sig>] [--raw <path>] [--fee-recipient <pubkey>] [--fee-account <pubkey>] [--notional-lamports <amount>] [--out <dir>]",
     );
     process.exitCode = 1;
     return;
+  }
+
+  for (const rawPath of rawFiles) {
+    const res = verifyOfflineRawEvidence({
+      rawPath,
+      feeRecipient,
+      feeAccount,
+      notionalRaw: notionalLamports,
+    });
+    if (!res.ok) {
+      console.error(`[ERROR] (raw) ${res.reason}`);
+      process.exitCode = 1;
+      return;
+    }
+    console.log(
+      JSON.stringify(
+        {
+          status: "ok",
+          mode: "offline-raw",
+          side: res.summary.side,
+          signature: res.summary.signature,
+          slot: res.summary.slot,
+          rawSha256: res.rawSha256,
+          warnings: res.summary.warnings,
+          rawPath: res.rawPath,
+          feeAttribution: res.feeAttribution,
+        },
+        null,
+        2,
+      ),
+    );
   }
 
   for (const target of targets) {
@@ -1224,6 +1650,18 @@ async function main(): Promise<void> {
       process.exitCode = 1;
       return;
     }
+    let feeAttribution: FeeAttributionReport | undefined;
+    if (feeRecipient || feeAccount) {
+      const rawRecord = JSON.parse(
+        fs.readFileSync(res.rawPath, "utf8"),
+      ) as RawEvidenceRecord;
+      feeAttribution = evaluateFeeAttribution({
+        rawRecord,
+        feeRecipient,
+        feeAccount,
+        notionalRaw: notionalLamports,
+      });
+    }
     console.log(
       JSON.stringify(
         {
@@ -1235,6 +1673,7 @@ async function main(): Promise<void> {
           warnings: res.summary.warnings,
           rawPath: res.rawPath,
           summaryPath: res.summaryPath,
+          ...(feeAttribution ? { feeAttribution } : {}),
         },
         null,
         2,

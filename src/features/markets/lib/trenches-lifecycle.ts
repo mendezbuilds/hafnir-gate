@@ -1,72 +1,42 @@
 import {
   isConfirmedGraduatedSpotAsset,
+  isExecutionEligibleSpotAsset,
   normalizeDexId,
   type SpotAsset,
 } from "@/lib/market-engine";
 
-export type TrenchesStage = "new" | "post_graduated" | "graduated";
+export type TrenchesStage = "new" | "bonding" | "graduated";
+export type MobileTrenchesCategory = TrenchesStage;
 
 export const PUMP_SWAP_POST_GRADUATED_MIN_LIQUIDITY_USD = 25_000;
-export const STALE_MARKET_DATA_THRESHOLD_MS = 5 * 60 * 1000;
+export const MOBILE_NEW_LAUNCH_WINDOW_MS = 60 * 60 * 1000; // 1 hour
+export const MOBILE_BONDING_PROGRESS_THRESHOLD_PCT = 10;
 
-export function formatMarketDataAge(
-  timestampMs: number | null | undefined,
-  nowMs: number = Date.now(),
+/**
+ * Formats a token discovery timestamp into a compact trading-terminal age
+ * string (e.g., "4m", "2h", "3d") or "—" when unavailable.
+ */
+export function formatDiscoveryAge(
+  discoveredAtMs?: number | null,
+  referenceNowMs: number = Date.now(),
 ): string {
   if (
-    timestampMs === null ||
-    timestampMs === undefined ||
-    !Number.isFinite(timestampMs) ||
-    timestampMs <= 0
+    discoveredAtMs === null ||
+    discoveredAtMs === undefined ||
+    !Number.isFinite(discoveredAtMs) ||
+    discoveredAtMs <= 0
   ) {
     return "—";
   }
-  const diffMs = nowMs - timestampMs;
-  if (diffMs < 0) return "0s";
-  const sec = Math.floor(diffMs / 1000);
-  if (sec < 60) return `${sec}s`;
-  const min = Math.floor(sec / 60);
-  if (min < 60) return `${min}m`;
-  const hr = Math.floor(min / 60);
-  if (hr < 24) return `${hr}h`;
-  const days = Math.floor(hr / 24);
-  return `${days}d`;
+  const diffSec = Math.max(0, Math.floor((referenceNowMs - discoveredAtMs) / 1000));
+  if (diffSec < 60) return `${diffSec}s`;
+  const diffMin = Math.floor(diffSec / 60);
+  if (diffMin < 60) return `${diffMin}m`;
+  const diffHr = Math.floor(diffMin / 60);
+  if (diffHr < 24) return `${diffHr}h`;
+  const diffDays = Math.floor(diffHr / 24);
+  return `${diffDays}d`;
 }
-
-export function formatMarketDataFreshness(
-  updatedAtMs: number | null | undefined,
-  nowMs: number = Date.now(),
-): { label: string; isStale: boolean } {
-  if (
-    updatedAtMs === null ||
-    updatedAtMs === undefined ||
-    !Number.isFinite(updatedAtMs) ||
-    updatedAtMs <= 0
-  ) {
-    return { label: "Updated —", isStale: true };
-  }
-  const diffMs = Math.max(0, nowMs - updatedAtMs);
-  const ageText = formatMarketDataAge(updatedAtMs, nowMs);
-  const isStale = diffMs > STALE_MARKET_DATA_THRESHOLD_MS;
-  return {
-    label: isStale ? `Stale · ${ageText}` : `Updated ${ageText}`,
-    isStale,
-  };
-}
-
-const POST_GRADUATED_AMM_DEX_IDS = new Set([
-  "raydium",
-  "raydium-cpmm",
-  "raydium-clmm",
-  "raydium-amm",
-  "orca",
-  "orca-whirlpool",
-  "whirlpool",
-  "meteora",
-  "meteora-dlmm",
-  "meteora-damm",
-  "meteora-damm-v2",
-]);
 
 export interface TrenchesLifecycleInfo {
   stage: TrenchesStage;
@@ -79,39 +49,39 @@ export interface TrenchesLifecycleInfo {
 }
 
 /**
- * Classifies a Solana SpotAsset into a single canonical Trenches lifecycle stage:
- * - `post_graduated`: confirmed-graduated on Raydium/Orca/Meteora AMMs or PumpSwap with >= $25k liquidity.
- * - `graduated`: confirmed-graduated on PumpSwap (< $25k liquidity) or another listed DEX.
- * - `new`: ungraduated / bonding-curve launch.
+ * Canonical Trenches lifecycle classifier shared across desktop and mobile:
+ * - `graduated`: verified graduated markets (`isConfirmedGraduatedSpotAsset`).
+ * - `new`: HAFNIR-originated launches (`hafnir_bonding` pre-graduation or `hafnir_instant_pool`).
+ * - `bonding`: supported external active bonding markets (Pump.fun, Meteora, etc.).
+ */
+export function classifyTrenchesLifecycleStage(
+  asset: SpotAsset,
+): TrenchesStage {
+  if (isConfirmedGraduatedSpotAsset(asset)) {
+    return "graduated";
+  }
+  if (
+    asset.origin === "hafnir_bonding" ||
+    asset.origin === "hafnir_instant_pool"
+  ) {
+    return "new";
+  }
+  return "bonding";
+}
+
+/**
+ * Classifies a Solana SpotAsset into a single canonical Trenches lifecycle stage
+ * (`new`, `bonding`, or `graduated`) with UI labels and execution support.
  */
 export function getTrenchesLifecycleInfo(
   asset: SpotAsset,
 ): TrenchesLifecycleInfo {
-  const isGraduated = isConfirmedGraduatedSpotAsset(asset);
+  const stage = classifyTrenchesLifecycleStage(asset);
   const normDex = normalizeDexId(asset.dexId);
   const isPumpSwap = normDex === "pumpswap" || normDex === "pump-swap";
-  const isPostGraduated =
-    isGraduated &&
-    (POST_GRADUATED_AMM_DEX_IDS.has(normDex) ||
-      (isPumpSwap &&
-        (asset.liquidityUsd ?? 0) >= PUMP_SWAP_POST_GRADUATED_MIN_LIQUIDITY_USD));
+  const executionSupported = isExecutionEligibleSpotAsset(asset);
 
-  if (isPostGraduated) {
-    const venue = isPumpSwap
-      ? "Graduated · PumpSwap"
-      : (asset.dexId ?? "Solana AMM");
-    return {
-      stage: "post_graduated",
-      label: "Post-Graduated",
-      badgeVariant: "emerald",
-      venueLabel: venue,
-      liquidityLabel: "Post-Graduation Pool Liquidity",
-      routeLabel: "Jupiter Aggregator · Migrated Pool",
-      executionSupported: true,
-    };
-  }
-
-  if (isGraduated) {
+  if (stage === "graduated") {
     const venue = isPumpSwap ? "PumpSwap" : (asset.dexId ?? "Migrated DEX");
     return {
       stage: "graduated",
@@ -119,14 +89,35 @@ export function getTrenchesLifecycleInfo(
       badgeVariant: "positive",
       venueLabel: venue,
       liquidityLabel: "Migrated Pool Liquidity",
-      routeLabel: "Jupiter Aggregator · Migrated Pool",
-      executionSupported: true,
+      routeLabel: executionSupported
+        ? "Jupiter Aggregator · Migrated Pool"
+        : "Pool Verification Pending",
+      executionSupported,
+    };
+  }
+
+  if (stage === "new") {
+    const isInstant = asset.origin === "hafnir_instant_pool";
+    return {
+      stage: "new",
+      label: isInstant ? "HAFNIR · Instant Pool" : "HAFNIR · Bonding",
+      badgeVariant: executionSupported ? "emerald" : "silver",
+      venueLabel: asset.dexId ?? (isInstant ? "Raydium CPMM" : "Meteora DBC"),
+      liquidityLabel: isInstant
+        ? "Instant Pool Liquidity"
+        : "Bonding-Curve Liquidity",
+      routeLabel: executionSupported
+        ? "Jupiter Aggregator · Verified Pool"
+        : isInstant
+          ? "Pool Verification Pending"
+          : "Bonding Curve (Execution Unsupported)",
+      executionSupported,
     };
   }
 
   return {
-    stage: "new",
-    label: "New · Bonding Curve",
+    stage: "bonding",
+    label: "Bonding Curve",
     badgeVariant: "silver",
     venueLabel: asset.bondingCurve?.program
       ? `${asset.bondingCurve.program} Curve`
@@ -139,7 +130,7 @@ export function getTrenchesLifecycleInfo(
 
 export interface TrenchesStageBuckets {
   new: SpotAsset[];
-  post_graduated: SpotAsset[];
+  bonding: SpotAsset[];
   graduated: SpotAsset[];
 }
 
@@ -152,10 +143,7 @@ export interface PartitionTrenchesParams {
   onlyWatchlist?: boolean;
 }
 
-function mergeSpotAssetsByFreshness(
-  existing: SpotAsset,
-  incoming: SpotAsset,
-): SpotAsset {
+function mergeSpotPair(existing: SpotAsset, incoming: SpotAsset): SpotAsset {
   const incomingIsNewer = (incoming.updatedAt ?? 0) >= (existing.updatedAt ?? 0);
   const primary = incomingIsNewer ? incoming : existing;
   const secondary = incomingIsNewer ? existing : incoming;
@@ -171,13 +159,14 @@ function mergeSpotAssetsByFreshness(
       primary.symbol && primary.symbol !== "UNKNOWN"
         ? primary.symbol
         : secondary.symbol,
+    origin:
+      existing.origin && existing.origin !== "unknown"
+        ? existing.origin
+        : incoming.origin,
     primaryPoolAddress:
       primary.primaryPoolAddress ?? secondary.primaryPoolAddress,
     priceUsd: primary.priceUsd ?? secondary.priceUsd,
-    marketCapUsd:
-      primary.marketCapUsd !== undefined
-        ? primary.marketCapUsd
-        : (secondary.marketCapUsd ?? null),
+    marketCapUsd: primary.marketCapUsd ?? secondary.marketCapUsd ?? null,
     liquidityUsd: primary.liquidityUsd ?? secondary.liquidityUsd,
     volume24hUsd: primary.volume24hUsd ?? secondary.volume24hUsd,
     change24hPct: primary.change24hPct ?? secondary.change24hPct,
@@ -192,11 +181,32 @@ function mergeSpotAssetsByFreshness(
   };
 }
 
+function mergeCatalogAndDiscoverAssets(
+  catalogNewAssets: SpotAsset[],
+  catalogGraduatedAssets: SpotAsset[],
+  discoverAssets: SpotAsset[],
+  applyWatchlist: (asset: SpotAsset) => boolean,
+): SpotAsset[] {
+  const mergedByCanonical = new Map<string, SpotAsset>();
+  for (const asset of [
+    ...catalogNewAssets,
+    ...catalogGraduatedAssets,
+    ...discoverAssets,
+  ]) {
+    if (!applyWatchlist(asset)) continue;
+    const existing = mergedByCanonical.get(asset.canonicalId);
+    if (!existing) {
+      mergedByCanonical.set(asset.canonicalId, asset);
+      continue;
+    }
+    mergedByCanonical.set(asset.canonicalId, mergeSpotPair(existing, asset));
+  }
+  return Array.from(mergedByCanonical.values());
+}
+
 /**
  * Partitions Trenches assets into three mutually exclusive stage buckets
- * (`new`, `post_graduated`, `graduated`) using `getTrenchesLifecycleInfo`.
- * Ungraduated and graduated launches from the persistent catalog are merged
- * with discovery payloads, preferring the newest `updatedAt` timestamp.
+ * (`new`, `bonding`, `graduated`) using the canonical classifier.
  */
 export function partitionTrenchesStageBuckets({
   discoverAssets,
@@ -209,137 +219,12 @@ export function partitionTrenchesStageBuckets({
   const applyWatchlist = (asset: SpotAsset) =>
     !onlyWatchlist || Boolean(watchlistByCanonical?.has(asset.canonicalId));
 
-  const mergedByCanonical = new Map<string, SpotAsset>();
-  for (const asset of [
-    ...catalogNewAssets,
-    ...catalogGraduatedAssets,
-    ...discoverAssets,
-  ]) {
-    if (!applyWatchlist(asset)) continue;
-    const existing = mergedByCanonical.get(asset.canonicalId);
-    mergedByCanonical.set(
-      asset.canonicalId,
-      existing ? mergeSpotAssetsByFreshness(existing, asset) : asset,
-    );
-  }
-
-  const postGraduated: SpotAsset[] = [];
-  const graduated: SpotAsset[] = [];
-  const newestList: SpotAsset[] = [];
-
-  for (const asset of mergedByCanonical.values()) {
-    const { stage } = getTrenchesLifecycleInfo(asset);
-    if (stage === "post_graduated") {
-      postGraduated.push(asset);
-    } else if (stage === "graduated") {
-      graduated.push(asset);
-    } else {
-      newestList.push(asset);
-    }
-  }
-
-  const getNewRecencyMs = (asset: SpotAsset): number => {
-    const catalogTs = catalogDiscoveredAtByCanonical?.get(asset.canonicalId);
-    if (catalogTs !== undefined && Number.isFinite(catalogTs)) {
-      return catalogTs;
-    }
-    return asset.updatedAt ?? 0;
-  };
-
-  const newest = newestList.sort(
-    (a, b) => getNewRecencyMs(b) - getNewRecencyMs(a),
+  const merged = mergeCatalogAndDiscoverAssets(
+    catalogNewAssets,
+    catalogGraduatedAssets,
+    discoverAssets,
+    applyWatchlist,
   );
-
-  return {
-    new: newest,
-    post_graduated: postGraduated,
-    graduated,
-  };
-}
-
-export type MobileTrenchesCategory = "new" | "bonding" | "graduated";
-
-export const MOBILE_NEW_LAUNCH_WINDOW_MS = 60 * 60 * 1000; // 1 hour
-export const MOBILE_BONDING_PROGRESS_THRESHOLD_PCT = 10;
-
-export interface MobileTrenchesBuckets {
-  new: SpotAsset[];
-  bonding: SpotAsset[];
-  graduated: SpotAsset[];
-}
-
-export interface MobileCategoryOptions {
-  catalogDiscoveredAtByCanonical?: ReadonlyMap<string, number>;
-  referenceNowMs?: number;
-}
-
-/**
- * Classifies a Solana SpotAsset into one of three mutually exclusive
- * mobile Trenches categories:
- * - `graduated`: confirmed-graduated with a live trading venue (`isConfirmedGraduatedSpotAsset`).
- * - `bonding`: ungraduated token actively progressing on its bonding curve (>= 10% progress or past the initial 1h discovery window).
- * - `new`: freshly discovered ungraduated launch (< 10% progress and within the 1h discovery window).
- */
-export function getMobileTrenchesCategory(
-  asset: SpotAsset,
-  options?: MobileCategoryOptions,
-): MobileTrenchesCategory {
-  if (isConfirmedGraduatedSpotAsset(asset)) {
-    return "graduated";
-  }
-
-  const progressPct = asset.bondingCurve?.progressPct ?? null;
-  if (
-    progressPct !== null &&
-    Number.isFinite(progressPct) &&
-    progressPct >= MOBILE_BONDING_PROGRESS_THRESHOLD_PCT
-  ) {
-    return "bonding";
-  }
-
-  const discoveredAtMs =
-    options?.catalogDiscoveredAtByCanonical?.get(asset.canonicalId) ??
-    asset.updatedAt ??
-    0;
-  const referenceNowMs = options?.referenceNowMs ?? Date.now();
-  const ageMs = Math.max(0, referenceNowMs - discoveredAtMs);
-
-  if (ageMs > MOBILE_NEW_LAUNCH_WINDOW_MS) {
-    return "bonding";
-  }
-
-  return "new";
-}
-
-/**
- * Partitions Trenches assets into three mutually exclusive mobile categories
- * (`new`, `bonding`, `graduated`).
- */
-export function partitionMobileTrenchesBuckets({
-  discoverAssets,
-  catalogNewAssets = [],
-  catalogGraduatedAssets = [],
-  catalogDiscoveredAtByCanonical,
-  watchlistByCanonical,
-  onlyWatchlist = false,
-  referenceNowMs,
-}: PartitionTrenchesParams & { referenceNowMs?: number }): MobileTrenchesBuckets {
-  const applyWatchlist = (asset: SpotAsset) =>
-    !onlyWatchlist || Boolean(watchlistByCanonical?.has(asset.canonicalId));
-
-  const mergedByCanonical = new Map<string, SpotAsset>();
-  for (const asset of [
-    ...catalogNewAssets,
-    ...catalogGraduatedAssets,
-    ...discoverAssets,
-  ]) {
-    if (!applyWatchlist(asset)) continue;
-    const existing = mergedByCanonical.get(asset.canonicalId);
-    mergedByCanonical.set(
-      asset.canonicalId,
-      existing ? mergeSpotAssetsByFreshness(existing, asset) : asset,
-    );
-  }
 
   const getRecencyMs = (asset: SpotAsset): number => {
     const catalogTs = catalogDiscoveredAtByCanonical?.get(asset.canonicalId);
@@ -349,32 +234,18 @@ export function partitionMobileTrenchesBuckets({
     return asset.updatedAt ?? 0;
   };
 
-  let effectiveNowMs = referenceNowMs ?? 0;
-  if (effectiveNowMs <= 0) {
-    for (const asset of mergedByCanonical.values()) {
-      if (!isConfirmedGraduatedSpotAsset(asset)) {
-        const ts = getRecencyMs(asset);
-        if (ts > effectiveNowMs) effectiveNowMs = ts;
-      }
-    }
-    if (effectiveNowMs <= 0) effectiveNowMs = Date.now();
-  }
-
   const newest: SpotAsset[] = [];
   const bonding: SpotAsset[] = [];
   const graduated: SpotAsset[] = [];
 
-  for (const asset of mergedByCanonical.values()) {
-    const category = getMobileTrenchesCategory(asset, {
-      catalogDiscoveredAtByCanonical,
-      referenceNowMs: effectiveNowMs,
-    });
-    if (category === "graduated") {
+  for (const asset of merged) {
+    const stage = classifyTrenchesLifecycleStage(asset);
+    if (stage === "graduated") {
       graduated.push(asset);
-    } else if (category === "bonding") {
-      bonding.push(asset);
-    } else {
+    } else if (stage === "new") {
       newest.push(asset);
+    } else {
+      bonding.push(asset);
     }
   }
 
@@ -392,4 +263,33 @@ export function partitionMobileTrenchesBuckets({
     bonding,
     graduated,
   };
+}
+
+export type MobileTrenchesBuckets = TrenchesStageBuckets;
+
+export interface MobileCategoryOptions {
+  catalogDiscoveredAtByCanonical?: ReadonlyMap<string, number>;
+  referenceNowMs?: number;
+}
+
+/**
+ * Mobile lifecycle classifier — delegates to the exact same canonical
+ * `classifyTrenchesLifecycleStage` so desktop and mobile are 100% consistent.
+ */
+export function getMobileTrenchesCategory(
+  asset: SpotAsset,
+  options?: MobileCategoryOptions,
+): MobileTrenchesCategory {
+  void options;
+  return classifyTrenchesLifecycleStage(asset);
+}
+
+/**
+ * Partitions Trenches assets into three mutually exclusive mobile categories
+ * (`new`, `bonding`, `graduated`) using the canonical classifier.
+ */
+export function partitionMobileTrenchesBuckets(
+  params: PartitionTrenchesParams & { referenceNowMs?: number },
+): MobileTrenchesBuckets {
+  return partitionTrenchesStageBuckets(params);
 }

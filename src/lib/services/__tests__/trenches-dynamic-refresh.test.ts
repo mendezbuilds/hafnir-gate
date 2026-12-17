@@ -560,12 +560,12 @@ describe("Trenches Dynamic Refresh Improvements", () => {
       bondingCurve: null,
     });
 
-    expect(getTrenchesLifecycleInfo(newAsset).stage).toBe("new");
+    expect(getTrenchesLifecycleInfo(newAsset).stage).toBe("bonding");
     expect(getTrenchesLifecycleInfo(graduatedAsset).stage).toBe("graduated");
     expect(getTrenchesLifecycleInfo(postGraduatedAsset).stage).toBe(
-      "post_graduated",
+      "graduated",
     );
-    expect(getMobileTrenchesCategory(newAsset)).toBe("new");
+    expect(getMobileTrenchesCategory(newAsset)).toBe("bonding");
     expect(getMobileTrenchesCategory(bondingAsset)).toBe("bonding");
     expect(getMobileTrenchesCategory(postGraduatedAsset)).toBe("graduated");
 
@@ -573,9 +573,9 @@ describe("Trenches Dynamic Refresh Improvements", () => {
       discoverAssets: [graduatedAsset, postGraduatedAsset],
       catalogNewAssets: [newAsset],
     });
-    expect(buckets.new).toHaveLength(1);
-    expect(buckets.graduated).toHaveLength(1);
-    expect(buckets.post_graduated).toHaveLength(1);
+    expect(buckets.new).toHaveLength(0);
+    expect(buckets.bonding).toHaveLength(1);
+    expect(buckets.graduated).toHaveLength(2);
 
     const buyAction = resolveContextualTradeAction({
       connected: true,

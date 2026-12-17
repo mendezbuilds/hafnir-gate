@@ -201,7 +201,8 @@ describe("Solana Discovery Efficiency & Robinhood Quote-Token Integrity", () => 
     ]);
 
     expect([r1.skippedCooldown, r2.skippedCooldown].sort()).toEqual([false, true]);
-    expect(discoverTokensSpy).toHaveBeenCalledTimes(1);
+    // 1 trending + 1 new_pools call for the single non-skipped Solana sync
+    expect(discoverTokensSpy).toHaveBeenCalledTimes(2);
 
     // Simulate a second cold-started serverless instance sharing the same PostgreSQL DB
     vi.resetModules();
@@ -222,7 +223,7 @@ describe("Solana Discovery Efficiency & Robinhood Quote-Token Integrity", () => 
       nowMs: 1_700_000_010_000,
     });
     expect(r3.skippedCooldown).toBe(true);
-    expect(discoverTokensSpy).toHaveBeenCalledTimes(1);
+    expect(discoverTokensSpy).toHaveBeenCalledTimes(2);
   });
 
   it("CoinGeckoOnchainAdapter preserves WETH9, ERC-20 quotes, reversed ordering, and missing quote metadata", async () => {

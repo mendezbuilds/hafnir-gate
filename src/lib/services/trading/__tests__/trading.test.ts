@@ -1272,16 +1272,16 @@ describe("Phase D1 & D1.1: Jupiter Post-Graduation Trading & Security", () => {
         ok: true,
         text: async () =>
           JSON.stringify({
-            inputMint: WSOL_MINT,
-            inAmount: "100000000",
-            outputMint: TOKEN_MINT,
-            outAmount: "15000000",
-            otherAmountThreshold: "14850000",
+            inputMint: TOKEN_MINT,
+            inAmount: "15000000",
+            outputMint: WSOL_MINT,
+            outAmount: "99000000",
+            otherAmountThreshold: "98010000",
             swapMode: "ExactIn",
             slippageBps: 100,
             platformFee: {
               feeBps: 100,
-              amount: "1000000",
+              amount: "990000",
               feeMint: TOKEN_MINT,
             },
           }),
@@ -1290,12 +1290,112 @@ describe("Phase D1 & D1.1: Jupiter Post-Graduation Trading & Security", () => {
       const badMint = await fetchJupiterTradeQuote({
         network: "solana",
         tokenMint: TOKEN_MINT,
-        direction: "buy",
-        amountBaseUnits: "100000000",
+        direction: "sell",
+        amountBaseUnits: "15000000",
         slippageBps: 100,
       });
       expect(badMint.ok).toBe(false);
       if (!badMint.ok) expect(badMint.error).toContain("fee mint");
+
+      // BUY quote where Jupiter reports output-token-denominated platformFee (7720 TRUMP)
+      // must succeed with WSOL-denominated hafnirFeeAmount = 100,000 (100 bps of 10,000,000 WSOL)
+      fetchSpy.mockResolvedValueOnce({
+        ok: true,
+        text: async () =>
+          JSON.stringify({
+            inputMint: WSOL_MINT,
+            inAmount: "10000000",
+            outputMint: TOKEN_MINT,
+            outAmount: "764280",
+            otherAmountThreshold: "756637",
+            swapMode: "ExactIn",
+            slippageBps: 100,
+            platformFee: {
+              feeBps: 100,
+              amount: "7720",
+              feeMint: TOKEN_MINT,
+            },
+          }),
+      } as Response);
+
+      const buyOutputFeeQuote = await fetchJupiterTradeQuote({
+        network: "solana",
+        tokenMint: TOKEN_MINT,
+        direction: "buy",
+        amountBaseUnits: "10000000",
+        slippageBps: 100,
+      });
+      expect(buyOutputFeeQuote.ok).toBe(true);
+      if (buyOutputFeeQuote.ok) {
+        expect(buyOutputFeeQuote.data.feeMint).toBe(WSOL_MINT);
+        expect(buyOutputFeeQuote.data.feeAsset).toBe("WSOL");
+        expect(buyOutputFeeQuote.data.hafnirFeeAmount).toBe("100000");
+      }
+
+      // Same BUY quote with omitted feeMint also derives 100,000 WSOL lamports
+      fetchSpy.mockResolvedValueOnce({
+        ok: true,
+        text: async () =>
+          JSON.stringify({
+            inputMint: WSOL_MINT,
+            inAmount: "10000000",
+            outputMint: TOKEN_MINT,
+            outAmount: "764280",
+            otherAmountThreshold: "756637",
+            swapMode: "ExactIn",
+            slippageBps: 100,
+            platformFee: {
+              feeBps: 100,
+              amount: "7720",
+            },
+          }),
+      } as Response);
+
+      const buyOmittedFeeMintQuote = await fetchJupiterTradeQuote({
+        network: "solana",
+        tokenMint: TOKEN_MINT,
+        direction: "buy",
+        amountBaseUnits: "10000000",
+        slippageBps: 100,
+      });
+      expect(buyOmittedFeeMintQuote.ok).toBe(true);
+      if (buyOmittedFeeMintQuote.ok) {
+        expect(buyOmittedFeeMintQuote.data.feeMint).toBe(WSOL_MINT);
+        expect(buyOmittedFeeMintQuote.data.hafnirFeeAmount).toBe("100000");
+      }
+
+      // Incorrect expectedFeeMint still fails closed on BUY when quote reports TOKEN_MINT
+      fetchSpy.mockResolvedValueOnce({
+        ok: true,
+        text: async () =>
+          JSON.stringify({
+            inputMint: WSOL_MINT,
+            inAmount: "10000000",
+            outputMint: TOKEN_MINT,
+            outAmount: "764280",
+            otherAmountThreshold: "756637",
+            swapMode: "ExactIn",
+            slippageBps: 100,
+            platformFee: {
+              feeBps: 100,
+              amount: "7720",
+              feeMint: TOKEN_MINT,
+            },
+          }),
+      } as Response);
+
+      const badExpectedMint = await fetchJupiterTradeQuote(
+        {
+          network: "solana",
+          tokenMint: TOKEN_MINT,
+          direction: "buy",
+          amountBaseUnits: "10000000",
+          slippageBps: 100,
+        },
+        { expectedFeeMint: "Es9vMFrzaCERmJfrF4H2FYD4KCoNkY11McCe8BenwNYB" },
+      );
+      expect(badExpectedMint.ok).toBe(false);
+      if (!badExpectedMint.ok) expect(badExpectedMint.error).toContain("fee mint");
     });
 
     it("Blocker 4: rejects prepared transaction containing an unrecognized third-party top-level program", async () => {
@@ -1586,6 +1686,38 @@ describe("Phase D1 & D1.1: Jupiter Post-Graduation Trading & Security", () => {
       expect(underpaidRes.reconciled).toBe(false);
       expect(underpaidRes.hasBalanceEvidence).toBe(true);
       expect(underpaidRes.reason).toContain("less than expected");
+
+      // 4b. ±1 lamport tolerance boundaries: 999_999 and 1_000_001 pass; 999_998 and 1_000_002 fail
+      const minusOneRes = reconcileSolanaFeeAccountFlow({
+        onChainTx: asTx(baseValidTx),
+        accountKeys,
+        feeAccount,
+        feeRecipient: FEE_RECIPIENT,
+        feeMint: TOKEN_MINT,
+        expectedFeeAmount: BigInt(1_000_001),
+      });
+      expect(minusOneRes.reconciled).toBe(true);
+
+      const plusOneRes = reconcileSolanaFeeAccountFlow({
+        onChainTx: asTx(baseValidTx),
+        accountKeys,
+        feeAccount,
+        feeRecipient: FEE_RECIPIENT,
+        feeMint: TOKEN_MINT,
+        expectedFeeAmount: BigInt(999_999),
+      });
+      expect(plusOneRes.reconciled).toBe(true);
+
+      const overpaidRes = reconcileSolanaFeeAccountFlow({
+        onChainTx: asTx(baseValidTx),
+        accountKeys,
+        feeAccount,
+        feeRecipient: FEE_RECIPIENT,
+        feeMint: TOKEN_MINT,
+        expectedFeeAmount: BigInt(999_998),
+      });
+      expect(overpaidRes.reconciled).toBe(false);
+      expect(overpaidRes.reason).toContain("exceeds expected fee");
 
       // 5. Missing balance evidence (null pre/postTokenBalances or missing feeAccount entry)
       const missingArraysRes = reconcileSolanaFeeAccountFlow({

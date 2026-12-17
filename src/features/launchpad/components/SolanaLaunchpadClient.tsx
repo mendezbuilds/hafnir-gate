@@ -11,6 +11,7 @@ import { Badge, Button, GlassPanel, Input } from "@/components/ui";
 import { OhlcCandlestickChart } from "@/features/markets/components/OhlcCandlestickChart";
 import { useGlobalNetwork } from "@/features/network/NetworkContext";
 import {
+  isExecutionEligibleSpotAsset,
   resolveLaunchpadAssetDestination,
   type BondingCurveState,
   type DexPool,
@@ -35,12 +36,9 @@ interface SolanaMintDetailResponse {
   bondingCurveStatus: { status: string; reason: string | null } | null;
 }
 
-interface DiscoverResponse {
-  spotAssets: SpotAsset[];
-  providerStatus: {
-    solana?: { status: "live" | "unavailable"; reason: string | null } | null;
-    robinhood?: { status: "live" | "unavailable"; reason: string | null } | null;
-  };
+interface CatalogLaunchpadResponse {
+  items: SpotAsset[];
+  total: number;
 }
 
 function formatUsd(v: number | null): string {
@@ -70,18 +68,22 @@ export function SolanaLaunchpadClient() {
   const [mintInput, setMintInput] = useState("");
   const [activeMint, setActiveMint] = useState<string | null>(null);
 
-  const discoveryEcosystem =
-    activeNetwork === "robinhood" ? "robinhood" : "solana";
-
   const { data: discovered, isLoading: loadingPools } =
-    useQuery<DiscoverResponse>({
-      queryKey: ["launchpad-discovery", discoveryEcosystem],
+    useQuery<CatalogLaunchpadResponse>({
+      queryKey: ["launchpad-discovery", activeNetwork],
       queryFn: async () => {
-        const res = await fetch(
-          `/api/markets/discover?ecosystem=${discoveryEcosystem}&limit=24`,
-        );
+        const params = new URLSearchParams({
+          firstPartyOnly: "true",
+          sort: "newest",
+          limit: "24",
+          sync: "false",
+        });
+        if (activeNetwork === "solana" || activeNetwork === "robinhood") {
+          params.set("network", activeNetwork);
+        }
+        const res = await fetch(`/api/markets/catalog?${params.toString()}`);
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
-        return (await res.json()) as DiscoverResponse;
+        return (await res.json()) as CatalogLaunchpadResponse;
       },
       staleTime: 60_000,
       refetchOnWindowFocus: false,
@@ -103,27 +105,15 @@ export function SolanaLaunchpadClient() {
     });
 
   const filteredAssets = useMemo(() => {
-    const assets = discovered?.spotAssets ?? [];
+    const assets = discovered?.items ?? [];
     if (activeTab === "bonding_curve") {
-      return assets.filter(
-        (a) =>
-          a.dexId === "pumpfun" ||
-          a.dexId === "meteora_dbc" ||
-          a.dexId === "pumpswap",
-      );
+      return assets.filter((a) => a.origin === "hafnir_bonding");
     }
     if (activeTab === "graduated") {
-      return assets.filter((a) => a.dexId === "pumpswap");
+      return assets.filter((a) => a.graduated === true);
     }
     if (activeTab === "instant_pools") {
-      return assets.filter(
-        (a) =>
-          a.dexId === "raydium" ||
-          a.dexId === "raydium_cpmm" ||
-          a.dexId === "uniswap_v3" ||
-          a.dexId === "meteora" ||
-          a.dexId === "orca",
-      );
+      return assets.filter((a) => a.origin === "hafnir_instant_pool");
     }
     if (activeTab === "trending") {
       return [...assets].sort(
@@ -131,7 +121,7 @@ export function SolanaLaunchpadClient() {
       );
     }
     return assets;
-  }, [activeTab, discovered?.spotAssets]);
+  }, [activeTab, discovered?.items]);
 
   return (
     <PageContainer className="gap-4">
@@ -230,7 +220,7 @@ export function SolanaLaunchpadClient() {
                 Discovered Pools
               </p>
               <p className="mt-0.5 text-base font-bold text-[#f4f8fa] tabular-nums">
-                {discovered?.spotAssets?.length ?? 0}
+                {discovered?.items?.length ?? 0}
               </p>
             </div>
             <div>
@@ -408,10 +398,16 @@ export function SolanaLaunchpadClient() {
                       </div>
                       <Badge
                         variant={
-                          asset.dexId === "pumpswap" ? "emerald" : "neutral"
+                          isExecutionEligibleSpotAsset(asset)
+                            ? "emerald"
+                            : "neutral"
                         }
                       >
-                        {asset.dexId ?? asset.network}
+                        {isExecutionEligibleSpotAsset(asset)
+                          ? (asset.dexId ?? "Tradable")
+                          : asset.origin === "hafnir_bonding"
+                            ? "Bonding"
+                            : "Unverified"}
                       </Badge>
                     </div>
                     <div className="flex items-center justify-between font-mono text-xs tabular-nums">
@@ -434,7 +430,12 @@ export function SolanaLaunchpadClient() {
                         Inspect
                       </button>
                       {(() => {
-                        const dest = resolveLaunchpadAssetDestination(asset);
+                        const dest = isExecutionEligibleSpotAsset(asset)
+                          ? {
+                              href: `/assets?q=${encodeURIComponent(asset.address)}`,
+                              label: "Spots",
+                            }
+                          : resolveLaunchpadAssetDestination(asset);
                         return (
                           <Link
                             href={dest.href}

@@ -36,8 +36,11 @@ import {
   createRevokeAuthorityInstruction,
   createSyncNativeInstruction,
   findAssociatedTokenAddress,
+  findMeteoraDbcAddresses,
+  METEORA_DBC_POOL_AUTHORITY,
   METEORA_DBC_PROGRAM_ID,
   MINT_ACCOUNT_SIZE,
+  RAYDIUM_CPMM_PROGRAM_IDS,
   sortTokenMints,
 } from "./solana-instructions";
 import {
@@ -629,6 +632,8 @@ export async function prepareSolanaTokenLaunch(
       quoteSymbol: solQuoteSymbol,
       serializedTransactions,
       transactionLabels,
+      blockhash: recentBlockhash.blockhash,
+      lastValidBlockHeight: Number(recentBlockhash.lastValidBlockHeight),
       reviewSummary: {
         tokenName: input.name,
         tokenSymbol: input.symbol,
@@ -786,8 +791,10 @@ export async function confirmSolanaTokenLaunch(
     };
   }
 
-  // Verify on-chain SPL mint & freeze authority revocation before confirming
-  let authoritiesRevoked = false;
+  // Verify on-chain SPL mint & freeze authority state (fail closed if unparseable)
+  let mintAuthority: string | null = null;
+  let freezeAuthority: string | null = null;
+  let mintParsedOk = false;
   try {
     const mintInfo = await connection.getParsedAccountInfo(
       new PublicKey(launch.tokenMintAddress),
@@ -802,20 +809,133 @@ export async function confirmSolanaTokenLaunch(
     )?.parsed?.info;
 
     if (parsed) {
-      authoritiesRevoked =
-        (parsed.mintAuthority ?? null) === null &&
-        (parsed.freezeAuthority ?? null) === null;
+      mintAuthority = parsed.mintAuthority ?? null;
+      freezeAuthority = parsed.freezeAuthority ?? null;
+      mintParsedOk = true;
     }
   } catch {
-    authoritiesRevoked = false;
+    mintParsedOk = false;
   }
 
-  if (launch.launchProvider === "raydium_cpmm" && !authoritiesRevoked) {
+  if (!mintParsedOk) {
     return {
       ok: false,
       error:
-        "On-chain authority verification failed: mint or freeze authority is still active on this token.",
+        "On-chain mint account could not be parsed; launch confirmation failed closed.",
     };
+  }
+
+  const authoritiesRevoked =
+    mintAuthority === null && freezeAuthority === null;
+
+  if (launch.launchProvider === "raydium_cpmm") {
+    if (!authoritiesRevoked) {
+      return {
+        ok: false,
+        error:
+          "On-chain authority verification failed: mint or freeze authority is still active on this token.",
+      };
+    }
+
+    if (!launch.poolAddress) {
+      return {
+        ok: false,
+        error: "Launch record is missing Raydium CPMM poolAddress.",
+      };
+    }
+
+    const expectedProgram = RAYDIUM_CPMM_PROGRAM_IDS[cluster].toBase58();
+    if (!accountKeys.includes(launch.poolAddress)) {
+      return {
+        ok: false,
+        error:
+          "Raydium CPMM pool initialization transaction does not reference the expected pool address.",
+      };
+    }
+
+    const poolAccountInfo = await connection
+      .getAccountInfo(new PublicKey(launch.poolAddress), "confirmed")
+      .catch(() => null);
+    if (
+      !poolAccountInfo ||
+      String(poolAccountInfo.owner) !== expectedProgram
+    ) {
+      return {
+        ok: false,
+        error:
+          "On-chain Raydium CPMM pool account is missing or not owned by the expected Raydium CPMM program.",
+      };
+    }
+  } else if (launch.launchProvider === "meteora_dbc") {
+    const configPubkey = getMeteoraDbcConfigPubkey(cluster);
+    if (!configPubkey) {
+      return {
+        ok: false,
+        error: `Meteora DBC partner config is not configured for Solana ${cluster}; failing closed.`,
+      };
+    }
+    const configCheck = await verifyMeteoraDbcConfigOnChain(
+      connection,
+      configPubkey,
+      cluster,
+    );
+    if (!configCheck.ok) {
+      return configCheck;
+    }
+
+    const expectedMeteoraPoolAuthority = METEORA_DBC_POOL_AUTHORITY.toBase58();
+    const isAllowedMeteoraAuthority = (auth: string | null) =>
+      auth === null || auth === expectedMeteoraPoolAuthority;
+
+    if (
+      !isAllowedMeteoraAuthority(mintAuthority) ||
+      !isAllowedMeteoraAuthority(freezeAuthority)
+    ) {
+      return {
+        ok: false,
+        error:
+          "Meteora DBC authority verification failed: mint or freeze authority is held by an unauthorized address.",
+      };
+    }
+
+    const expectedDbcAddrs = await findMeteoraDbcAddresses({
+      config: configPubkey,
+      baseMint: new PublicKey(launch.tokenMintAddress),
+      quoteMint: new PublicKey(launch.quoteMintAddress ?? SOLANA_WSOL_MINT),
+    });
+    const expectedPoolAddr = expectedDbcAddrs.pool.toBase58();
+    const recordedCurveAddr = launch.curveAddress ?? launch.poolAddress;
+    if (recordedCurveAddr && recordedCurveAddr !== expectedPoolAddr) {
+      return {
+        ok: false,
+        error:
+          "Meteora DBC virtual pool PDA does not match the prepared launch curve address.",
+      };
+    }
+    if (
+      !accountKeys.includes(expectedPoolAddr) ||
+      !accountKeys.includes(METEORA_DBC_PROGRAM_ID.toBase58())
+    ) {
+      return {
+        ok: false,
+        error:
+          "Transaction did not invoke Meteora DBC for the expected virtual pool PDA.",
+      };
+    }
+
+    const dbcPoolInfo = await connection
+      .getAccountInfo(expectedDbcAddrs.pool, "confirmed")
+      .catch(() => null);
+    if (
+      !dbcPoolInfo ||
+      String(dbcPoolInfo.owner) !== METEORA_DBC_PROGRAM_ID.toBase58()
+    ) {
+      return {
+        ok: false,
+        error:
+          "On-chain Meteora DBC virtual pool account is missing or not owned by Meteora DBC.",
+      };
+    }
   }
 
   const confirmedAt = onChainTx.blockTime

@@ -8,6 +8,7 @@ import {
   ingestionEvent,
   marketAsset,
   marketPool,
+  nativeTokenLaunch,
 } from "@/lib/db/schema";
 import {
   buildSpotCanonicalId,
@@ -153,7 +154,17 @@ export function classifyOriginFromDexOrProgram(
   return "unknown";
 }
 
+export function isFirstPartyHafnirOrigin(
+  origin: string | null | undefined,
+): boolean {
+  return origin === "hafnir_bonding" || origin === "hafnir_instant_pool";
+}
+
 export function mapCatalogAssetToSpotAsset(row: MarketAssetRow): SpotAsset {
+  const resolvedDexId = isFirstPartyHafnirOrigin(row.origin)
+    ? (row.providerSource ?? row.origin)
+    : (row.launchPlatform ?? row.origin);
+
   return {
     kind: "spot",
     canonicalId: row.canonicalId,
@@ -168,7 +179,8 @@ export function mapCatalogAssetToSpotAsset(row: MarketAssetRow): SpotAsset {
       verified: row.verificationStatus === "verified",
     },
     primaryPoolAddress: row.primaryPoolAddress,
-    dexId: row.launchPlatform ?? row.origin,
+    dexId: resolvedDexId,
+    origin: row.origin,
     priceUsd: row.priceUsd,
     marketCapUsd: row.marketCapUsd ?? null,
     liquidityUsd: row.liquidityUsd,
@@ -176,7 +188,9 @@ export function mapCatalogAssetToSpotAsset(row: MarketAssetRow): SpotAsset {
       row.liquidityUsd === null
         ? null
         : !row.graduated &&
-            (row.origin === "pumpfun" || isBondingCurveDexId(row.launchPlatform))
+            (row.origin === "pumpfun" ||
+              row.origin === "hafnir_bonding" ||
+              isBondingCurveDexId(resolvedDexId))
           ? "bonding_curve"
           : "amm_pool",
     volume24hUsd: row.volume24hUsd,
@@ -364,6 +378,9 @@ export async function upsertMarketAsset(
     val.trim().toUpperCase() === addr.slice(0, 6).toUpperCase();
 
   const resolvedGraduated = (() => {
+    if (resolvedOrigin === "hafnir_instant_pool") {
+      return false;
+    }
     if (!canOverwriteMarketMetrics) {
       return existing?.graduated ?? false;
     }
@@ -380,6 +397,12 @@ export async function upsertMarketAsset(
     return existing?.graduated ?? false;
   })();
 
+  const lockedLaunchPlatform = isFirstPartyHafnirOrigin(resolvedOrigin)
+    ? "hafnir"
+    : canOverwriteMarketMetrics
+      ? (parsed.launchPlatform ?? existing?.launchPlatform ?? null)
+      : (existing?.launchPlatform ?? parsed.launchPlatform ?? null);
+
   const [updated] = await db
     .update(marketAsset)
     .set({
@@ -395,10 +418,7 @@ export async function upsertMarketAsset(
       logoUrl: parsed.logoUrl ?? existing?.logoUrl ?? null,
       metadataUri: parsed.metadataUri ?? existing?.metadataUri ?? null,
       origin: resolvedOrigin,
-      launchPlatform:
-        canOverwriteMarketMetrics
-          ? (parsed.launchPlatform ?? existing?.launchPlatform ?? null)
-          : (existing?.launchPlatform ?? parsed.launchPlatform ?? null),
+      launchPlatform: lockedLaunchPlatform,
       mintAuthority:
         parsed.mintAuthority !== undefined
           ? parsed.mintAuthority
@@ -571,7 +591,9 @@ export async function upsertMarketPool(
         (incomingObservedAt !== null &&
           incomingObservedAt.getTime() >= storedObservedAt.getTime());
       const poolConfirmsGraduation =
-        !isBondingCurveDexId(parsed.dexId) && isListedSpotDexId(parsed.dexId);
+        !isBondingCurveDexId(parsed.dexId) &&
+        isListedSpotDexId(parsed.dexId) &&
+        parentAsset.origin !== "hafnir_instant_pool";
       await db
         .update(marketAsset)
         .set({
@@ -605,6 +627,7 @@ export async function upsertMarketPool(
 export interface ListCatalogAssetsQuery {
   network?: CatalogNetwork;
   origin?: AssetOrigin;
+  firstPartyOnly?: boolean;
   launchPlatform?: string;
   verificationStatus?: VerificationStatus;
   graduated?: boolean;
@@ -623,7 +646,18 @@ export async function listCatalogAssets(
   const limit = Math.max(1, Math.min(query.limit ?? 24, maxLimit));
   const offset = (page - 1) * limit;
 
-  const conditions = [eq(marketAsset.isActive, true)];
+  const conditions = [];
+  if (query.firstPartyOnly) {
+    conditions.push(
+      inArray(marketAsset.network, ["solana", "robinhood"]),
+      inArray(marketAsset.origin, ["hafnir_bonding", "hafnir_instant_pool"]),
+      eq(nativeTokenLaunch.network, marketAsset.network),
+      sql`lower(${nativeTokenLaunch.tokenMintAddress}) = lower(${marketAsset.addressNormalized})`,
+      inArray(nativeTokenLaunch.launchStatus, ["confirmed", "graduated"]),
+    );
+  } else {
+    conditions.push(eq(marketAsset.isActive, true));
+  }
   if (query.network) conditions.push(eq(marketAsset.network, query.network));
   if (query.origin) conditions.push(eq(marketAsset.origin, query.origin));
   if (query.launchPlatform) {
@@ -666,19 +700,42 @@ export async function listCatalogAssets(
       ? desc(marketAsset.firstDiscoveredAt)
       : desc(marketAsset.createdAt);
 
-  const [rows, countRows] = await Promise.all([
-    db
-      .select()
-      .from(marketAsset)
-      .where(whereClause)
-      .orderBy(orderBy, secondaryOrder)
-      .limit(limit)
-      .offset(offset),
-    db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(marketAsset)
-      .where(whereClause),
-  ]);
+  const [rows, countRows] = query.firstPartyOnly
+    ? await Promise.all([
+        db
+          .select({ asset: marketAsset })
+          .from(marketAsset)
+          .innerJoin(
+            nativeTokenLaunch,
+            eq(nativeTokenLaunch.assetId, marketAsset.id),
+          )
+          .where(whereClause)
+          .orderBy(orderBy, secondaryOrder)
+          .limit(limit)
+          .offset(offset)
+          .then((res) => res.map((r) => r.asset)),
+        db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(marketAsset)
+          .innerJoin(
+            nativeTokenLaunch,
+            eq(nativeTokenLaunch.assetId, marketAsset.id),
+          )
+          .where(whereClause),
+      ])
+    : await Promise.all([
+        db
+          .select()
+          .from(marketAsset)
+          .where(whereClause)
+          .orderBy(orderBy, secondaryOrder)
+          .limit(limit)
+          .offset(offset),
+        db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(marketAsset)
+          .where(whereClause),
+      ]);
 
   return {
     items: rows,

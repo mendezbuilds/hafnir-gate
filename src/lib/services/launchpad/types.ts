@@ -162,6 +162,8 @@ export interface PreparedLaunchResponse {
   serializedTransactions: string[];
   evmTransactions?: EvmLaunchTransactionStep[];
   transactionLabels: string[];
+  blockhash?: string;
+  lastValidBlockHeight?: number;
   reviewSummary: {
     tokenName: string;
     tokenSymbol: string;

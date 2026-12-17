@@ -1,7 +1,7 @@
 "use client";
 
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
-import { VersionedTransaction } from "@solana/web3.js";
+import { PublicKey, VersionedTransaction } from "@solana/web3.js";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
@@ -9,6 +9,7 @@ import {
   CheckCircle2,
   ExternalLink,
   Loader2,
+  RefreshCw,
   ShieldCheck,
   Wallet,
 } from "lucide-react";
@@ -113,6 +114,55 @@ export function JupiterSwapPanel({
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
+
+  const { data: walletBalances } = useQuery<{
+    sol: number | null;
+    token: number | null;
+  }>({
+    queryKey: ["solana-wallet-balances", publicKey?.toBase58(), asset.address],
+    queryFn: async () => {
+      if (!publicKey || !connection) return { sol: null, token: null };
+      let sol: number | null = null;
+      let token: number | null = null;
+      if (typeof connection.getBalance === "function") {
+        try {
+          const lamports = await connection.getBalance(publicKey);
+          sol = Number(lamports) / 1_000_000_000;
+        } catch {
+          sol = null;
+        }
+      }
+      if (typeof connection.getParsedTokenAccountsByOwner === "function") {
+        try {
+          const mintPk = new PublicKey(asset.address);
+          const accounts = await connection.getParsedTokenAccountsByOwner(
+            publicKey,
+            { mint: mintPk },
+          );
+          let total = 0;
+          for (const acc of accounts.value) {
+            const parsed = acc.account.data as {
+              parsed?: { info?: { tokenAmount?: { uiAmount?: number | null } } };
+            };
+            const uiAmount = parsed?.parsed?.info?.tokenAmount?.uiAmount;
+            if (typeof uiAmount === "number" && Number.isFinite(uiAmount)) {
+              total += uiAmount;
+            }
+          }
+          token = total;
+        } catch {
+          token = null;
+        }
+      }
+      return { sol, token };
+    },
+    enabled: Boolean(connected && publicKey),
+    staleTime: 15_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const availableBalance =
+    direction === "buy" ? walletBalances?.sol ?? null : walletBalances?.token ?? null;
 
   const isGraduated =
     asset.network === "solana" && isConfirmedGraduatedSpotAsset(asset);
@@ -423,9 +473,21 @@ export function JupiterSwapPanel({
       {/* Amount + Slippage */}
       <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
         <div>
-          <label className="mb-1 block font-mono text-[10px] uppercase tracking-[0.14em] text-[#5e727e]">
-            Amount ({inputSymbol})
-          </label>
+          <div className="mb-1 flex items-center justify-between gap-2">
+            <label className="block font-mono text-[10px] uppercase tracking-[0.14em] text-[#5e727e]">
+              Amount ({inputSymbol})
+            </label>
+            <span className="font-mono text-[10px] text-[#8fa3ae]">
+              Bal:{" "}
+              {connected
+                ? availableBalance !== null
+                  ? `${availableBalance.toLocaleString("en-US", {
+                      maximumFractionDigits: direction === "buy" ? 4 : 2,
+                    })} ${inputSymbol}`
+                  : "—"
+                : "Not connected"}
+            </span>
+          </div>
           <Input
             type="text"
             inputMode="decimal"
@@ -436,7 +498,53 @@ export function JupiterSwapPanel({
               setPhase("idle");
             }}
             placeholder={direction === "buy" ? "0.1" : "1000"}
+            className="text-base md:text-xs"
           />
+          <div className="mt-1.5 flex flex-wrap items-center gap-1">
+            {direction === "buy"
+              ? ["0.1", "0.5", "1", "5"].map((preset) => (
+                  <button
+                    key={`buy-preset-${preset}`}
+                    type="button"
+                    onClick={() => {
+                      setAmountInput(preset);
+                      setQuote(null);
+                      setPhase("idle");
+                    }}
+                    className={`min-h-[28px] rounded-lg border px-2 py-1 font-mono text-[10px] transition-colors cursor-pointer ${
+                      amountInput === preset
+                        ? "border-[#19e6a2]/45 bg-[#19e6a2]/16 text-[#84fbe0]"
+                        : "border-white/[0.08] bg-white/[0.02] text-[#8fa3ae] hover:text-[#f4f8fa]"
+                    }`}
+                  >
+                    {preset} SOL
+                  </button>
+                ))
+              : ([25, 50, 75, 100] as const).map((pct) => {
+                  const canUsePct =
+                    connected && availableBalance !== null && availableBalance > 0;
+                  return (
+                    <button
+                      key={`sell-pct-${pct}`}
+                      type="button"
+                      disabled={!canUsePct}
+                      onClick={() => {
+                        if (!canUsePct || availableBalance === null) return;
+                        const computed = (availableBalance * pct) / 100;
+                        const formatted = Number(
+                          computed.toFixed(Math.min(6, asset.decimals)),
+                        ).toString();
+                        setAmountInput(formatted);
+                        setQuote(null);
+                        setPhase("idle");
+                      }}
+                      className="min-h-[28px] rounded-lg border border-white/[0.08] bg-white/[0.02] px-2 py-1 font-mono text-[10px] text-[#8fa3ae] transition-colors hover:border-rose-500/35 hover:text-rose-200 disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                    >
+                      {pct}%
+                    </button>
+                  );
+                })}
+          </div>
         </div>
 
         <div>
@@ -479,6 +587,21 @@ export function JupiterSwapPanel({
       {/* Quote Breakdown */}
       {quote ? (
         <div className="space-y-1.5 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3 text-xs">
+          <div className="mb-1 flex items-center justify-between border-b border-white/[0.06] pb-1.5">
+            <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#84fbe0]">
+              Jupiter Quote Ready
+            </span>
+            <button
+              type="button"
+              onClick={handleGetQuote}
+              disabled={phase === "quoting" || phase === "preparing" || phase === "signing" || phase === "confirming"}
+              aria-label="Refresh quote"
+              className="inline-flex items-center gap-1 rounded-md border border-white/[0.08] bg-white/[0.03] px-2 py-0.5 font-mono text-[10px] text-[#96aab6] hover:text-[#f4f8fa] cursor-pointer"
+            >
+              <RefreshCw className={`h-2.5 w-2.5 ${phase === "quoting" ? "animate-spin" : ""}`} />
+              <span>Refresh</span>
+            </button>
+          </div>
           <div className="flex items-center justify-between">
             <span className="text-[#8fa3ae]">Estimated Output</span>
             <span className="font-mono font-semibold text-[#f4f8fa]">

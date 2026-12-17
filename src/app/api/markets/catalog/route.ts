@@ -13,6 +13,10 @@ import {
 const querySchema = z.object({
   network: z.enum(CATALOG_NETWORKS).optional(),
   origin: z.enum(ASSET_ORIGINS).optional(),
+  firstPartyOnly: z
+    .enum(["true", "false"])
+    .transform((v) => v === "true")
+    .optional(),
   launchPlatform: z.string().trim().max(64).optional(),
   verificationStatus: z.enum(VERIFICATION_STATUSES).optional(),
   graduated: z
@@ -32,6 +36,7 @@ export async function GET(request: NextRequest) {
   const parsed = querySchema.safeParse({
     network: sp.get("network") ?? undefined,
     origin: sp.get("origin") ?? undefined,
+    firstPartyOnly: sp.get("firstPartyOnly") ?? undefined,
     launchPlatform: sp.get("launchPlatform") ?? undefined,
     verificationStatus: sp.get("verificationStatus") ?? undefined,
     graduated: sp.get("graduated") ?? undefined,
@@ -65,6 +70,7 @@ export async function GET(request: NextRequest) {
   const res = await listCatalogAssets({
     network: q.network,
     origin: q.origin,
+    firstPartyOnly: q.firstPartyOnly,
     launchPlatform: q.launchPlatform,
     verificationStatus: q.verificationStatus,
     graduated: q.graduated,

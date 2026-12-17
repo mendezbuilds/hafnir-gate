@@ -403,14 +403,25 @@ export async function fetchJupiterTradeQuote(
     configuredFeeMint ??
     (hasExplicitFeeAccount ? null : WSOL_MINT);
 
-  if (quotedFeeMint && expectedFeeMint && quotedFeeMint !== expectedFeeMint) {
-    return {
-      ok: false,
-      error: `Unsupported Jupiter platform fee mint (${quotedFeeMint}); expected ${expectedFeeMint}.`,
-    };
+  const isWsolInputBuy =
+    input.direction === "buy" &&
+    inputMint === WSOL_MINT &&
+    expectedFeeMint === WSOL_MINT;
+
+  if (quotedFeeMint && expectedFeeMint) {
+    const allowedBuyOutputFeeMint =
+      isWsolInputBuy && quotedFeeMint === outputMint;
+    if (quotedFeeMint !== expectedFeeMint && !allowedBuyOutputFeeMint) {
+      return {
+        ok: false,
+        error: `Unsupported Jupiter platform fee mint (${quotedFeeMint}); expected ${expectedFeeMint}.`,
+      };
+    }
   }
 
-  const feeMint = quotedFeeMint ?? expectedFeeMint;
+  const feeMint = isWsolInputBuy
+    ? WSOL_MINT
+    : (quotedFeeMint ?? expectedFeeMint);
   if (!feeMint) {
     return {
       ok: false,
@@ -423,14 +434,32 @@ export async function fetchJupiterTradeQuote(
   // Strictly enforce HAFNIR's 1% (100 bps) platform fee
   const feeBps = payload.platformFee?.feeBps;
   const feeAmountStr = payload.platformFee?.amount ?? "0";
-  let feeAmountBig = BigInt(0);
+  let quotedPlatformFeeAmount = BigInt(0);
   try {
-    feeAmountBig = BigInt(feeAmountStr);
+    quotedPlatformFeeAmount = BigInt(feeAmountStr);
   } catch {
-    feeAmountBig = BigInt(0);
+    quotedPlatformFeeAmount = BigInt(0);
   }
 
-  if (feeBps !== HAFNIR_TRENCHES_FEE_BPS || feeAmountBig <= BigInt(0)) {
+  if (
+    feeBps !== HAFNIR_TRENCHES_FEE_BPS ||
+    quotedPlatformFeeAmount <= BigInt(0)
+  ) {
+    return {
+      ok: false,
+      error:
+        "Jupiter route does not support HAFNIR's 1% platform fee for this trade size or token.",
+    };
+  }
+
+  // On ExactIn BUY swaps with a WSOL feeAccount, Jupiter /quote reports platformFee.amount
+  // in outputMint units while Jupiter /swap deducts 100 bps from WSOL inputMint on-chain.
+  const feeAmountBig = isWsolInputBuy
+    ? (BigInt(payload.inAmount) * BigInt(HAFNIR_TRENCHES_FEE_BPS)) /
+      BigInt(10_000)
+    : quotedPlatformFeeAmount;
+
+  if (feeAmountBig <= BigInt(0)) {
     return {
       ok: false,
       error:
@@ -495,9 +524,12 @@ export async function verifySolanaGraduationEligibility(
   const db = getDb();
   let catalogRow:
     | {
+        origin?: string | null;
         graduated?: unknown;
         isActive?: boolean;
-        tradabilityStatus?: string;
+        verificationStatus?: string | null;
+        tradabilityStatus?: string | null;
+        primaryPoolAddress?: string | null;
       }
     | null
     | undefined;
@@ -540,6 +572,23 @@ export async function verifySolanaGraduationEligibility(
       ok: false,
       error: `Token is currently marked ${catalogRow.tradabilityStatus} and cannot be traded.`,
     };
+  }
+
+  // Instant-pool HAFNIR launches do not graduate from a bonding curve;
+  // they are eligible once their pool and route are independently verified.
+  if (catalogRow.origin === "hafnir_instant_pool") {
+    if (
+      catalogRow.verificationStatus !== "verified" ||
+      catalogRow.tradabilityStatus !== "tradable" ||
+      !catalogRow.primaryPoolAddress?.trim()
+    ) {
+      return {
+        ok: false,
+        error:
+          "Instant-pool token has not passed independent pool and tradability verification.",
+      };
+    }
+    return { ok: true };
   }
 
   if (typeof catalogRow.graduated !== "boolean") {

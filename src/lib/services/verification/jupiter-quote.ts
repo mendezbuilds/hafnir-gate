@@ -5,6 +5,7 @@ import {
   type MarketResult,
 } from "@/lib/market-engine";
 import type { CatalogNetwork } from "@/lib/services/market-catalog";
+import { fetchRobinhoodTradeQuote } from "@/lib/services/trading-evm/quoter";
 import type {
   QuoteSizeEvaluation,
   QuoteVerificationResult,
@@ -161,19 +162,59 @@ export async function verifyQuoteRoutes(
   tokenAddress: string,
 ): Promise<QuoteVerificationResult> {
   const now = Date.now();
-  if (network !== "solana") {
-    return {
-      network,
-      status: "unsupported",
-      provider: "N/A",
-      quotesBySize: [],
-      bestPriceImpactPct: null,
-      routeLabels: [],
-      reason:
-        "No EVM swap-quote aggregator is configured for Robinhood Chain yet.",
-      cached: false,
-      verifiedAt: now,
-    };
+  if (network === "robinhood") {
+    try {
+      const evmQuote = await fetchRobinhoodTradeQuote({
+        network: "robinhood",
+        tokenAddress: tokenAddress as `0x${string}`,
+        direction: "buy",
+        amountBaseUnits: "1000000000000000",
+        slippageBps: 100,
+      });
+      if (!evmQuote.ok) {
+        const isNoRoute = /no .*pool|not deployed|liquidity/i.test(
+          evmQuote.error,
+        );
+        return {
+          network,
+          status: isNoRoute ? "no_route" : "unavailable",
+          provider: "Uniswap v3 QuoterV2",
+          quotesBySize: [],
+          bestPriceImpactPct: null,
+          routeLabels: [],
+          reason: evmQuote.error,
+          cached: false,
+          verifiedAt: now,
+        };
+      }
+      const routeLabel = `Uniswap v3 (${evmQuote.data.feeTier / 10000}%)`;
+      return {
+        network,
+        status: "available",
+        provider: "Uniswap v3 QuoterV2",
+        quotesBySize: [],
+        bestPriceImpactPct: evmQuote.data.priceImpactPct,
+        routeLabels: [routeLabel],
+        reason: null,
+        cached: false,
+        verifiedAt: now,
+      };
+    } catch (err) {
+      return {
+        network,
+        status: "unavailable",
+        provider: "Uniswap v3 QuoterV2",
+        quotesBySize: [],
+        bestPriceImpactPct: null,
+        routeLabels: [],
+        reason:
+          err instanceof Error
+            ? err.message
+            : "Robinhood Chain QuoterV2 unavailable",
+        cached: false,
+        verifiedAt: now,
+      };
+    }
   }
 
   try {

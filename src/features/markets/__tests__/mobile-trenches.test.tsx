@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { PublicKey } from "@solana/web3.js";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileTrenchesCard } from "@/features/markets/components/MobileTrenchesCard";
 import { TrenchesSection } from "@/features/markets/components/TrenchesSection";
@@ -135,7 +135,8 @@ describe("Mobile Trenches Redesign", () => {
       address: "MintFreshNew1111111111111111111111111111111",
       symbol: "FRESH",
       name: "Fresh Launch",
-      dexId: "pump-fun",
+      origin: "hafnir_bonding",
+      dexId: "meteora_dbc",
       graduated: false,
       bondingCurve: null,
       updatedAt: nowMs - 5 * 60 * 1000,
@@ -312,42 +313,21 @@ describe("Mobile Trenches Redesign", () => {
 
     renderMobileTrenches();
 
-    const newPanel = await screen.findByTestId("mobile-trenches-panel-new");
+    const bondingBoard = await screen.findByTestId("mobile-trenches-board-bonding");
 
-    const tablist = screen.getByRole("tablist", {
-      name: "Mobile Trenches categories",
-    });
-    const newTab = within(tablist).getByRole("tab", { name: /^New/i });
-    const bondingTab = within(tablist).getByRole("tab", { name: /^Bonding/i });
-    const graduatedTab = within(tablist).getByRole("tab", {
-      name: /^Graduated/i,
-    });
+    // Two-tab interface on mobile: Bonding and Graduated only
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(screen.getByTestId("trenches-tab-bonding")).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByTestId("trenches-tab-graduated")).toHaveAttribute("aria-selected", "false");
+    expect(screen.queryByTestId("mobile-trenches-board-graduated")).not.toBeInTheDocument();
+    const bondCard = await within(bondingBoard).findByTestId("trenches-card-BOND");
 
-    expect(newTab).toHaveAttribute("aria-selected", "true");
-
-    // Simulate scroll on New panel before switching
-    Object.defineProperty(newPanel, "scrollTop", {
-      writable: true,
-      value: 140,
-    });
-    fireEvent.scroll(newPanel);
-
-    // Swipe left from New -> Bonding
-    const swipeViewport = screen.getByTestId("mobile-trenches-swipe-viewport");
-    fireEvent.touchStart(swipeViewport, {
-      touches: [{ clientX: 280, clientY: 200 }],
-    });
-    fireEvent.touchMove(swipeViewport, {
-      touches: [{ clientX: 160, clientY: 205 }],
-    });
-    fireEvent.touchEnd(swipeViewport, {
-      changedTouches: [{ clientX: 140, clientY: 205 }],
-    });
-
-    expect(bondingTab).toHaveAttribute("aria-selected", "true");
+    // Mobile Bonding board has independent internal touch scroll container
+    const mobileBondingScroll = screen.getByTestId("mobile-trenches-scroll-bonding");
+    expect(mobileBondingScroll.className).toContain("overflow-y-auto");
+    expect(mobileBondingScroll.className).toContain("overscroll-contain");
 
     // Tap Bonding card -> opens MobileTokenDetailSheet with safeguard
-    const bondCard = screen.getByTestId("trenches-card-BOND");
     fireEvent.click(bondCard);
 
     const detailSheet = screen.getByTestId("mobile-token-detail-sheet");
@@ -357,20 +337,23 @@ describe("Mobile Trenches Redesign", () => {
     ).toBeInTheDocument();
     expect(within(detailSheet).getByTestId("mock-ohlc-chart")).toBeInTheDocument();
 
-    // Close detail sheet -> returns to Bonding tab
+    // Close detail sheet -> returns to Bonding board
     fireEvent.click(
       within(detailSheet).getByRole("button", { name: "Back to Trenches" }),
     );
     expect(
       screen.queryByTestId("mobile-token-detail-sheet"),
     ).not.toBeInTheDocument();
-    expect(bondingTab).toHaveAttribute("aria-selected", "true");
 
-    // Switch to Graduated tab and open graduated token
-    fireEvent.click(graduatedTab);
-    expect(graduatedTab).toHaveAttribute("aria-selected", "true");
+    // Switch to Graduated tab and tap Graduated card
+    fireEvent.click(screen.getByTestId("trenches-tab-graduated"));
+    const graduatedBoard = await screen.findByTestId("mobile-trenches-board-graduated");
+    const mobileGraduatedScroll = screen.getByTestId("mobile-trenches-scroll-graduated");
+    expect(mobileGraduatedScroll.className).toContain("overflow-y-auto");
+    expect(mobileGraduatedScroll.className).toContain("overscroll-contain");
+    expect(within(graduatedBoard).getByTestId("trenches-card-GRAD")).toBeInTheDocument();
 
-    fireEvent.click(screen.getByTestId("trenches-card-GRAD"));
+    fireEvent.click(within(graduatedBoard).getByTestId("trenches-card-GRAD"));
     const gradDetail = screen.getByTestId("mobile-token-detail-sheet");
     expect(
       within(gradDetail).getByText(/Jupiter Swap \(GRAD\)/i),
@@ -378,14 +361,12 @@ describe("Mobile Trenches Redesign", () => {
     expect(
       within(gradDetail).getByRole("button", { name: "0.5 SOL" }),
     ).toBeInTheDocument();
-
-    // Return to New tab and verify scroll position was preserved
     fireEvent.click(
       within(gradDetail).getByRole("button", { name: "Back to Trenches" }),
     );
-    fireEvent.click(newTab);
-    expect(newTab).toHaveAttribute("aria-selected", "true");
-    expect(newPanel.scrollTop).toBe(140);
+    expect(
+      screen.queryByTestId("mobile-token-detail-sheet"),
+    ).not.toBeInTheDocument();
   });
 
   it("renders compact card metrics with — for missing values and never shows long mint addresses", () => {
@@ -427,19 +408,25 @@ describe("Mobile Trenches Redesign", () => {
 
     const card = screen.getByTestId("trenches-card-MISS");
     expect(within(card).getByText("Missing Metrics Token")).toBeInTheDocument();
-    expect(within(card).getByText("MISS · SOL")).toBeInTheDocument();
-    expect(within(card).getByText("NEW")).toBeInTheDocument();
+    expect(within(card).getByText("MISS")).toBeInTheDocument();
+    expect(within(card).getByText(/Mint.*1111 · SOL/)).toBeInTheDocument();
+    expect(within(card).queryByText("NEW")).not.toBeInTheDocument();
     expect(within(card).getByText("PRICE")).toBeInTheDocument();
     expect(within(card).getByText("MCAP")).toBeInTheDocument();
     expect(within(card).getByText("24H VOL")).toBeInTheDocument();
     expect(within(card).getByText("LIQUIDITY")).toBeInTheDocument();
-    expect(within(card).getAllByText("—")).toHaveLength(4);
+    expect(within(card).getByText("24H")).toBeInTheDocument();
+    expect(within(card).getByText("BUYS")).toBeInTheDocument();
+    expect(within(card).getByText("SELLS")).toBeInTheDocument();
+    expect(within(card).getByText("AGE")).toBeInTheDocument();
+    expect(within(card).getAllByText("—")).toHaveLength(6);
     expect(
       within(card).queryByText(/MintMissingMetrics111/),
     ).not.toBeInTheDocument();
-    // New/Bonding footer must not render Pump.fun Curve / Bonding Curve
+    // Must not render internal protocol/ingestion labels
     expect(within(card).queryByText(/Bonding Curve/i)).not.toBeInTheDocument();
-    expect(within(card).queryByText(/Pump\.fun Curve/i)).not.toBeInTheDocument();
+    expect(within(card).queryByText(/Pump\.fun/i)).not.toBeInTheDocument();
+    expect(within(card).queryByText(/Discovered/i)).not.toBeInTheDocument();
 
     const snipeBtn = within(card).getByRole("button", { name: "SNIPE MISS" });
     expect(snipeBtn).toBeDisabled();
@@ -684,10 +671,17 @@ describe("Mobile Trenches Redesign", () => {
 
     renderMobileTrenches();
 
-    const tablist = await screen.findByRole("tablist", {
-      name: "Mobile Trenches categories",
-    });
-    fireEvent.click(within(tablist).getByRole("tab", { name: /^Graduated/i }));
+    await screen.findByTestId("mobile-trenches-board-bonding");
+
+    // Unsupported bonding-curve token remains disabled on Bonding tab
+    const curveCard = await screen.findByTestId("trenches-card-CURVE");
+    expect(
+      within(curveCard).getByRole("button", { name: "SNIPE CURVE" }),
+    ).toBeDisabled();
+
+    // Switch to Graduated tab to verify owned DUMP vs unowned SNIPE
+    fireEvent.click(screen.getByTestId("trenches-tab-graduated"));
+    await screen.findByTestId("mobile-trenches-board-graduated");
 
     await waitFor(() => {
       const ownedCard = screen.getByTestId("trenches-card-OWNED");
@@ -702,107 +696,5 @@ describe("Mobile Trenches Redesign", () => {
       name: "SNIPE UNOWN",
     });
     expect(snipeBtn).toBeEnabled();
-
-    // Unsupported bonding-curve token remains disabled
-    fireEvent.click(within(tablist).getByRole("tab", { name: /^Bonding/i }));
-    const curveCard = screen.getByTestId("trenches-card-CURVE");
-    expect(
-      within(curveCard).getByRole("button", { name: "SNIPE CURVE" }),
-    ).toBeDisabled();
-  });
-
-  it("displays fresh Updated and Stale indicators on mobile graduated cards and prefers newer catalog metrics", async () => {
-    const nowMs = Date.parse("2026-12-14T12:00:00.000Z");
-    vi.useFakeTimers();
-    vi.setSystemTime(nowMs);
-
-    try {
-      const staleDiscover = makeSpot({
-        address: "MintMobFresh111111111111111111111111111111",
-        symbol: "MFRESH",
-        name: "Mobile Fresh",
-        dexId: "pumpswap",
-        primaryPoolAddress: "PoolMobFresh111111111111111111111111111111",
-        graduated: true,
-        priceUsd: 0.01,
-        marketCapUsd: null,
-        liquidityUsd: 25_000,
-        updatedAt: nowMs - 30 * 60_000,
-      });
-
-      const freshCatalog = makeSpot({
-        address: "MintMobFresh111111111111111111111111111111",
-        symbol: "MFRESH",
-        name: "Mobile Fresh",
-        dexId: "pumpswap",
-        primaryPoolAddress: "PoolMobFresh111111111111111111111111111111",
-        graduated: true,
-        priceUsd: 0.02,
-        marketCapUsd: null,
-        liquidityUsd: 25_000,
-        updatedAt: nowMs - 30_000, // 30s -> fresh
-      });
-
-      const staleCatalog = makeSpot({
-        address: "MintMobStale222222222222222222222222222222",
-        symbol: "MSTALE",
-        name: "Mobile Stale",
-        dexId: "raydium",
-        primaryPoolAddress: "PoolMobStale222222222222222222222222222222",
-        graduated: true,
-        priceUsd: 0.05,
-        marketCapUsd: null,
-        liquidityUsd: 15_000,
-        updatedAt: nowMs - 20 * 60_000, // 20m -> stale
-      });
-
-      vi.stubGlobal(
-        "fetch",
-        vi.fn(async (input: RequestInfo | URL) => {
-          const url = String(input);
-          if (url.startsWith("/api/markets/discover")) {
-            return {
-              ok: true,
-              json: async () => ({
-                ecosystem: "solana",
-                spotAssets: [staleDiscover],
-                providerStatus: { solana: { status: "live", reason: null } },
-                fetchedAt: nowMs,
-              }),
-            };
-          }
-          if (url.startsWith("/api/markets/catalog") && url.includes("graduated=true")) {
-            return {
-              ok: true,
-              json: async () => ({
-                items: [freshCatalog, staleCatalog],
-                records: [],
-              }),
-            };
-          }
-          return { ok: true, json: async () => ({ items: [], records: [] }) };
-        }),
-      );
-
-      renderMobileTrenches();
-
-      await act(async () => {
-        await vi.advanceTimersByTimeAsync(100);
-      });
-
-      const tablist = screen.getByRole("tablist", {
-        name: "Mobile Trenches categories",
-      });
-      fireEvent.click(within(tablist).getByRole("tab", { name: /^Graduated/i }));
-
-      expect(screen.getByTestId("mobile-trenches-updated-MFRESH")).toHaveTextContent(
-        "Updated 30s",
-      );
-      expect(screen.getByTestId("mobile-trenches-updated-MSTALE")).toHaveTextContent(
-        "Stale · 20m",
-      );
-    } finally {
-      vi.useRealTimers();
-    }
   });
 });

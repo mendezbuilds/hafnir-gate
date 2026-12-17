@@ -16,7 +16,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, GlassPanel, Input } from "@/components/ui";
 import { JupiterSwapPanel } from "@/features/trading/components/JupiterSwapPanel";
@@ -27,13 +27,17 @@ import {
   type SpotAsset,
 } from "@/lib/market-engine";
 import type { TradingFeatureStatus } from "@/lib/services/trading/types";
+import {
+  abbreviateContractAddress,
+  formatCompactUsd,
+  formatDiscoveryAge,
+  formatMarketDataFreshness,
+  formatSignedPct,
+} from "../lib/trenches-card-format";
 import { resolveContextualTradeAction } from "../lib/trenches-card-action";
 import {
-  formatMarketDataFreshness,
   getTrenchesLifecycleInfo,
-  partitionMobileTrenchesBuckets,
   partitionTrenchesStageBuckets,
-  type MobileTrenchesCategory,
 } from "../lib/trenches-lifecycle";
 import { MobileTokenDetailSheet } from "./MobileTokenDetailSheet";
 import { MobileTrenchesCard } from "./MobileTrenchesCard";
@@ -72,7 +76,6 @@ interface TrenchesSectionProps {
   onToggleWatchlist: (instrument: MarketInstrument) => void;
 }
 
-type DiscoveryStage = "all" | "new" | "post_graduated" | "graduated";
 type DiscoveryView = "live" | "explorer" | "watchlist";
 type PriorityPreset = "standard" | "fast" | "turbo";
 
@@ -104,11 +107,7 @@ function formatUsd(v: number | null): string {
 const TRENCHES_POLL_INTERVAL_MS = 20_000;
 const TRENCHES_STALE_TIME_MS = 15_000;
 const TRENCHES_SYNC_INTERVAL_MS = 60_000;
-const MOBILE_CATEGORIES: readonly MobileTrenchesCategory[] = [
-  "new",
-  "bonding",
-  "graduated",
-];
+const TRENCHES_PAGE_SIZE = 12;
 
 function useIsMobileViewport(): boolean {
   const [isMobile, setIsMobile] = useState(false);
@@ -149,29 +148,13 @@ export function TrenchesSection({
   const isMobileViewport = useIsMobileViewport();
   const { connection } = useConnection();
   const { publicKey, connected } = useWallet();
-  const [mobileCategory, setMobileCategory] =
-    useState<MobileTrenchesCategory>("new");
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
-  const [swipeOffsetPx, setSwipeOffsetPx] = useState(0);
-  const touchStartRef = useRef<{ x: number; y: number; swiping: boolean } | null>(
-    null,
-  );
-  const mobileScrollRef = useRef<Record<MobileTrenchesCategory, number>>({
-    new: 0,
-    bonding: 0,
-    graduated: 0,
-  });
-  const mobilePanelRefs = useRef<
-    Record<MobileTrenchesCategory, HTMLDivElement | null>
-  >({
-    new: null,
-    bonding: null,
-    graduated: null,
-  });
 
-  // Discovery navigation state
-  const [stage, setStage] = useState<DiscoveryStage>("all");
+  // Discovery navigation state (two-tab Bonding & Graduated layout)
   const [view, setView] = useState<DiscoveryView>("live");
+  const [activeStage, setActiveStage] = useState<"bonding" | "graduated">("bonding");
+  const [bondingPage, setBondingPage] = useState(1);
+  const [graduatedPage, setGraduatedPage] = useState(1);
   const [search, setSearch] = useState("");
   const [mintInput, setMintInput] = useState("");
   const [inspectedMint, setInspectedMint] = useState<string | null>(null);
@@ -285,50 +268,6 @@ export function TrenchesSection({
       refetchIntervalInBackground: false,
       refetchOnWindowFocus: true,
     });
-
-  // Controlled cooldown-gated background sync (60s client interval + 60s server PG lock)
-  // so New and Bonding tokens stay enriched while 20s polling remains strictly read-only.
-  useQuery({
-    queryKey: ["assets-trenches-solana-sync"],
-    queryFn: async () => {
-      try {
-        const res = await fetch("/api/markets/sync?network=solana", {
-          method: "POST",
-        });
-        if (!res.ok) {
-          return { ok: false, syncedAssets: 0, skippedCooldown: false };
-        }
-        const json = (await res.json()) as {
-          ok?: boolean;
-          syncedAssets?: number;
-          skippedCooldown?: boolean;
-        };
-        if (json.ok && !json.skippedCooldown && (json.syncedAssets ?? 0) > 0) {
-          void queryClient.invalidateQueries({
-            queryKey: ["assets-trenches-solana"],
-          });
-          void queryClient.invalidateQueries({
-            queryKey: ["assets-trenches-solana-new-catalog"],
-          });
-          void queryClient.invalidateQueries({
-            queryKey: ["assets-trenches-solana-graduated-catalog"],
-          });
-        }
-        return json;
-      } catch {
-        return { ok: false, syncedAssets: 0, skippedCooldown: false };
-      }
-    },
-    staleTime: TRENCHES_SYNC_INTERVAL_MS,
-    refetchInterval: TRENCHES_SYNC_INTERVAL_MS,
-    refetchIntervalInBackground: false,
-    refetchOnWindowFocus: false,
-    retry: false,
-  });
-
-  const isLoading =
-    isDiscoverLoading ||
-    ((isCatalogNewLoading || isCatalogGraduatedLoading) && !data?.spotAssets);
 
   const clientTradingFlagEnabled =
     process.env.NEXT_PUBLIC_SOLANA_TRADING_ENABLED?.trim().toLowerCase() ===
@@ -458,52 +397,72 @@ export function TrenchesSection({
     ],
   );
 
-  const mobileBuckets = useMemo(
-    () =>
-      partitionMobileTrenchesBuckets({
-        discoverAssets: data?.spotAssets ?? [],
-        catalogNewAssets: catalogNewData?.items ?? [],
-        catalogGraduatedAssets: catalogGraduatedData?.items ?? [],
-        catalogDiscoveredAtByCanonical,
-        watchlistByCanonical,
-        onlyWatchlist: view === "watchlist",
-        referenceNowMs: data?.fetchedAt,
-      }),
-    [
-      data?.spotAssets,
-      data?.fetchedAt,
-      catalogNewData?.items,
-      catalogGraduatedData?.items,
-      catalogDiscoveredAtByCanonical,
-      watchlistByCanonical,
-      view,
-    ],
-  );
+  const bondingView = useMemo(() => {
+    const items = stageBuckets.bonding;
+    const totalCount = items.length;
+    const totalPages = Math.max(1, Math.ceil(totalCount / TRENCHES_PAGE_SIZE));
+    const page = Math.min(bondingPage, totalPages);
+    const pageItems = items.slice(
+      (page - 1) * TRENCHES_PAGE_SIZE,
+      page * TRENCHES_PAGE_SIZE,
+    );
+    return {
+      items,
+      pageItems,
+      totalCount,
+      page,
+      totalPages,
+      isLoading:
+        isDiscoverLoading && isCatalogNewLoading && totalCount === 0,
+      emptyMessage:
+        view === "watchlist"
+          ? "No bonding-curve tokens in your watchlist yet."
+          : "No active bonding-curve markets match the current filter.",
+    };
+  }, [
+    stageBuckets.bonding,
+    bondingPage,
+    isDiscoverLoading,
+    isCatalogNewLoading,
+    view,
+  ]);
 
-  const switchMobileCategory = (next: MobileTrenchesCategory) => {
-    if (next === mobileCategory) return;
-    const currentPanel = mobilePanelRefs.current[mobileCategory];
-    if (currentPanel) {
-      mobileScrollRef.current[mobileCategory] = currentPanel.scrollTop;
-    }
-    setMobileCategory(next);
-    requestAnimationFrame(() => {
-      const targetPanel = mobilePanelRefs.current[next];
-      if (targetPanel) {
-        targetPanel.scrollTop = mobileScrollRef.current[next] ?? 0;
-      }
-    });
-  };
+  const graduatedView = useMemo(() => {
+    const items = stageBuckets.graduated;
+    const totalCount = items.length;
+    const totalPages = Math.max(1, Math.ceil(totalCount / TRENCHES_PAGE_SIZE));
+    const page = Math.min(graduatedPage, totalPages);
+    const pageItems = items.slice(
+      (page - 1) * TRENCHES_PAGE_SIZE,
+      page * TRENCHES_PAGE_SIZE,
+    );
+    return {
+      items,
+      pageItems,
+      totalCount,
+      page,
+      totalPages,
+      isLoading:
+        isDiscoverLoading && isCatalogGraduatedLoading && totalCount === 0,
+      emptyMessage:
+        view === "watchlist"
+          ? "No graduated tokens in your watchlist yet."
+          : "No verified graduated markets match the current filter.",
+    };
+  }, [
+    stageBuckets.graduated,
+    graduatedPage,
+    isDiscoverLoading,
+    isCatalogGraduatedLoading,
+    view,
+  ]);
 
-  const filteredTokens = useMemo(() => {
-    if (stage === "graduated") return stageBuckets.graduated;
-    if (stage === "post_graduated") return stageBuckets.post_graduated;
-    return stageBuckets.new;
-  }, [stage, stageBuckets]);
-
-  const activeAsset = inspectedAsset ?? filteredTokens[0] ?? null;
-  const boardMode = stage === "all" && view === "live";
-  const showSideInspector = !boardMode || (inspectorOpen && Boolean(activeAsset));
+  const activeAsset =
+    inspectedAsset ??
+    bondingView.pageItems[0] ??
+    graduatedView.pageItems[0] ??
+    null;
+  const showSideInspector = inspectorOpen && Boolean(activeAsset);
 
   const openTokenInspector = (
     asset: SpotAsset,
@@ -536,7 +495,7 @@ export function TrenchesSection({
               Read-Only Config
             </Badge>
             <span className="font-mono text-[10px] text-[#8fa3ae] md:hidden">
-              {stage === "post_graduated" ? "Post-Graduated" : stage === "all" ? "Board" : stage} · {buyAmountSol} SOL
+              {buyAmountSol} SOL
             </span>
           </div>
 
@@ -705,48 +664,59 @@ export function TrenchesSection({
             ))}
           </div>
 
-          {/* Discovery Navigation: New | Post-Graduated | Graduated + 3-Col Board */}
+          {/* Two-Tab Stage Selector (Bonding | Graduated) + Discovery View Selector */}
           <div className="flex flex-wrap items-center justify-between gap-3 border-t border-white/[0.06] pt-3">
-          <div className="flex flex-wrap items-center gap-1.5" role="tablist" aria-label="Trenches stage">
+          <div
+            role="tablist"
+            aria-label="Trenches stage tabs"
+            className="flex items-center gap-1.5"
+          >
             {(
               [
-                { id: "all", label: "Board", count: null },
-                { id: "new", label: "New", count: stageBuckets.new.length },
-                { id: "post_graduated", label: "Post-Graduated", count: stageBuckets.post_graduated.length },
-                { id: "graduated", label: "Graduated", count: stageBuckets.graduated.length },
+                {
+                  id: "bonding" as const,
+                  label: "Bonding",
+                  count: bondingView.totalCount,
+                  countTestId: isMobileViewport
+                    ? "mobile-trenches-count-bonding"
+                    : "trenches-count-bonding",
+                },
+                {
+                  id: "graduated" as const,
+                  label: "Graduated",
+                  count: graduatedView.totalCount,
+                  countTestId: isMobileViewport
+                    ? "mobile-trenches-count-graduated"
+                    : "trenches-count-graduated",
+                },
               ] as const
-            ).map((s) => (
-              <button
-                key={s.id}
-                type="button"
-                role="tab"
-                aria-selected={stage === s.id}
-                onClick={() => {
-                  setStage(s.id);
-                  setView("live");
-                }}
-                className={`inline-flex items-center gap-1.5 rounded-lg px-3 py-1.5 text-xs font-medium transition-colors cursor-pointer ${
-                  s.id === "all" ? "hidden lg:inline-flex" : ""
-                } ${
-                  s.id === "new" && stage === "all"
-                    ? "max-lg:border max-lg:border-[#19e6a2]/40 max-lg:bg-[#19e6a2]/14 max-lg:text-[#84fbe0]"
-                    : ""
-                } ${
-                  stage === s.id && view === "live"
-                    ? "border border-[#19e6a2]/40 bg-[#19e6a2]/14 text-[#84fbe0]"
-                    : "border border-white/[0.08] bg-white/[0.03] text-[#96aab6] hover:text-[#f4f8fa]"
-                }`}
-              >
-                <span>{s.label}</span>
-                {s.count !== null ? (
-                  <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-[#8fa3ae]">
-                    {s.count}
-                  </span>
-                ) : null}
-              </button>
-            ))}
+            ).map((tab) => {
+              const isSelected = activeStage === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  type="button"
+                  role="tab"
+                  aria-selected={isSelected}
+                  data-testid={`trenches-tab-${tab.id}`}
+                  onClick={() => setActiveStage(tab.id)}
+                  className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                    isSelected
+                      ? "border-[#19e6a2]/45 bg-[#19e6a2]/16 text-[#84fbe0]"
+                      : "border-white/[0.08] bg-white/[0.02] text-[#8fa3ae] hover:text-[#f4f8fa]"
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <Badge
+                    variant={tab.id === "graduated" ? "positive" : "emerald"}
+                    data-testid={tab.countTestId}
+                  >
+                    {tab.count}
+                  </Badge>
+                </button>
+              );
+            })}
           </div>
-
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
@@ -778,7 +748,11 @@ export function TrenchesSection({
             <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#5e727e]" />
             <Input
               value={search}
-              onChange={(e) => setSearch(e.target.value)}
+              onChange={(e) => {
+                setSearch(e.target.value);
+                setBondingPage(1);
+                setGraduatedPage(1);
+              }}
               placeholder="Filter Solana tokens..."
               className="pl-8 text-base md:text-xs"
               aria-label="Filter Trenches tokens"
@@ -914,401 +888,227 @@ export function TrenchesSection({
           ) : null}
 
           {isMobileViewport ? (
-            <div className="flex flex-col gap-3" data-testid="mobile-trenches-terminal">
-              {/* Sticky Mobile Category Navigation: New | Bonding | Graduated */}
-              <div className="hafnir-glass-elevated sticky top-[4.75rem] z-20 rounded-2xl border border-white/[0.1] p-1.5 shadow-[0_12px_32px_-8px_rgba(0,0,0,0.85)]">
-                <div
-                  role="tablist"
-                  aria-label="Mobile Trenches categories"
-                  className="grid grid-cols-3 gap-1.5"
-                >
-                  {(
-                    [
-                      {
-                        id: "new",
-                        label: "New",
-                        count: mobileBuckets.new.length,
-                      },
-                      {
-                        id: "bonding",
-                        label: "Bonding",
-                        count: mobileBuckets.bonding.length,
-                      },
-                      {
-                        id: "graduated",
-                        label: "Graduated",
-                        count: mobileBuckets.graduated.length,
-                      },
-                    ] as const
-                  ).map((tab) => {
-                    const isActive = mobileCategory === tab.id;
-                    return (
-                      <button
-                        key={tab.id}
-                        type="button"
-                        role="tab"
-                        aria-selected={isActive}
-                        onClick={() => switchMobileCategory(tab.id)}
-                        className={`relative flex min-h-[44px] items-center justify-center gap-1.5 rounded-xl px-2 py-2 text-xs font-semibold transition-all cursor-pointer ${
-                          isActive
-                            ? "border border-[#19e6a2]/45 bg-[#19e6a2]/16 text-[#84fbe0] shadow-[0_0_16px_-6px_rgba(25,230,162,0.65)]"
-                            : "border border-transparent bg-white/[0.02] text-[#96aab6] hover:text-[#f4f8fa]"
-                        }`}
-                      >
-                        <span>{tab.label}</span>
-                        <span
-                          className={`rounded-md px-1.5 py-0.5 font-mono text-[10px] ${
-                            isActive
-                              ? "bg-[#19e6a2]/20 text-[#3ef58a]"
-                              : "bg-white/[0.06] text-[#8fa3ae]"
-                          }`}
-                        >
-                          {tab.count}
-                        </span>
-                        {isActive ? (
-                          <span
-                            aria-hidden="true"
-                            className="absolute inset-x-3 bottom-0.5 h-[2px] rounded-full bg-[#3ef58a] shadow-[0_0_8px_#3ef58a]"
-                          />
-                        ) : null}
-                      </button>
-                    );
-                  })}
-                </div>
-              </div>
-
-              {isLoading ? (
-                <GlassPanel padding="lg" className="flex items-center justify-center py-10">
-                  <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#19e6a2]" />
-                  <span className="text-xs text-[#96aab6]">
-                    Loading Solana Trenches...
-                  </span>
-                </GlassPanel>
-              ) : (
-                <div
-                  className="overflow-hidden rounded-2xl"
-                  data-testid="mobile-trenches-swipe-viewport"
-                  onTouchStart={(e) => {
-                    const touch = e.touches[0];
-                    if (!touch) return;
-                    touchStartRef.current = {
-                      x: touch.clientX,
-                      y: touch.clientY,
-                      swiping: false,
-                    };
-                  }}
-                  onTouchMove={(e) => {
-                    const start = touchStartRef.current;
-                    const touch = e.touches[0];
-                    if (!start || !touch) return;
-                    const dx = touch.clientX - start.x;
-                    const dy = touch.clientY - start.y;
-                    if (
-                      start.swiping ||
-                      (Math.abs(dx) > 16 && Math.abs(dx) > Math.abs(dy) * 1.25)
-                    ) {
-                      start.swiping = true;
-                      setSwipeOffsetPx(Math.max(-120, Math.min(120, dx)));
-                    }
-                  }}
-                  onTouchEnd={(e) => {
-                    const start = touchStartRef.current;
-                    const touch = e.changedTouches[0];
-                    touchStartRef.current = null;
-                    setSwipeOffsetPx(0);
-                    if (!start || !touch) return;
-                    const dx = touch.clientX - start.x;
-                    const dy = touch.clientY - start.y;
-                    if (Math.abs(dx) >= 48 && Math.abs(dx) > Math.abs(dy) * 1.25) {
-                      const currentIdx = MOBILE_CATEGORIES.indexOf(mobileCategory);
-                      if (dx < 0 && currentIdx < MOBILE_CATEGORIES.length - 1) {
-                        switchMobileCategory(MOBILE_CATEGORIES[currentIdx + 1]!);
-                      } else if (dx > 0 && currentIdx > 0) {
-                        switchMobileCategory(MOBILE_CATEGORIES[currentIdx - 1]!);
-                      }
-                    }
-                  }}
-                >
-                  <div
-                    className={`flex w-full ${
-                      swipeOffsetPx === 0
-                        ? "transition-transform duration-300 ease-out"
-                        : ""
-                    }`}
-                    style={{
-                      transform: `translateX(calc(-${MOBILE_CATEGORIES.indexOf(mobileCategory) * 100}% + ${swipeOffsetPx}px))`,
-                    }}
-                  >
-                    {(
-                      [
-                        {
-                          id: "new",
-                          emptyMsg:
-                            "No freshly discovered launches match the current filter.",
-                          items: mobileBuckets.new,
-                        },
-                        {
-                          id: "bonding",
-                          emptyMsg:
-                            "No ungraduated bonding-curve tokens match the current filter.",
-                          items: mobileBuckets.bonding,
-                        },
-                        {
-                          id: "graduated",
-                          emptyMsg:
-                            "No graduated live-venue tokens match the current filter.",
-                          items: mobileBuckets.graduated,
-                        },
-                      ] as const
-                    ).map((panel) => (
-                      <div
-                        key={panel.id}
-                        ref={(el) => {
-                          mobilePanelRefs.current[panel.id] = el;
-                        }}
-                        onScroll={(e) => {
-                          mobileScrollRef.current[panel.id] =
-                            e.currentTarget.scrollTop;
-                        }}
-                        role="tabpanel"
-                        aria-label={`${panel.id} tokens`}
-                        data-testid={`mobile-trenches-panel-${panel.id}`}
-                        className="max-h-[calc(100dvh-16rem)] w-full shrink-0 space-y-2.5 overflow-y-auto pr-0.5"
-                      >
-                        {panel.items.length === 0 ? (
-                          <GlassPanel padding="lg">
-                            <p className="text-center text-xs text-[#96aab6]">
-                              {view === "watchlist"
-                                ? "No Solana tokens in your watchlist for this stage."
-                                : panel.emptyMsg}
-                            </p>
-                          </GlassPanel>
-                        ) : (
-                          panel.items.map((asset) => {
-                            const lifecycle = getTrenchesLifecycleInfo(asset);
-                            const saved = watchlistByCanonical.has(
-                              asset.canonicalId,
-                            );
-                            const selected =
-                              inspectedAsset?.canonicalId === asset.canonicalId;
-                            const routeEnabled =
-                              lifecycle.executionSupported &&
-                              clientTradingFlagEnabled &&
-                              Boolean(mobileTradeStatus?.enabled);
-                            const tokenBal =
-                              connected && !isLoadingMobileBalances
-                                ? (mobileBalances?.tokenBalances.get(
-                                    asset.address,
-                                  ) ?? null)
-                                : null;
-                            const parsedBuyAmount = Number(buyAmountSol);
-                            const requiredFeeSol =
-                              PRIORITY_FEE_SOL_NUM[priority] + 0.001;
-                            const actionState = resolveContextualTradeAction({
-                              connected,
-                              balancesLoading: isLoadingMobileBalances,
-                              solBalance: mobileBalances?.solBalance ?? null,
-                              tokenBalance: tokenBal,
-                              buyAmountSol: parsedBuyAmount,
-                              requiredFeeSol,
-                              executionSupported: routeEnabled,
-                              unsupportedReason: !lifecycle.executionSupported
-                                ? "Pre-graduation bonding-curve execution is unsupported."
-                                : (mobileTradeStatus?.reason ??
-                                  "Solana live trading is currently disabled."),
-                            });
-
-                            return (
-                              <MobileTrenchesCard
-                                key={`${panel.id}-${asset.canonicalId}`}
-                                asset={asset}
-                                category={panel.id}
-                                lifecycle={lifecycle}
-                                actionState={actionState}
-                                selected={selected}
-                                isAuthenticated={isAuthenticated}
-                                isWatchlisted={saved}
-                                onInspect={(target) => openTokenInspector(target)}
-                                onAction={(target, dir) =>
-                                  openTokenInspector(target, dir)
-                                }
-                                onToggleWatchlist={onToggleWatchlist}
-                              />
-                            );
-                          })
-                        )}
-                      </div>
-                    ))}
-                  </div>
-                </div>
-              )}
-            </div>
-          ) : isLoading ? (
-            <GlassPanel padding="lg" className="flex items-center justify-center py-10">
-              <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#19e6a2]" />
-              <span className="text-xs text-[#96aab6]">
-                Loading Solana Trenches...
-              </span>
-            </GlassPanel>
-          ) : (
-              boardMode
-                ? stageBuckets.new.length === 0 &&
-                  stageBuckets.post_graduated.length === 0 &&
-                  stageBuckets.graduated.length === 0
-                : filteredTokens.length === 0
-            ) ? (
-            <GlassPanel padding="lg">
-              <p className="text-center text-xs text-[#96aab6]">
-                {view === "watchlist"
-                  ? "No Solana tokens in your watchlist yet."
-                  : stage === "post_graduated"
-                    ? "No post-graduated AMM pools match the current filter."
-                    : "No Solana tokens match the selected filter — paste any SPL mint in Explorer above to inspect its bonding curve."}
-              </p>
-            </GlassPanel>
-          ) : (
-            <>
-            {stage === "all" && view === "live" ? (
-            <div className="hidden gap-3 lg:grid lg:grid-cols-3">
+            <div className="flex flex-col gap-4" data-testid="mobile-trenches-terminal">
               {(
                 [
-                  { id: "new", title: "New", items: stageBuckets.new },
                   {
-                    id: "post_graduated",
-                    title: "Post-Graduated",
-                    items: stageBuckets.post_graduated,
+                    id: "bonding" as const,
+                    title: "Bonding",
+                    boardView: bondingView,
+                    setPage: setBondingPage,
+                    loadingText: "Loading Bonding markets...",
                   },
                   {
-                    id: "graduated",
+                    id: "graduated" as const,
                     title: "Graduated",
-                    items: stageBuckets.graduated,
+                    boardView: graduatedView,
+                    setPage: setGraduatedPage,
+                    loadingText: "Loading Graduated markets...",
                   },
                 ] as const
-              ).map((col) => (
+              )
+                .filter((board) => board.id === activeStage)
+                .map((board) => (
                 <GlassPanel
-                  key={col.id}
+                  key={board.id}
                   padding="sm"
+                  data-testid={`mobile-trenches-board-${board.id}`}
+                  aria-label={`${board.title} board`}
                   className="flex flex-col gap-2.5 border border-white/[0.08]"
                 >
-                  <div className="flex items-center justify-between border-b border-white/[0.06] pb-2">
-                    <span className="text-xs font-semibold text-[#f4f8fa]">
-                      {col.title}
-                    </span>
-                    <Badge variant="silver">{col.items.length}</Badge>
+                  <div className="flex shrink-0 items-center justify-between border-b border-white/[0.06] pb-2">
+                    <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#f4f8fa]">
+                      {board.title}
+                    </h2>
+                    <Badge
+                      variant={board.id === "graduated" ? "positive" : "emerald"}
+                    >
+                      {board.boardView.totalCount}
+                    </Badge>
                   </div>
-                  <div className="flex max-h-[540px] flex-col gap-2 overflow-y-auto pr-1">
-                    {col.items.length === 0 ? (
-                      <p className="py-6 text-center text-[11px] text-[#5e727e]">
-                        No tokens in {col.title}
-                      </p>
-                    ) : (
-                      col.items.slice(0, 12).map((asset) => {
-                        const selected =
-                          activeAsset?.canonicalId === asset.canonicalId;
-                        const positive = (asset.change24hPct ?? 0) >= 0;
+
+                  {board.boardView.isLoading ? (
+                    <div className="flex items-center justify-center py-8">
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#19e6a2]" />
+                      <span className="text-xs text-[#96aab6]">{board.loadingText}</span>
+                    </div>
+                  ) : board.boardView.pageItems.length === 0 ? (
+                    <p className="py-6 text-center text-xs text-[#96aab6]">
+                      {board.boardView.emptyMessage}
+                    </p>
+                  ) : (
+                    <div
+                      data-testid={`mobile-trenches-scroll-${board.id}`}
+                      className="max-h-[38dvh] min-h-[180px] space-y-2.5 overflow-y-auto overscroll-contain touch-pan-y pr-1"
+                    >
+                      {board.boardView.pageItems.map((asset) => {
                         const lifecycle = getTrenchesLifecycleInfo(asset);
-                        const freshness = formatMarketDataFreshness(asset.updatedAt);
+                        const saved = watchlistByCanonical.has(asset.canonicalId);
+                        const selected =
+                          inspectedAsset?.canonicalId === asset.canonicalId;
+                        const routeEnabled =
+                          lifecycle.executionSupported &&
+                          clientTradingFlagEnabled &&
+                          Boolean(mobileTradeStatus?.enabled);
+                        const tokenBal =
+                          connected && !isLoadingMobileBalances
+                            ? (mobileBalances?.tokenBalances.get(
+                                asset.address,
+                              ) ?? null)
+                            : null;
+                        const parsedBuyAmount = Number(buyAmountSol);
+                        const requiredFeeSol =
+                          PRIORITY_FEE_SOL_NUM[priority] + 0.001;
+                        const actionState = resolveContextualTradeAction({
+                          connected,
+                          balancesLoading: isLoadingMobileBalances,
+                          solBalance: mobileBalances?.solBalance ?? null,
+                          tokenBalance: tokenBal,
+                          buyAmountSol: parsedBuyAmount,
+                          requiredFeeSol,
+                          executionSupported: routeEnabled,
+                          unsupportedReason: !lifecycle.executionSupported
+                            ? "Pre-graduation bonding-curve execution is unsupported."
+                            : (mobileTradeStatus?.reason ??
+                              "Solana live trading is currently disabled."),
+                        });
+
                         return (
-                          <div
-                            key={`${col.id}-${asset.canonicalId}`}
-                            onClick={() => openTokenInspector(asset)}
-                            className={`rounded-xl border p-2.5 text-xs transition-colors cursor-pointer ${
-                              selected
-                                ? "border-[#19e6a2]/45 bg-[#19e6a2]/[0.07]"
-                                : "border-white/[0.06] bg-white/[0.02] hover:border-white/[0.15]"
-                            }`}
-                          >
-                            <div className="flex items-center justify-between gap-2">
-                              <div className="flex min-w-0 items-center gap-1.5">
-                                <TokenImage
-                                  src={asset.metadata?.logoUrl}
-                                  alt={asset.symbol}
-                                  size="xs"
-                                />
-                                <span className="truncate font-semibold text-[#f4f8fa]">
-                                  {asset.symbol}
-                                </span>
-                              </div>
-                              <span className="font-mono text-[11px] text-[#f4f8fa] tabular-nums">
-                                {formatUsd(asset.priceUsd)}
-                              </span>
-                            </div>
-                            <div className="mt-1 flex items-center justify-between font-mono text-[10px]">
-                              <span className="text-[#5e727e]">
-                                Liq {formatUsd(asset.liquidityUsd)}
-                              </span>
-                              <span
-                                data-testid={`trenches-updated-${asset.symbol}`}
-                                className={
-                                  freshness.isStale
-                                    ? "text-[#f6cb78]"
-                                    : "text-[#8fa3ae]"
-                                }
-                              >
-                                {freshness.label}
-                              </span>
-                              <span
-                                className={
-                                  asset.change24hPct === null
-                                    ? "text-[#5e727e]"
-                                    : positive
-                                      ? "text-[#19e6a2]"
-                                      : "text-[#f25f6b]"
-                                }
-                              >
-                                {asset.change24hPct !== null
-                                  ? `${positive ? "+" : ""}${asset.change24hPct.toFixed(1)}%`
-                                  : "—"}
-                              </span>
-                            </div>
-                            <div
-                              className="mt-2 flex items-center justify-between gap-1.5"
-                              onClick={(e) => e.stopPropagation()}
-                            >
-                              {lifecycle.executionSupported ? (
-                                <div className="flex items-center gap-1">
-                                  <button
-                                    type="button"
-                                    onClick={() => openTokenInspector(asset, "buy")}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/12 px-2 py-1 text-[10px] font-semibold text-[#84fbe0] hover:bg-[#19e6a2]/20 cursor-pointer"
-                                  >
-                                    <Zap className="h-2.5 w-2.5" />
-                                    <span>Snipe</span>
-                                  </button>
-                                  <button
-                                    type="button"
-                                    onClick={() => openTokenInspector(asset, "sell")}
-                                    className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/12 px-2 py-1 text-[10px] font-semibold text-rose-300 hover:bg-rose-500/20 cursor-pointer"
-                                  >
-                                    <TrendingDown className="h-2.5 w-2.5" />
-                                    <span>Dump</span>
-                                  </button>
-                                </div>
-                              ) : null}
-                              <button
-                                type="button"
-                                onClick={() => openTokenInspector(asset)}
-                                className="rounded-lg border border-white/[0.08] px-2 py-1 text-[10px] text-[#96aab6] hover:text-[#f4f8fa] cursor-pointer"
-                              >
-                                Details
-                              </button>
-                            </div>
-                          </div>
+                          <MobileTrenchesCard
+                            key={`m-${board.id}-${asset.canonicalId}`}
+                            asset={asset}
+                            category={board.id}
+                            lifecycle={lifecycle}
+                            actionState={actionState}
+                            selected={selected}
+                            isAuthenticated={isAuthenticated}
+                            isWatchlisted={saved}
+                            discoveredAtMs={
+                              catalogDiscoveredAtByCanonical.get(
+                                asset.canonicalId,
+                              ) ?? asset.updatedAt
+                            }
+                            onInspect={(target) => openTokenInspector(target)}
+                            onAction={(target, dir) =>
+                              openTokenInspector(target, dir)
+                            }
+                            onToggleWatchlist={onToggleWatchlist}
+                          />
                         );
-                      })
-                    )}
-                  </div>
+                      })}
+                    </div>
+                  )}
+
+                  {board.boardView.totalPages > 1 ? (
+                    <div
+                      className="flex shrink-0 items-center justify-between gap-2 border-t border-white/[0.06] pt-2"
+                      data-testid={`mobile-trenches-pagination-${board.id}`}
+                    >
+                      <span className="font-mono text-[10px] text-[#8fa3ae]">
+                        Page {board.boardView.page} of {board.boardView.totalPages}
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={board.boardView.page <= 1}
+                          onClick={() =>
+                            board.setPage((p) => Math.max(1, p - 1))
+                          }
+                          className="rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-[#d2e2eb] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          Previous
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            board.boardView.page >= board.boardView.totalPages
+                          }
+                          onClick={() =>
+                            board.setPage((p) =>
+                              Math.min(board.boardView.totalPages, p + 1),
+                            )
+                          }
+                          className="rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-[#d2e2eb] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          Next
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
                 </GlassPanel>
               ))}
             </div>
-          ) : null}
-            <div
-              className={`grid grid-cols-1 gap-3 sm:grid-cols-2 ${boardMode ? "lg:hidden" : ""}`}
-            >
-              {filteredTokens.map((asset) => {
+          ) : (
+            <div className="flex flex-col gap-4">
+              {(
+                [
+                  {
+                    id: "bonding" as const,
+                    title: "Bonding",
+                    boardView: bondingView,
+                    setPage: setBondingPage,
+                    loadingText: "Loading Bonding markets...",
+                  },
+                  {
+                    id: "graduated" as const,
+                    title: "Graduated",
+                    boardView: graduatedView,
+                    setPage: setGraduatedPage,
+                    loadingText: "Loading Graduated markets...",
+                  },
+                ] as const
+              )
+                .filter((board) => board.id === activeStage)
+                .map((board) => (
+                <GlassPanel
+                  key={board.id}
+                  padding="md"
+                  data-testid={`trenches-board-${board.id}`}
+                  className="flex flex-col gap-3 border border-white/[0.08] lg:h-[calc(100dvh-16.5rem)] lg:min-h-[420px] lg:max-h-[760px]"
+                >
+                  <div className="flex shrink-0 items-center justify-between border-b border-white/[0.06] pb-2.5">
+                    <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#f4f8fa]">
+                      {board.title}
+                    </h2>
+                    <Badge
+                      variant={board.id === "graduated" ? "positive" : "emerald"}
+                    >
+                      {board.boardView.totalCount}
+                    </Badge>
+                  </div>
+
+                  {board.boardView.isLoading ? (
+                    <div className="flex flex-1 items-center justify-center py-10">
+                      <Loader2 className="mr-2 h-4 w-4 animate-spin text-[#19e6a2]" />
+                      <span className="text-xs text-[#96aab6]">{board.loadingText}</span>
+                    </div>
+                  ) : board.boardView.pageItems.length === 0 ? (
+                    <div className="flex flex-1 items-center justify-center py-8">
+                      <p className="text-center text-xs text-[#96aab6]">
+                        {board.boardView.emptyMessage}
+                      </p>
+                    </div>
+                  ) : (
+                    <div
+                      data-testid={`trenches-scroll-${board.id}`}
+                      className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto overscroll-contain pr-1"
+                    >
+                      {board.boardView.pageItems.map((asset) => {
                 const lifecycle = getTrenchesLifecycleInfo(asset);
                 const saved = watchlistByCanonical.has(asset.canonicalId);
                 const selected = activeAsset?.canonicalId === asset.canonicalId;
+                const discoveredAtMs =
+                  catalogDiscoveredAtByCanonical.get(asset.canonicalId) ??
+                  asset.updatedAt;
+                const ageLabel = formatDiscoveryAge(discoveredAtMs);
+                const freshness = formatMarketDataFreshness(asset.updatedAt);
+                const curveProgress =
+                  board.id === "bonding" &&
+                  asset.bondingCurve?.progressPct !== null &&
+                  asset.bondingCurve?.progressPct !== undefined &&
+                  Number.isFinite(asset.bondingCurve.progressPct)
+                    ? Math.max(0, Math.min(100, asset.bondingCurve.progressPct))
+                    : null;
 
                 return (
                   <GlassPanel
@@ -1316,68 +1116,45 @@ export function TrenchesSection({
                     data-testid={`trenches-card-${asset.symbol}`}
                     variant="nested"
                     padding="sm"
-                    className={`flex flex-col justify-between gap-2.5 transition-colors cursor-pointer ${
+                    className={`flex flex-col justify-between gap-3 p-3.5 transition-colors cursor-pointer ${
                       selected
-                        ? "border-[#19e6a2]/40 bg-[#19e6a2]/[0.05]"
-                        : "hover:border-white/[0.16]"
+                        ? "border-[#19e6a2]/45 bg-[#19e6a2]/[0.06]"
+                        : "hover:border-white/[0.18]"
                     }`}
                     onClick={() => openTokenInspector(asset)}
                   >
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="min-w-0">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <TokenImage
-                            src={asset.metadata?.logoUrl}
-                            alt={asset.symbol}
-                            size="xs"
-                          />
-                          <span className="text-sm font-semibold text-[#f4f8fa]">
-                            {asset.symbol}
-                          </span>
-                          <Badge variant={lifecycle.badgeVariant}>
-                            {lifecycle.label}
-                          </Badge>
-                          <Badge variant="neutral">{lifecycle.venueLabel}</Badge>
-                          {asset.verificationSummary ? (
-                            <Badge
-                              variant={
-                                asset.verificationSummary.tradabilityStatus ===
-                                "tradable"
-                                  ? "positive"
-                                  : asset.verificationSummary.riskStatus ===
-                                      "high"
-                                    ? "negative"
-                                    : "silver"
+                    {/* Header: Large Logo, Name + Ticker, Abbreviated CA + Age, Watchlist */}
+                    <div className="flex items-start justify-between gap-2.5">
+                      <div className="flex min-w-0 items-center gap-3">
+                        <TokenImage
+                          src={asset.metadata?.logoUrl}
+                          alt={asset.symbol}
+                          size="lg"
+                          className="rounded-xl border border-white/[0.08] bg-[#0b1216]"
+                        />
+                        <div className="min-w-0">
+                          <div className="flex items-baseline gap-1.5">
+                            <span className="truncate text-[15px] font-semibold leading-tight text-[#f4f8fa]">
+                              {asset.name}
+                            </span>
+                            <span className="shrink-0 font-mono text-xs font-semibold text-[#84fbe0]">
+                              {asset.symbol}
+                            </span>
+                          </div>
+                          <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-[10px] text-[#5e727e]">
+                            <span>{abbreviateContractAddress(asset.address)} · SOL</span>
+                            <span
+                              data-testid={`trenches-updated-${asset.symbol}`}
+                              className={
+                                freshness.isStale
+                                  ? "text-[#f6cb78]"
+                                  : "text-[#8fa3ae]"
                               }
                             >
-                              {asset.verificationSummary.verificationStatus}
-                            </Badge>
-                          ) : null}
+                              {freshness.label}
+                            </span>
+                          </div>
                         </div>
-                        <p className="truncate text-[11px] text-[#8fa3ae]">
-                          {asset.name}
-                        </p>
-                        <p className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-[#5e727e]">
-                          <span>
-                            {asset.address.slice(0, 6)}...{asset.address.slice(-4)}
-                          </span>
-                          {(() => {
-                            const freshness = formatMarketDataFreshness(
-                              asset.updatedAt,
-                            );
-                            return (
-                              <span
-                                className={
-                                  freshness.isStale
-                                    ? "text-[#f6cb78]"
-                                    : "text-[#8fa3ae]"
-                                }
-                              >
-                                {freshness.label}
-                              </span>
-                            );
-                          })()}
-                        </p>
                       </div>
 
                       {isAuthenticated ? (
@@ -1399,63 +1176,147 @@ export function TrenchesSection({
                       ) : null}
                     </div>
 
-                    <div className="grid grid-cols-3 gap-2 border-y border-white/[0.06] py-2 font-mono text-[11px] tabular-nums">
-                      <div>
-                        <p className="text-[9px] uppercase text-[#5e727e]">Price</p>
-                        <p className="text-[#f4f8fa]">{formatUsd(asset.priceUsd)}</p>
+                    {/* Dense Terminal Metrics Grid (Row 1: Price, MCap, 24h Vol, Liquidity; Row 2: 24h, Buys, Sells, Age) */}
+                    <div className="flex flex-col gap-2 border-y border-white/[0.06] py-2.5 font-mono tabular-nums">
+                      <div className="grid grid-cols-4 gap-2">
+                        <div className="min-w-0">
+                          <p className="text-[9px] uppercase tracking-wider text-[#5e727e]">
+                            PRICE
+                          </p>
+                          <p className="truncate text-xs font-semibold text-[#f4f8fa]">
+                            {formatCompactUsd(asset.priceUsd)}
+                          </p>
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[9px] uppercase tracking-wider text-[#5e727e]">
+                            MCAP
+                          </p>
+                          <p className="truncate text-xs font-medium text-[#d2e2eb]">
+                            {formatCompactUsd(asset.marketCapUsd)}
+                          </p>
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[9px] uppercase tracking-wider text-[#5e727e]">
+                            24H VOL
+                          </p>
+                          <p className="truncate text-xs font-medium text-[#d2e2eb]">
+                            {formatCompactUsd(asset.volume24hUsd)}
+                          </p>
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[9px] uppercase tracking-wider text-[#5e727e]">
+                            LIQUIDITY
+                          </p>
+                          <p className="truncate text-xs font-medium text-[#d2e2eb]">
+                            {formatCompactUsd(asset.liquidityUsd)}
+                          </p>
+                        </div>
                       </div>
-                      <div>
-                        <p className="text-[9px] uppercase text-[#5e727e]">24h</p>
-                        <p
-                          className={
-                            asset.change24hPct === null
-                              ? "text-[#5e727e]"
-                              : asset.change24hPct >= 0
-                                ? "text-[#19e6a2]"
-                                : "text-[#f25f6b]"
-                          }
-                        >
-                          {asset.change24hPct !== null
-                            ? `${asset.change24hPct >= 0 ? "+" : ""}${asset.change24hPct.toFixed(2)}%`
-                            : "—"}
-                        </p>
-                      </div>
-                      <div>
-                        <p className="text-[9px] uppercase text-[#5e727e]">Liq / Vol</p>
-                        <p className="text-[#d2e2eb]">
-                          {formatUsd(asset.liquidityUsd)}
-                        </p>
+                      <div className="grid grid-cols-4 gap-2 border-t border-white/[0.04] pt-2">
+                        <div className="min-w-0">
+                          <p className="text-[9px] uppercase tracking-wider text-[#5e727e]">
+                            24H
+                          </p>
+                          <p
+                            className={`truncate text-xs font-medium ${
+                              asset.change24hPct === null
+                                ? "text-[#5e727e]"
+                                : asset.change24hPct >= 0
+                                  ? "text-[#19e6a2]"
+                                  : "text-[#f25f6b]"
+                            }`}
+                          >
+                            {formatSignedPct(asset.change24hPct)}
+                          </p>
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[9px] uppercase tracking-wider text-[#5e727e]">
+                            BUYS
+                          </p>
+                          <p className="truncate text-xs font-medium text-[#8fa3ae]">
+                            —
+                          </p>
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[9px] uppercase tracking-wider text-[#5e727e]">
+                            SELLS
+                          </p>
+                          <p className="truncate text-xs font-medium text-[#8fa3ae]">
+                            —
+                          </p>
+                        </div>
+                        <div className="min-w-0">
+                          <p className="text-[9px] uppercase tracking-wider text-[#5e727e]">
+                            AGE
+                          </p>
+                          <p className="truncate text-xs font-medium text-[#d2e2eb]">
+                            {ageLabel}
+                          </p>
+                        </div>
                       </div>
                     </div>
 
+                    {curveProgress !== null ? (
+                      <div className="flex items-center gap-2">
+                        <div className="h-1 flex-1 overflow-hidden rounded-full bg-white/[0.06]">
+                          <div
+                            className="h-full rounded-full bg-[#19e6a2]"
+                            style={{ width: `${curveProgress}%` }}
+                          />
+                        </div>
+                        <span className="font-mono text-[10px] font-medium text-[#84fbe0] tabular-nums">
+                          {curveProgress.toFixed(0)}%
+                        </span>
+                      </div>
+                    ) : null}
+
+                    {/* Prominent SNIPE / DUMP Actions + Details */}
                     <div
                       className="flex items-center justify-between gap-2"
                       onClick={(e) => e.stopPropagation()}
                     >
-                      {lifecycle.executionSupported ? (
-                        <div className="flex items-center gap-1.5">
-                          <button
-                            type="button"
-                            onClick={() => openTokenInspector(asset, "buy")}
-                            className="inline-flex items-center gap-1 rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/12 px-2.5 py-1 text-[11px] font-semibold text-[#84fbe0] hover:bg-[#19e6a2]/20 cursor-pointer"
-                          >
-                            <Zap className="h-3 w-3" />
-                            <span>Snipe</span>
-                          </button>
-                          <button
-                            type="button"
-                            onClick={() => openTokenInspector(asset, "sell")}
-                            className="inline-flex items-center gap-1 rounded-lg border border-rose-500/35 bg-rose-500/12 px-2.5 py-1 text-[11px] font-semibold text-rose-300 hover:bg-rose-500/20 cursor-pointer"
-                          >
-                            <TrendingDown className="h-3 w-3" />
-                            <span>Dump</span>
-                          </button>
-                        </div>
-                      ) : null}
+                      <div className="flex flex-1 items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={!lifecycle.executionSupported}
+                          title={
+                            lifecycle.executionSupported
+                              ? undefined
+                              : "Pre-graduation bonding-curve execution is unsupported."
+                          }
+                          onClick={() => openTokenInspector(asset, "buy")}
+                          className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 font-mono text-xs font-semibold uppercase tracking-wider transition-colors ${
+                            lifecycle.executionSupported
+                              ? "border-[#19e6a2]/45 bg-[#19e6a2]/16 text-[#84fbe0] hover:bg-[#19e6a2]/25 cursor-pointer"
+                              : "border-white/[0.08] bg-white/[0.03] text-[#5e727e] cursor-not-allowed opacity-60"
+                          }`}
+                        >
+                          <Zap className="h-3.5 w-3.5" />
+                          <span>Snipe</span>
+                        </button>
+                        <button
+                          type="button"
+                          disabled={!lifecycle.executionSupported}
+                          title={
+                            lifecycle.executionSupported
+                              ? undefined
+                              : "Pre-graduation bonding-curve execution is unsupported."
+                          }
+                          onClick={() => openTokenInspector(asset, "sell")}
+                          className={`inline-flex flex-1 items-center justify-center gap-1.5 rounded-xl border px-3 py-1.5 font-mono text-xs font-semibold uppercase tracking-wider transition-colors ${
+                            lifecycle.executionSupported
+                              ? "border-rose-500/45 bg-rose-500/16 text-rose-200 hover:bg-rose-500/25 cursor-pointer"
+                              : "border-white/[0.08] bg-white/[0.03] text-[#5e727e] cursor-not-allowed opacity-60"
+                          }`}
+                        >
+                          <TrendingDown className="h-3.5 w-3.5" />
+                          <span>Dump</span>
+                        </button>
+                      </div>
                       <button
                         type="button"
                         onClick={() => openTokenInspector(asset)}
-                        className="rounded-lg border border-white/[0.1] bg-white/[0.03] px-2.5 py-1 text-[11px] text-[#c8d6de] hover:text-[#f4f8fa] cursor-pointer"
+                        className="rounded-xl border border-white/[0.1] bg-white/[0.03] px-3 py-1.5 font-mono text-[11px] font-medium text-[#c8d6de] hover:text-[#f4f8fa] cursor-pointer"
                       >
                         Details
                       </button>
@@ -1464,7 +1325,46 @@ export function TrenchesSection({
                 );
               })}
             </div>
-            </>
+                  )}
+                  {board.boardView.totalPages > 1 ? (
+                    <div
+                      className="flex shrink-0 items-center justify-between gap-3 border-t border-white/[0.06] pt-2"
+                      data-testid={`trenches-pagination-${board.id}`}
+                    >
+                      <span className="font-mono text-[11px] text-[#8fa3ae]">
+                        Page {board.boardView.page} of {board.boardView.totalPages} ({board.boardView.totalCount} total)
+                      </span>
+                      <div className="flex items-center gap-1.5">
+                        <button
+                          type="button"
+                          disabled={board.boardView.page <= 1}
+                          onClick={() =>
+                            board.setPage((p) => Math.max(1, p - 1))
+                          }
+                          className="rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-xs text-[#d2e2eb] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          Previous
+                        </button>
+                        <button
+                          type="button"
+                          disabled={
+                            board.boardView.page >= board.boardView.totalPages
+                          }
+                          onClick={() =>
+                            board.setPage((p) =>
+                              Math.min(board.boardView.totalPages, p + 1),
+                            )
+                          }
+                          className="rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-xs text-[#d2e2eb] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                        >
+                          Next
+                        </button>
+                      </div>
+                    </div>
+                  ) : null}
+                </GlassPanel>
+              ))}
+            </div>
           )}
         </div>
 

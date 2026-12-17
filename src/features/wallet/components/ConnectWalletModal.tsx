@@ -2,7 +2,7 @@
 
 import bs58 from "bs58";
 import { useRouter } from "next/navigation";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import {
   AlertCircle,
   ArrowRight,
@@ -82,6 +82,7 @@ export function ConnectWalletModal({
   // Solana (wallet-adapter)
   const {
     wallets: solanaWallets,
+    wallet: selectedSolanaWallet,
     select: selectSolanaWallet,
     connect: connectSolana,
     disconnect: disconnectSolana,
@@ -89,6 +90,52 @@ export function ConnectWalletModal({
     connected: solanaConnected,
     signMessage: signSolanaMessage,
   } = useWallet();
+
+  // Defer connect() until WalletProvider commits the newly selected adapter
+  // so select() + connect() never races on the same React render tick.
+  const pendingSolanaWalletRef = useRef<string | null>(null);
+
+  useEffect(() => {
+    const pendingName = pendingSolanaWalletRef.current;
+    if (!pendingName || selectedSolanaWallet?.adapter.name !== pendingName) {
+      return;
+    }
+
+    pendingSolanaWalletRef.current = null;
+    let cancelled = false;
+    const targetAdapter = selectedSolanaWallet.adapter;
+
+    (async () => {
+      try {
+        if (!targetAdapter.connected) {
+          await connectSolana();
+        }
+        if (!cancelled) {
+          setStep("connected");
+        }
+      } catch (err) {
+        if (!cancelled) {
+          const msg =
+            err instanceof Error
+              ? err.message
+              : "Wallet connection was cancelled.";
+          setError(
+            msg.toLowerCase().includes("reject")
+              ? "Connection request was rejected in your wallet."
+              : msg,
+          );
+        }
+      } finally {
+        if (!cancelled) {
+          setIsConnecting(false);
+        }
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [selectedSolanaWallet, connectSolana]);
 
   const connectedAddress =
     activeFamily === "solana"
@@ -140,11 +187,21 @@ export function ConnectWalletModal({
           return;
         }
 
+        if (selectedSolanaWallet?.adapter.name === target.adapter.name) {
+          pendingSolanaWalletRef.current = null;
+          if (!selectedSolanaWallet.adapter.connected) {
+            await connectSolana();
+          }
+          setStep("connected");
+          return;
+        }
+
+        pendingSolanaWalletRef.current = target.adapter.name;
         selectSolanaWallet(target.adapter.name);
-        await connectSolana();
-        setStep("connected");
         return;
       }
+
+      pendingSolanaWalletRef.current = null;
 
       // EVM connector selection
       let connector = connectors.find((c) => {
@@ -178,12 +235,16 @@ export function ConnectWalletModal({
           : msg,
       );
     } finally {
-      setIsConnecting(false);
+      if (pendingSolanaWalletRef.current === null) {
+        setIsConnecting(false);
+      }
     }
   }
 
   async function handleDisconnect() {
     setError(null);
+    pendingSolanaWalletRef.current = null;
+    setIsConnecting(false);
     try {
       if (activeFamily === "solana" && solanaConnected) {
         await disconnectSolana();

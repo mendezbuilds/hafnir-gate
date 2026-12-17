@@ -348,13 +348,12 @@ describe("TrenchesPageClient (Trenches only)", () => {
 
     await waitFor(() => {
       expect(screen.getByText("Solana Trenches")).toBeInTheDocument();
+      expect(screen.getByTestId("trenches-board-bonding")).toBeInTheDocument();
       expect(screen.getAllByText("TRNCH").length).toBeGreaterThanOrEqual(1);
     });
-
-    fireEvent.click(screen.getByRole("tab", { name: /Post-Graduated/i }));
-    await waitFor(() => {
-      expect(screen.getAllByText("Graduated · PumpSwap").length).toBeGreaterThanOrEqual(1);
-    });
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    fireEvent.click(screen.getByTestId("trenches-tab-graduated"));
+    expect(screen.getByTestId("trenches-board-graduated")).toBeInTheDocument();
   });
 });
 

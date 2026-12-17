@@ -2,18 +2,20 @@
 
 import Link from "next/link";
 import { usePathname, useRouter } from "next/navigation";
-import { useEffect } from "react";
+import { useEffect, useState } from "react";
 import {
   Activity,
   ArrowLeftRight,
   Briefcase,
   Coins,
+  Compass,
   Flame,
   Gift,
   History,
   LayoutDashboard,
   PlusCircle,
   Rocket,
+  Search,
   Settings,
   TrendingUp,
   Trophy,
@@ -70,6 +72,7 @@ export function MobileMoreSheet({
   const pathname = usePathname();
   const router = useRouter();
   const { openWalletModal } = useWalletModal();
+  const [searchQuery, setSearchQuery] = useState("");
   const primaryWallet = wallets[0];
 
   useEffect(() => {
@@ -120,15 +123,48 @@ export function MobileMoreSheet({
           </button>
         </div>
 
+        {/* Quick Search */}
+        <form
+          onSubmit={(e) => {
+            e.preventDefault();
+            const q = searchQuery.trim();
+            onClose();
+            router.push(q ? `/assets?q=${encodeURIComponent(q)}` : "/assets");
+          }}
+          className="mb-3 flex items-center gap-2 rounded-2xl border border-[rgba(132,251,224,0.18)] bg-[#04070a]/85 px-3 py-2 text-xs text-[#96aab6] focus-within:border-[#19e6a2]/55"
+        >
+          <Search className="h-4 w-4 shrink-0 text-[#19e6a2]" />
+          <input
+            type="search"
+            value={searchQuery}
+            onChange={(e) => setSearchQuery(e.target.value)}
+            placeholder="Search tokens, mints, or markets..."
+            aria-label="Mobile market search"
+            className="w-full bg-transparent text-base text-[#f4f8fa] placeholder:text-[#5e727e] focus:outline-none sm:text-xs"
+          />
+          <button
+            type="submit"
+            className="shrink-0 rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/14 px-2.5 py-1 text-[11px] font-semibold text-[#84fbe0] cursor-pointer"
+          >
+            Go
+          </button>
+        </form>
+
         {/* Circular Icon Grid */}
         <nav
           aria-label="All platform routes"
-          className="grid max-h-[52vh] grid-cols-3 gap-2.5 overflow-y-auto py-1 sm:grid-cols-4"
+          className="grid max-h-[48vh] grid-cols-3 gap-2.5 overflow-y-auto py-1 sm:grid-cols-4"
         >
           {PLATFORM_NAV_ITEMS.map((item) => {
             const Icon = SHEET_ICONS[item.id];
             const isActive =
               pathname === item.href || pathname.startsWith(`${item.href}/`);
+            const displayLabel =
+              item.id === "competition"
+                ? "Colosseum"
+                : item.id === "trade"
+                  ? "Swap"
+                  : item.label;
 
             return (
               <Link
@@ -153,11 +189,27 @@ export function MobileMoreSheet({
                   <Icon className="h-4 w-4" />
                 </span>
                 <span className="line-clamp-1 text-[11px] font-medium">
-                  {item.label}
+                  {displayLabel}
                 </span>
               </Link>
             );
           })}
+
+          {/* Predictions (Coming Soon — no duplicate route) */}
+          <div
+            aria-label="Predictions coming soon"
+            className="flex flex-col items-center gap-1.5 rounded-2xl border border-white/[0.05] bg-white/[0.015] px-2 py-2.5 text-center opacity-70"
+          >
+            <span className="flex h-10 w-10 items-center justify-center rounded-full border border-white/[0.08] bg-[#04070a]/70 text-[#8fa3ae]">
+              <Compass className="h-4 w-4" />
+            </span>
+            <span className="line-clamp-1 text-[11px] font-medium text-[#96aab6]">
+              Predictions
+            </span>
+            <span className="rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[9px] uppercase text-[#84fbe0]">
+              Soon
+            </span>
+          </div>
         </nav>
 
         {/* Wallet Status Strip */}

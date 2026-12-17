@@ -247,6 +247,8 @@ function classifyStatuses(
           ? "medium"
           : "low";
 
+  const hasValidPool = pools.some((p) => p.qualityStatus === "valid");
+
   let tradabilityStatus: AssessmentTradabilityStatus;
   if (
     hasCriticalBlock ||
@@ -254,7 +256,11 @@ function classifyStatuses(
     quote.status === "no_route"
   ) {
     tradabilityStatus = "not_tradable";
-  } else if (quote.status === "available" && authority.rpcStatus === "ok") {
+  } else if (
+    quote.status === "available" &&
+    authority.rpcStatus === "ok" &&
+    hasValidPool
+  ) {
     tradabilityStatus = "tradable";
   } else {
     tradabilityStatus = "unavailable";
