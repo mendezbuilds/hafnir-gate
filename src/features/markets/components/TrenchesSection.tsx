@@ -664,61 +664,8 @@ export function TrenchesSection({
             ))}
           </div>
 
-          {/* Mobile Two-Tab Stage Selector (Bonding | Graduated) + Discovery View Selector */}
-          <div
-            className={`flex flex-wrap items-center gap-3 border-t border-white/[0.06] pt-3 ${
-              isMobileViewport ? "justify-between" : "justify-end"
-            }`}
-          >
-          {isMobileViewport ? (
-          <div
-            role="tablist"
-            aria-label="Trenches stage tabs"
-            className="flex items-center gap-1.5"
-          >
-            {(
-              [
-                {
-                  id: "bonding" as const,
-                  label: "Bonding",
-                  count: bondingView.totalCount,
-                  countTestId: "mobile-trenches-count-bonding",
-                },
-                {
-                  id: "graduated" as const,
-                  label: "Graduated",
-                  count: graduatedView.totalCount,
-                  countTestId: "mobile-trenches-count-graduated",
-                },
-              ] as const
-            ).map((tab) => {
-              const isSelected = activeStage === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  type="button"
-                  role="tab"
-                  aria-selected={isSelected}
-                  data-testid={`trenches-tab-${tab.id}`}
-                  onClick={() => setActiveStage(tab.id)}
-                  className={`inline-flex items-center gap-2 rounded-xl border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
-                    isSelected
-                      ? "border-[#19e6a2]/45 bg-[#19e6a2]/16 text-[#84fbe0]"
-                      : "border-white/[0.08] bg-white/[0.02] text-[#8fa3ae] hover:text-[#f4f8fa]"
-                  }`}
-                >
-                  <span>{tab.label}</span>
-                  <Badge
-                    variant={tab.id === "graduated" ? "positive" : "emerald"}
-                    data-testid={tab.countTestId}
-                  >
-                    {tab.count}
-                  </Badge>
-                </button>
-              );
-            })}
-          </div>
-          ) : null}
+          {/* Discovery View Selector: Live Tokens | Explorer | Watchlist */}
+          <div className="flex flex-wrap items-center justify-end gap-3 border-t border-white/[0.06] pt-3">
           <div className="flex flex-wrap items-center gap-1.5">
             {(
               [
@@ -890,7 +837,60 @@ export function TrenchesSection({
           ) : null}
 
           {isMobileViewport ? (
-            <div className="flex flex-col gap-4" data-testid="mobile-trenches-terminal">
+            <div className="flex w-full flex-col gap-2.5" data-testid="mobile-trenches-terminal">
+              {/* Compact horizontal navigation row directly above the mobile token board */}
+              <div
+                role="tablist"
+                aria-label="Trenches stage tabs"
+                className="flex w-full items-center gap-1 border-b border-white/[0.08]"
+              >
+                {(
+                  [
+                    {
+                      id: "bonding" as const,
+                      label: "Bonding",
+                      count: bondingView.totalCount,
+                      countTestId: "mobile-trenches-count-bonding",
+                    },
+                    {
+                      id: "graduated" as const,
+                      label: "Graduated",
+                      count: graduatedView.totalCount,
+                      countTestId: "mobile-trenches-count-graduated",
+                    },
+                  ] as const
+                ).map((tab) => {
+                  const isSelected = activeStage === tab.id;
+                  return (
+                    <button
+                      key={tab.id}
+                      type="button"
+                      role="tab"
+                      aria-selected={isSelected}
+                      data-testid={`trenches-tab-${tab.id}`}
+                      onClick={() => setActiveStage(tab.id)}
+                      className={`inline-flex flex-1 items-center justify-center gap-1.5 border-b-2 px-3 py-2 text-xs font-semibold transition-colors cursor-pointer ${
+                        isSelected
+                          ? "border-[#19e6a2] bg-[#19e6a2]/[0.07] text-[#f4f8fa]"
+                          : "border-transparent text-[#8fa3ae] hover:text-[#d2e2eb]"
+                      }`}
+                    >
+                      <span>{tab.label}</span>
+                      <span
+                        data-testid={tab.countTestId}
+                        className={`rounded-full px-1.5 py-0.5 font-mono text-[10px] leading-none tabular-nums ${
+                          isSelected
+                            ? "bg-[#19e6a2]/16 text-[#84fbe0]"
+                            : "bg-white/[0.05] text-[#8fa3ae]"
+                        }`}
+                      >
+                        {tab.count}
+                      </span>
+                    </button>
+                  );
+                })}
+              </div>
+
               {(
                 [
                   {
@@ -916,7 +916,7 @@ export function TrenchesSection({
                   padding="sm"
                   data-testid={`mobile-trenches-board-${board.id}`}
                   aria-label={`${board.title} board`}
-                  className="flex flex-col gap-2.5 border border-white/[0.08]"
+                  className="flex w-full flex-col gap-2.5 border border-white/[0.08]"
                 >
                   <div className="flex shrink-0 items-center justify-between border-b border-white/[0.06] pb-2">
                     <h2 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#f4f8fa]">
@@ -941,7 +941,7 @@ export function TrenchesSection({
                   ) : (
                     <div
                       data-testid={`mobile-trenches-scroll-${board.id}`}
-                      className="max-h-[38dvh] min-h-[180px] space-y-2.5 overflow-y-auto overscroll-contain touch-pan-y pr-1"
+                      className="max-h-[58dvh] min-h-[240px] space-y-2.5 overflow-y-auto overscroll-contain touch-pan-y pr-1"
                     >
                       {board.boardView.pageItems.map((asset) => {
                         const lifecycle = getTrenchesLifecycleInfo(asset);
