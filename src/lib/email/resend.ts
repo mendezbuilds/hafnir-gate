@@ -8,7 +8,7 @@ function getResendClient(): Resend {
     return cachedResend;
   }
 
-  const apiKey = process.env.RESEND_API_KEY;
+  const apiKey = process.env.RESEND_API_KEY?.trim();
   if (!apiKey) {
     throw new Error(
       "RESEND_API_KEY is not configured. Set it in .env.local to send transactional emails.",
@@ -26,7 +26,7 @@ export async function sendTransactionalEmail(params: {
   to: string;
   content: BrandedEmailContent;
 }): Promise<void> {
-  const from = process.env.RESEND_FROM_EMAIL;
+  const from = process.env.RESEND_FROM_EMAIL?.trim();
   if (!from) {
     throw new Error(
       "RESEND_FROM_EMAIL is not configured. Set a verified Resend sender address in .env.local.",

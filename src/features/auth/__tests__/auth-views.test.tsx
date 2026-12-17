@@ -1,5 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { SignUpView } from "@/features/auth/components/SignUpView";
 import { LoginView } from "@/features/auth/components/LoginView";
 import { ProfileSetupView } from "@/features/auth/components/ProfileSetupView";
@@ -268,5 +268,70 @@ describe("HAFNIR Passwordless Authentication Views", () => {
       );
       expect(mockRefresh).toHaveBeenCalled();
     });
+  });
+
+  it("resends OTP with visible confirmation and surfaces delivery failures in UI", async () => {
+    vi.useFakeTimers({ shouldAdvanceTime: true });
+    try {
+      mockSendVerificationOtp
+        .mockResolvedValueOnce({ data: { success: true } })
+        .mockResolvedValueOnce({ data: { success: true } })
+        .mockResolvedValueOnce({
+          error: {
+            status: 502,
+            message:
+              "Unable to send verification email right now. Please try again.",
+          },
+        });
+
+      render(<LoginView googleEnabled />);
+      fireEvent.click(screen.getByRole("button", { name: "Continue with Email" }));
+      fireEvent.change(screen.getByLabelText("Email Address"), {
+        target: { value: "alex@hafnir.io" },
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Send 6-Digit Code" }));
+
+      await waitFor(() => {
+        expect(
+          screen.getByText(
+            "A 6-digit verification code has been sent. It expires in 5 minutes.",
+          ),
+        ).toBeInTheDocument();
+      });
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+
+      const resendButton = screen.getByRole("button", { name: "Resend code" });
+      expect(resendButton).toBeEnabled();
+      fireEvent.click(resendButton);
+
+      await waitFor(() => {
+        expect(
+          screen.getByText(
+            "A new 6-digit verification code has been sent. It expires in 5 minutes.",
+          ),
+        ).toBeInTheDocument();
+      });
+      expect(mockSendVerificationOtp).toHaveBeenCalledTimes(2);
+      expect(
+        screen.getByRole("button", { name: /Resend code in 60s/i }),
+      ).toBeDisabled();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(60_000);
+      });
+      fireEvent.click(screen.getByRole("button", { name: "Resend code" }));
+
+      await waitFor(() => {
+        expect(screen.getByRole("alert")).toHaveTextContent(
+          "Unable to send verification email right now. Please try again.",
+        );
+      });
+      expect(screen.getByRole("button", { name: "Resend code" })).toBeEnabled();
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

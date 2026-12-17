@@ -45,7 +45,7 @@ export function EmailOtpFlow({
     return () => clearInterval(timer);
   }, [cooldown]);
 
-  async function sendCode(targetEmail: string) {
+  async function sendCode(targetEmail: string, isResend = false) {
     setFormError(null);
     setStatusNote(null);
     setIsSending(true);
@@ -69,7 +69,9 @@ export function EmailOtpFlow({
 
       setCooldown(RESEND_COOLDOWN_SECONDS);
       setStatusNote(
-        "A 6-digit verification code has been sent. It expires in 5 minutes.",
+        isResend
+          ? "A new 6-digit verification code has been sent. It expires in 5 minutes."
+          : "A 6-digit verification code has been sent. It expires in 5 minutes.",
       );
       return true;
     } catch {
@@ -144,7 +146,7 @@ export function EmailOtpFlow({
 
   async function handleResend() {
     if (cooldown > 0 || isSending) return;
-    await sendCode(email);
+    await sendCode(email, true);
   }
 
   if (step === "success") {

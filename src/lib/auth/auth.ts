@@ -9,6 +9,7 @@ import {
   buildVerificationEmail,
 } from "@/lib/email/templates";
 import { resolveTrustedOrigins } from "./origins";
+import { recordOtpDeliveryError } from "./otp-delivery";
 import { hafnirWalletPlugin } from "./wallet-plugin";
 
 export { resolveTrustedOrigins };
@@ -117,15 +118,19 @@ function createAuthInstance() {
       autoSignInAfterVerification: true,
       expiresIn: 3600,
       async sendVerificationEmail({ user, url }) {
-        void sendTransactionalEmail({
-          to: user.email,
-          content: buildVerificationEmail({
-            name: user.name,
-            verificationUrl: url,
-          }),
-        }).catch((err) => {
+        try {
+          await sendTransactionalEmail({
+            to: user.email,
+            content: buildVerificationEmail({
+              name: user.name,
+              verificationUrl: url,
+            }),
+          });
+        } catch (err) {
           console.error("[HAFNIR Auth] Failed to send verification email:", err);
-        });
+          recordOtpDeliveryError(err);
+          throw err;
+        }
       },
     },
     socialProviders:
@@ -182,12 +187,16 @@ function createAuthInstance() {
         storeOTP: "hashed",
         disableSignUp: false,
         async sendVerificationOTP({ email, otp, type }) {
-          void sendTransactionalEmail({
-            to: email,
-            content: buildOtpEmail({ email, otp, type }),
-          }).catch((err) => {
+          try {
+            await sendTransactionalEmail({
+              to: email,
+              content: buildOtpEmail({ email, otp, type }),
+            });
+          } catch (err) {
             console.error("[HAFNIR Auth] Failed to send OTP email:", err);
-          });
+            recordOtpDeliveryError(err);
+            throw err;
+          }
         },
       }),
       hafnirWalletPlugin(),
