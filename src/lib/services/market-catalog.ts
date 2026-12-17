@@ -868,6 +868,7 @@ export async function recordPumpFunCurveAttemptFailures(params: {
 export interface PumpFunCurveEnrichmentUpdate {
   addressNormalized: string;
   priceUsd: number | null;
+  marketCapUsd?: number | null;
   liquidityUsd: number | null;
   bondingCurveProgressPct: number;
   graduated: boolean;
@@ -879,7 +880,7 @@ export interface PumpFunCurveEnrichmentUpdate {
  * Atomically updates a batch of Solana Pump.fun assets with decoded bonding-curve
  * metrics in a single PostgreSQL `UPDATE ... FROM (VALUES ...)` statement.
  * Preserves freshness ordering (`observedAt >= lastMarketDataUpdatedAt`),
- * leaves `market_cap_usd` / `volume_24h_usd` / `change_24h_pct` untouched,
+ * leaves `volume_24h_usd` / `change_24h_pct` untouched,
  * and resets `curve_failure_count` to 0.
  */
 export async function batchUpdatePumpFunCurveEnrichment(
@@ -899,7 +900,7 @@ export async function batchUpdatePumpFunCurveEnrichment(
   const valuesSql = sql.join(
     uniqueEntries.map(
       (entry) =>
-        sql`(${entry.addressNormalized}::text, ${entry.priceUsd}::double precision, ${entry.liquidityUsd}::double precision, ${entry.bondingCurveProgressPct}::double precision, ${entry.graduated}::boolean, ${entry.providerSource}::text, ${entry.observedAt.toISOString()}::timestamp)`,
+        sql`(${entry.addressNormalized}::text, ${entry.priceUsd}::double precision, ${entry.marketCapUsd ?? null}::double precision, ${entry.liquidityUsd}::double precision, ${entry.bondingCurveProgressPct}::double precision, ${entry.graduated}::boolean, ${entry.providerSource}::text, ${entry.observedAt.toISOString()}::timestamp)`,
     ),
     sql`, `,
   );
@@ -912,6 +913,12 @@ export async function batchUpdatePumpFunCurveEnrichment(
           AND v.price_usd IS NOT NULL
         THEN v.price_usd
         ELSE m.price_usd
+      END,
+      market_cap_usd = CASE
+        WHEN (m.last_market_data_updated_at IS NULL OR v.observed_at >= m.last_market_data_updated_at)
+          AND v.market_cap_usd IS NOT NULL
+        THEN v.market_cap_usd
+        ELSE m.market_cap_usd
       END,
       liquidity_usd = CASE
         WHEN (m.last_market_data_updated_at IS NULL OR v.observed_at >= m.last_market_data_updated_at)
@@ -947,6 +954,7 @@ export async function batchUpdatePumpFunCurveEnrichment(
     FROM (VALUES ${valuesSql}) AS v(
       address_normalized,
       price_usd,
+      market_cap_usd,
       liquidity_usd,
       bonding_curve_progress_pct,
       graduated,
@@ -1014,6 +1022,35 @@ export async function listBondingPoolRefreshCandidates(options?: {
         eq(marketAsset.network, network),
         eq(marketAsset.graduated, false),
         isNotNull(marketAsset.primaryPoolAddress),
+      ),
+    )
+    .orderBy(
+      sql`${marketAsset.lastMarketDataUpdatedAt} ASC NULLS FIRST`,
+      desc(marketAsset.firstDiscoveredAt),
+    )
+    .limit(limit);
+}
+
+/**
+ * Fetches active ungraduated (Bonding) Solana assets regardless of primaryPoolAddress,
+ * ordered stalest-first for batched activity/volume/txns enrichment.
+ */
+export async function listBondingActivityCandidates(options?: {
+  network?: CatalogNetwork;
+  limit?: number;
+}): Promise<MarketAssetRow[]> {
+  const db = getDb();
+  const network = options?.network ?? "solana";
+  const limit = Math.max(1, Math.min(options?.limit ?? 120, 200));
+
+  return db
+    .select()
+    .from(marketAsset)
+    .where(
+      and(
+        eq(marketAsset.isActive, true),
+        eq(marketAsset.network, network),
+        eq(marketAsset.graduated, false),
       ),
     )
     .orderBy(

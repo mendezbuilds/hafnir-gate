@@ -179,6 +179,44 @@ export function computePumpFunBondingCurveLiquidityUsd(params: {
   return Number.isFinite(liquidityUsd) && liquidityUsd >= 0 ? liquidityUsd : null;
 }
 
+/**
+ * Computes verified market cap (USD) for an active Pump.fun bonding-curve token
+ * strictly from on-chain `tokenTotalSupply` and verified curve `priceUsd`.
+ * Returns null if migrated (`complete`), price/supply is missing, or decimals are invalid.
+ */
+export function computePumpFunBondingCurveMarketCapUsd(params: {
+  priceUsd: number | null;
+  tokenTotalSupply: bigint;
+  tokenDecimals: number;
+  complete: boolean;
+}): number | null {
+  const { priceUsd, tokenTotalSupply, tokenDecimals, complete } = params;
+
+  if (complete) return null;
+  if (priceUsd === null || !Number.isFinite(priceUsd) || priceUsd <= 0) {
+    return null;
+  }
+  if (tokenTotalSupply <= BigInt(0)) {
+    return null;
+  }
+  if (
+    !Number.isInteger(tokenDecimals) ||
+    tokenDecimals < 0 ||
+    tokenDecimals > 18
+  ) {
+    return null;
+  }
+
+  const totalSupplyTokens = Number(tokenTotalSupply) / 10 ** tokenDecimals;
+  if (!Number.isFinite(totalSupplyTokens) || totalSupplyTokens <= 0) {
+    return null;
+  }
+  const marketCapUsd = priceUsd * totalSupplyTokens;
+  return Number.isFinite(marketCapUsd) && marketCapUsd > 0
+    ? marketCapUsd
+    : null;
+}
+
 export interface BatchedPumpFunCurveEntry {
   address: string;
   decoded: DecodedPumpFunBondingCurve;

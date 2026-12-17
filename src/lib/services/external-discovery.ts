@@ -6,6 +6,7 @@ import {
   batchFetchPumpFunBondingCurves,
   coinGeckoOnchainAdapter,
   computePumpFunBondingCurveLiquidityUsd,
+  computePumpFunBondingCurveMarketCapUsd,
   computePumpFunBondingCurvePriceUsd,
   isBondingCurveDexId,
   isConfirmedGraduatedSpotAsset,
@@ -20,6 +21,10 @@ import {
   type SpotAsset,
 } from "@/lib/market-engine";
 import {
+  fetchSolanaTokenActivityBatch,
+  resetBondingActivityCacheForTests,
+} from "@/lib/services/bonding-activity-engine";
+import {
   checkDistributedRateLimit,
   resetDistributedRateLimitsForTests,
   type RateLimitExecutor,
@@ -29,6 +34,7 @@ import {
   batchUpdatePumpFunCurveEnrichment,
   classifyOriginFromDexOrProgram,
   hasIngestionEvent,
+  listBondingActivityCandidates,
   listBondingPoolRefreshCandidates,
   listCatalogAssets,
   listGraduatedRefreshCandidates,
@@ -275,9 +281,12 @@ const bondingPoolBackoff = new Map<
   string,
   { failures: number; lastAttemptMs: number }
 >();
+let inFlightBondingActivityRefresh: Promise<number> | null = null;
+let lastBondingActivityRefreshAttemptMs: number | null = null;
 
 export function resetDiscoverySyncCooldownForTests(): void {
   resetDistributedRateLimitsForTests();
+  resetBondingActivityCacheForTests();
   cachedSolUsd = null;
   inFlightCurveEnrichment = null;
   lastCurveEnrichmentAttemptMs = null;
@@ -287,6 +296,8 @@ export function resetDiscoverySyncCooldownForTests(): void {
   inFlightBondingPoolRefresh = null;
   lastBondingPoolRefreshAttemptMs = null;
   bondingPoolBackoff.clear();
+  inFlightBondingActivityRefresh = null;
+  lastBondingActivityRefreshAttemptMs = null;
 }
 
 export interface GraduatedRefreshCandidate {
@@ -810,9 +821,17 @@ export async function enrichUngraduatedPumpFunCurves(options?: {
           complete: entry.decoded.complete,
         });
 
+        const derivedMarketCapUsd = computePumpFunBondingCurveMarketCapUsd({
+          priceUsd: derivedPriceUsd,
+          tokenTotalSupply: entry.decoded.tokenTotalSupply,
+          tokenDecimals: existing.decimals ?? 6,
+          complete: entry.decoded.complete,
+        });
+
         updates.push({
           addressNormalized: existing.addressNormalized ?? existing.address,
           priceUsd: derivedPriceUsd,
+          marketCapUsd: derivedMarketCapUsd,
           liquidityUsd: derivedLiquidityUsd,
           bondingCurveProgressPct: entry.decoded.progressPct,
           graduated: entry.decoded.complete,
@@ -837,6 +856,109 @@ export async function enrichUngraduatedPumpFunCurves(options?: {
 
   if (!options?.force && !options?.connection) {
     inFlightCurveEnrichment = promise;
+  }
+
+  return promise;
+}
+
+/**
+ * Enriches active ungraduated (Bonding) Solana tokens with 24H volume, 24H buys/sells,
+ * 24H price change, and verified marketCap using a single batched DexScreener call
+ * (<= 30 mints per 60s cooldown), decoupled from on-chain curve-state RPC reads.
+ */
+export async function refreshBondingActivityBatch(options?: {
+  nowMs?: number;
+  force?: boolean;
+  dbOverride?: RateLimitExecutor;
+  fetchImpl?: typeof fetch;
+}): Promise<number> {
+  if (inFlightBondingActivityRefresh && !options?.force) {
+    return inFlightBondingActivityRefresh;
+  }
+
+  const effectiveNowMs = options?.nowMs ?? Date.now();
+  if (!options?.force) {
+    if (
+      lastBondingActivityRefreshAttemptMs !== null &&
+      effectiveNowMs - lastBondingActivityRefreshAttemptMs >= 0 &&
+      effectiveNowMs - lastBondingActivityRefreshAttemptMs <
+        GRADUATED_REFRESH_COOLDOWN_MS
+    ) {
+      return 0;
+    }
+    lastBondingActivityRefreshAttemptMs = effectiveNowMs;
+  }
+
+  const run = async (): Promise<number> => {
+    try {
+      if (!options?.force) {
+        const gate = await checkDistributedRateLimit({
+          scope: "bonding_activity_refresh",
+          identifier: "solana",
+          maxRequests: 1,
+          windowMs: GRADUATED_REFRESH_COOLDOWN_MS,
+          nowMs: effectiveNowMs,
+          dbOverride: options?.dbOverride,
+          allowTestFallback: true,
+        });
+        if (!gate.allowed) {
+          return 0;
+        }
+      }
+
+      if (typeof listBondingActivityCandidates !== "function") {
+        return 0;
+      }
+      const candidates = await listBondingActivityCandidates({
+        network: "solana",
+        limit: 120,
+      });
+      if (!candidates || candidates.length === 0) {
+        return 0;
+      }
+
+      const batch = candidates.slice(0, MAX_POOLS_MULTI_BATCH_SIZE);
+      const activityByMint = await fetchSolanaTokenActivityBatch(
+        batch.map((c) => c.address),
+        { nowMs: effectiveNowMs, fetchImpl: options?.fetchImpl },
+      );
+      if (activityByMint.size === 0) {
+        return 0;
+      }
+
+      const observedAt = new Date(effectiveNowMs);
+      const updates: GraduatedMarketMetricsUpdate[] = [];
+      for (const candidate of batch) {
+        const snap = activityByMint.get(candidate.address);
+        if (!snap) continue;
+        updates.push({
+          addressNormalized: candidate.addressNormalized ?? candidate.address,
+          priceUsd: snap.priceUsd,
+          marketCapUsd: snap.marketCapUsd,
+          volume24hUsd: snap.volume24hUsd,
+          liquidityUsd: snap.liquidityUsd,
+          change24hPct: snap.change24hPct,
+          providerSource: "DexScreener (Solana)",
+          observedAt,
+        });
+      }
+
+      if (updates.length === 0) return 0;
+      if (typeof batchUpdateGraduatedMarketMetrics !== "function") return 0;
+      return await batchUpdateGraduatedMarketMetrics("solana", updates);
+    } catch {
+      return 0;
+    }
+  };
+
+  const promise = run().finally(() => {
+    if (inFlightBondingActivityRefresh === promise) {
+      inFlightBondingActivityRefresh = null;
+    }
+  });
+
+  if (!options?.force) {
+    inFlightBondingActivityRefresh = promise;
   }
 
   return promise;
@@ -1364,27 +1486,40 @@ export async function syncExternalMarketsToCatalog(
   }
 
   if (network === "solana") {
-    const [curveEnriched, bondingPoolRefreshed, graduatedRefreshed] =
-      await Promise.all([
-        enrichUngraduatedPumpFunCurves({
-          nowMs: options.nowMs,
-          force: options.force,
-          dbOverride: options.dbOverride,
-        }),
-        refreshBondingPoolsBatch({
-          network: "solana",
-          nowMs: options.nowMs,
-          force: options.force,
-          dbOverride: options.dbOverride,
-        }),
-        refreshGraduatedMarketsBatch({
-          network: "solana",
-          nowMs: options.nowMs,
-          force: options.force,
-          dbOverride: options.dbOverride,
-        }),
-      ]);
-    syncedAssets += curveEnriched + bondingPoolRefreshed + graduatedRefreshed;
+    const [
+      curveEnriched,
+      bondingPoolRefreshed,
+      bondingActivityRefreshed,
+      graduatedRefreshed,
+    ] = await Promise.all([
+      enrichUngraduatedPumpFunCurves({
+        nowMs: options.nowMs,
+        force: options.force,
+        dbOverride: options.dbOverride,
+      }),
+      refreshBondingPoolsBatch({
+        network: "solana",
+        nowMs: options.nowMs,
+        force: options.force,
+        dbOverride: options.dbOverride,
+      }),
+      refreshBondingActivityBatch({
+        nowMs: options.nowMs,
+        force: options.force,
+        dbOverride: options.dbOverride,
+      }),
+      refreshGraduatedMarketsBatch({
+        network: "solana",
+        nowMs: options.nowMs,
+        force: options.force,
+        dbOverride: options.dbOverride,
+      }),
+    ]);
+    syncedAssets +=
+      curveEnriched +
+      bondingPoolRefreshed +
+      bondingActivityRefreshed +
+      graduatedRefreshed;
   }
 
   if (network === "solana" && includeSolanaRpcFallback) {

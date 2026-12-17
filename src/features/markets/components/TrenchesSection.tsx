@@ -233,7 +233,7 @@ export function TrenchesSection({
           network: "solana",
           graduated: "false",
           sort: "newest",
-          limit: "60",
+          limit: "100",
           sync: "false",
         });
         if (search.trim()) params.set("search", search.trim());

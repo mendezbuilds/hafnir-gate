@@ -25,6 +25,7 @@ export {
 export {
   batchFetchPumpFunBondingCurves,
   computePumpFunBondingCurveLiquidityUsd,
+  computePumpFunBondingCurveMarketCapUsd,
   computePumpFunBondingCurvePriceUsd,
   decodePumpFunBondingCurveAccount,
   derivePumpFunBondingCurvePda,

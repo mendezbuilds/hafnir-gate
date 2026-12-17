@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { z } from "zod";
+import { enrichSpotAssetsWithActivityCache } from "@/lib/services/bonding-activity-engine";
 import { syncExternalMarketsToCatalog } from "@/lib/services/external-discovery";
 import {
   ASSET_ORIGINS,
@@ -84,7 +85,9 @@ export async function GET(request: NextRequest) {
     page: q.page,
     limit: q.limit,
     total: res.total,
-    items: res.items.map(mapCatalogAssetToSpotAsset),
+    items: enrichSpotAssetsWithActivityCache(
+      res.items.map(mapCatalogAssetToSpotAsset),
+    ),
     records: res.items.map((r) => ({
       id: r.id,
       canonicalId: r.canonicalId,

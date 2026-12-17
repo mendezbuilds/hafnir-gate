@@ -9,6 +9,7 @@ import {
   type PerpMarket,
   type SpotAsset,
 } from "@/lib/market-engine";
+import { enrichSpotAssetsWithActivityCache } from "@/lib/services/bonding-activity-engine";
 import { syncExternalMarketsToCatalog } from "@/lib/services/external-discovery";
 import {
   listCatalogAssets,
@@ -268,7 +269,9 @@ export async function GET(request: NextRequest) {
   });
 
   const offset = (page - 1) * limit;
-  const pagedSpot = spotList.slice(offset, offset + limit);
+  const pagedSpot = enrichSpotAssetsWithActivityCache(
+    spotList.slice(offset, offset + limit),
+  );
   const pagedPerps = perpList.slice(offset, offset + limit);
 
   return NextResponse.json({
