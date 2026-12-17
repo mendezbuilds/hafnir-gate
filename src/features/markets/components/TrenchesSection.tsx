@@ -231,6 +231,23 @@ export function TrenchesSection({
     discoveredAtByCanonical: new Map(),
   }));
 
+  const [liveGraduatedOverlay, setLiveGraduatedOverlay] = useState<
+    Map<
+      string,
+      {
+        priceUsd: number | null;
+        marketCapUsd: number | null;
+        liquidityUsd: number | null;
+        volume24hUsd: number | null;
+        change24hPct: number | null;
+        primaryPoolAddress: string | null;
+        buys24h: number | null;
+        sells24h: number | null;
+        updatedAt: number;
+      }
+    >
+  >(() => new Map());
+
   const { data: catalogNewData, isLoading: isCatalogNewLoading } =
     useQuery<TrenchesCatalogNewResponse>({
       queryKey: ["assets-trenches-solana-new-catalog", search],
@@ -376,6 +393,39 @@ export function TrenchesSection({
               });
             }
             return changed ? { ...prev, byCanonical: nextByCanonical } : prev;
+          });
+          setLiveGraduatedOverlay((prev) => {
+            let changed = false;
+            const next = new Map(prev);
+            for (const u of updates) {
+              if (!u.graduated) continue;
+              const cid = `spot:solana:${u.address}`;
+              const existing = next.get(cid);
+              const hasHigherActivity =
+                (u.buys24h ?? 0) > (existing?.buys24h ?? 0) ||
+                (u.sells24h ?? 0) > (existing?.sells24h ?? 0);
+              if (
+                existing &&
+                !hasHigherActivity &&
+                u.observedAtMs < existing.updatedAt
+              ) {
+                continue;
+              }
+              changed = true;
+              next.set(cid, {
+                priceUsd: u.priceUsd ?? existing?.priceUsd ?? null,
+                marketCapUsd: u.marketCapUsd ?? existing?.marketCapUsd ?? null,
+                liquidityUsd: u.liquidityUsd ?? existing?.liquidityUsd ?? null,
+                volume24hUsd: u.volume24hUsd ?? existing?.volume24hUsd ?? null,
+                change24hPct: u.change24hPct ?? existing?.change24hPct ?? null,
+                primaryPoolAddress:
+                  u.primaryPoolAddress ?? existing?.primaryPoolAddress ?? null,
+                buys24h: u.buys24h ?? existing?.buys24h ?? null,
+                sells24h: u.sells24h ?? existing?.sells24h ?? null,
+                updatedAt: u.observedAtMs,
+              });
+            }
+            return changed ? next : prev;
           });
           if (sawGraduationOrNewMint) {
             void queryClient.invalidateQueries({
@@ -670,12 +720,41 @@ export function TrenchesSection({
     return catalogNewData?.items ?? [];
   }, [retainedBondingState.byCanonical, catalogNewData?.items]);
 
+  const applyGraduatedLiveOverlay = (assets: SpotAsset[]): SpotAsset[] => {
+    if (liveGraduatedOverlay.size === 0) return assets;
+    return assets.map((asset) => {
+      const overlay = liveGraduatedOverlay.get(asset.canonicalId);
+      if (!overlay) return asset;
+      const hasHigherActivity =
+        (overlay.buys24h ?? 0) > (asset.buys24h ?? 0) ||
+        (overlay.sells24h ?? 0) > (asset.sells24h ?? 0);
+      if (!hasHigherActivity && overlay.updatedAt < (asset.updatedAt ?? 0)) {
+        return asset;
+      }
+      return {
+        ...asset,
+        priceUsd: overlay.priceUsd ?? asset.priceUsd,
+        marketCapUsd: overlay.marketCapUsd ?? asset.marketCapUsd ?? null,
+        liquidityUsd: overlay.liquidityUsd ?? asset.liquidityUsd,
+        volume24hUsd: overlay.volume24hUsd ?? asset.volume24hUsd,
+        change24hPct: overlay.change24hPct ?? asset.change24hPct,
+        primaryPoolAddress:
+          overlay.primaryPoolAddress ?? asset.primaryPoolAddress,
+        buys24h: overlay.buys24h ?? asset.buys24h ?? null,
+        sells24h: overlay.sells24h ?? asset.sells24h ?? null,
+        updatedAt: Math.max(asset.updatedAt ?? 0, overlay.updatedAt),
+      };
+    });
+  };
+
   const stageBuckets = useMemo(
     () =>
       partitionTrenchesStageBuckets({
-        discoverAssets: data?.spotAssets ?? [],
+        discoverAssets: applyGraduatedLiveOverlay(data?.spotAssets ?? []),
         catalogNewAssets: retainedCatalogNewAssets,
-        catalogGraduatedAssets: catalogGraduatedData?.items ?? [],
+        catalogGraduatedAssets: applyGraduatedLiveOverlay(
+          catalogGraduatedData?.items ?? [],
+        ),
         catalogDiscoveredAtByCanonical,
         watchlistByCanonical,
         onlyWatchlist: view === "watchlist",
@@ -684,6 +763,7 @@ export function TrenchesSection({
       data?.spotAssets,
       retainedCatalogNewAssets,
       catalogGraduatedData?.items,
+      liveGraduatedOverlay,
       catalogDiscoveredAtByCanonical,
       watchlistByCanonical,
       view,

@@ -1093,4 +1093,178 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
       "trenches-card-P2OLD",
     ]);
   });
+
+  it("applies 5s /api/markets/live deltas in-place to both Bonding and Graduated cards without page refresh", async () => {
+    const now = Date.now();
+    const liveBond = makeSolanaSpot({
+      address: "MintLiveBond1111111111111111111111111111111",
+      symbol: "LVB",
+      name: "Live Bonding",
+      dexId: "pumpfun",
+      graduated: false,
+      priceUsd: 0.0001,
+      marketCapUsd: 100_000,
+      liquidityUsd: 12_000,
+      volume24hUsd: 8_000,
+      buys24h: 10,
+      sells24h: 4,
+      updatedAt: now - 5_000,
+      bondingCurve: {
+        program: "pump-fun",
+        progressPct: 35,
+        virtualSolReserves: "30",
+        virtualTokenReserves: "1000000000",
+        realSolReserves: "10",
+        realTokenReserves: "500000000",
+        graduated: false,
+        pumpSwapPoolAddress: null,
+        updatedAt: now - 5_000,
+      },
+    });
+    const liveGrad = makeSolanaSpot({
+      address: "MintLiveGrad1111111111111111111111111111111",
+      symbol: "LVG",
+      name: "Live Graduated",
+      origin: "raydium",
+      dexId: "raydium",
+      primaryPoolAddress: "PoolLiveGrad1111111111111111111111111111111",
+      graduated: true,
+      bondingCurve: null,
+      priceUsd: 0.01,
+      marketCapUsd: 1_000_000,
+      liquidityUsd: 90_000,
+      volume24hUsd: 50_000,
+      buys24h: 40,
+      sells24h: 20,
+      updatedAt: now - 5_000,
+    });
+
+    let liveCallCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.startsWith("/api/markets/discover")) {
+        return {
+          ok: true,
+          json: async () => ({
+            ecosystem: "solana",
+            kind: "spot",
+            page: 1,
+            limit: 60,
+            totalSpot: 1,
+            totalPerps: 0,
+            spotAssets: [liveGrad],
+            perpMarkets: [],
+            providerStatus: { robinhood: null, solana: null, hyperliquid: null },
+            fetchedAt: now,
+          }),
+        };
+      }
+      if (url.startsWith("/api/markets/catalog") && url.includes("graduated=false")) {
+        return {
+          ok: true,
+          json: async () => ({
+            items: [liveBond],
+            records: [
+              {
+                id: "id-lvb",
+                canonicalId: liveBond.canonicalId,
+                network: "solana",
+                address: liveBond.address,
+                firstDiscoveredAt: new Date(now - 60_000).toISOString(),
+                tokenCreatedAt: new Date(now - 60_000).toISOString(),
+              },
+            ],
+          }),
+        };
+      }
+      if (url.startsWith("/api/markets/catalog") && url.includes("graduated=true")) {
+        return {
+          ok: true,
+          json: async () => ({
+            items: [liveGrad],
+            records: [
+              {
+                id: "id-lvg",
+                canonicalId: liveGrad.canonicalId,
+                network: "solana",
+                address: liveGrad.address,
+                firstDiscoveredAt: new Date(now - 120_000).toISOString(),
+                tokenCreatedAt: new Date(now - 120_000).toISOString(),
+              },
+            ],
+          }),
+        };
+      }
+      if (url.startsWith("/api/markets/live")) {
+        liveCallCount += 1;
+        if (liveCallCount === 1) {
+          return { ok: true, json: async () => ({ updates: [], serverTimeMs: now }) };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            serverTimeMs: now + 6_000,
+            updates: [
+              {
+                address: liveBond.address,
+                priceUsd: 0.00025,
+                marketCapUsd: 250_000,
+                liquidityUsd: 18_500,
+                volume24hUsd: 22_000,
+                change24hPct: 14.5,
+                bondingCurveProgressPct: 62,
+                graduated: false,
+                primaryPoolAddress: null,
+                buys24h: 29,
+                sells24h: 9,
+                observedAtMs: now + 5_500,
+              },
+              {
+                address: liveGrad.address,
+                priceUsd: 0.015,
+                marketCapUsd: 1_500_000,
+                liquidityUsd: 110_000,
+                volume24hUsd: 88_000,
+                change24hPct: 21.0,
+                bondingCurveProgressPct: null,
+                graduated: true,
+                primaryPoolAddress: liveGrad.primaryPoolAddress,
+                buys24h: 77,
+                sells24h: 31,
+                observedAtMs: now + 5_500,
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ items: [], records: [] }) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderTrenches();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    // Advance 5s so second /api/markets/live poll delivers updates for both Bonding & Graduated
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_100);
+    });
+
+    const bondingCard = within(screen.getByTestId("trenches-board-bonding")).getByTestId(
+      "trenches-card-LVB",
+    );
+    expect(within(bondingCard).getByText("$250.0K")).toBeInTheDocument();
+    expect(within(bondingCard).getByText("62%")).toBeInTheDocument();
+    expect(within(bondingCard).getByText("29")).toBeInTheDocument();
+    expect(within(bondingCard).getByText("9")).toBeInTheDocument();
+
+    const gradCard = within(screen.getByTestId("trenches-board-graduated")).getByTestId(
+      "trenches-card-LVG",
+    );
+    expect(within(gradCard).getByText("$1.50M")).toBeInTheDocument();
+    expect(within(gradCard).getByText("$110.0K")).toBeInTheDocument();
+    expect(within(gradCard).getByText("77")).toBeInTheDocument();
+    expect(within(gradCard).getByText("31")).toBeInTheDocument();
+  });
 });

@@ -72,11 +72,26 @@ export async function GET(request: NextRequest) {
           mem.observedAtMs >= existing.observedAtMs && mem.priceUsd !== null
             ? mem.priceUsd
             : existing.priceUsd,
+        marketCapUsd:
+          mem.observedAtMs >= existing.observedAtMs &&
+          mem.marketCapUsd !== null
+            ? mem.marketCapUsd
+            : existing.marketCapUsd,
+        liquidityUsd:
+          mem.observedAtMs >= existing.observedAtMs &&
+          mem.liquidityUsd !== null
+            ? mem.liquidityUsd
+            : existing.liquidityUsd,
         volume24hUsd:
           mem.observedAtMs >= existing.observedAtMs &&
           mem.volume24hUsd !== null
             ? mem.volume24hUsd
             : existing.volume24hUsd,
+        change24hPct:
+          mem.observedAtMs >= existing.observedAtMs &&
+          mem.change24hPct !== null
+            ? mem.change24hPct
+            : existing.change24hPct,
         buys24h:
           mem.buys24h !== null
             ? Math.max(mem.buys24h, existing.buys24h ?? 0)

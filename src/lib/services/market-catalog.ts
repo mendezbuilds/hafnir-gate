@@ -1074,8 +1074,8 @@ export async function listLiveMarketAssetUpdatesSince(params: {
         eq(marketAsset.network, "solana"),
         eq(marketAsset.isActive, true),
         or(
-          sql`${marketAsset.updatedAt} > ${sinceDate}`,
-          sql`${marketAsset.lastMarketDataUpdatedAt} > ${sinceDate}`,
+          sql`${marketAsset.updatedAt} >= ${sinceDate}`,
+          sql`${marketAsset.lastMarketDataUpdatedAt} >= ${sinceDate}`,
         )!,
       ),
     )
