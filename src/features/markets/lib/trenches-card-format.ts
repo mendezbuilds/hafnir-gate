@@ -35,8 +35,8 @@ export function formatSignedPct(v: number | null | undefined): string {
 }
 
 export function formatCount(v: number | null | undefined): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
-  return v.toLocaleString("en-US");
+  const safe = v === null || v === undefined || !Number.isFinite(v) ? 0 : v;
+  return safe.toLocaleString("en-US");
 }
 
 export function formatDiscoveryAge(
