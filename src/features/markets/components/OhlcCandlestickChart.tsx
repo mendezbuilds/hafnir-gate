@@ -5,6 +5,7 @@ import {
   CandlestickSeries,
   ColorType,
   CrosshairMode,
+  HistogramSeries,
   createChart,
   type IChartApi,
   type ISeriesApi,
@@ -48,6 +49,7 @@ interface OhlcCandlestickChartProps {
   onSelectPool?: (poolAddress: string) => void;
   label: string;
   height?: number;
+  compact?: boolean;
 }
 
 function formatPrice(v: number | null): string {
@@ -60,8 +62,15 @@ function formatPrice(v: number | null): string {
   }).format(v);
 }
 
+function formatCompactVolume(v: number | null): string {
+  if (v === null || !Number.isFinite(v)) return "—";
+  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
+  if (v >= 1_000) return `$${(v / 1_000).toFixed(1)}K`;
+  return `$${v.toFixed(0)}`;
+}
+
 /**
- * Reusable TradingView Lightweight Charts CandlestickSeries connected to /api/markets/ohlcv.
+ * Reusable TradingView Lightweight Charts CandlestickSeries + Volume Histogram connected to /api/markets/ohlcv.
  */
 export function OhlcCandlestickChart({
   kind,
@@ -71,12 +80,14 @@ export function OhlcCandlestickChart({
   onSelectPool,
   label,
   height = 300,
+  compact = false,
 }: OhlcCandlestickChartProps) {
   const [timeframe, setTimeframe] = useState<EngineTimeframe>("1h");
   const [hoverCandle, setHoverCandle] = useState<OhlcCandle | null>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
+  const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
 
   const fallbackPoolList = (pools ?? [])
     .map((p) => p.poolAddress)
@@ -113,6 +124,20 @@ export function OhlcCandlestickChart({
   useEffect(() => {
     const container = containerRef.current;
     if (!container) return;
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    try {
+      const probe = document.createElement("canvas");
+      if (!probe.getContext || !probe.getContext("2d")) {
+        return;
+      }
+    } catch {
+      return;
+    }
 
     const chart = createChart(container, {
       layout: {
@@ -159,6 +184,27 @@ export function OhlcCandlestickChart({
       wickDownColor: "#f25f6b",
     });
 
+    series.priceScale().applyOptions({
+      scaleMargins: {
+        top: 0.08,
+        bottom: 0.24,
+      },
+    });
+
+    const volumeSeries = chart.addSeries(HistogramSeries, {
+      priceFormat: {
+        type: "volume",
+      },
+      priceScaleId: "volume",
+    });
+
+    volumeSeries.priceScale().applyOptions({
+      scaleMargins: {
+        top: 0.78,
+        bottom: 0,
+      },
+    });
+
     chart.subscribeCrosshairMove((param) => {
       if (!param.time || typeof param.time !== "number") {
         setHoverCandle(null);
@@ -166,6 +212,9 @@ export function OhlcCandlestickChart({
       }
       const bar = param.seriesData.get(series) as
         | { open?: number; high?: number; low?: number; close?: number }
+        | undefined;
+      const volBar = param.seriesData.get(volumeSeries) as
+        | { value?: number }
         | undefined;
       if (
         bar &&
@@ -180,7 +229,7 @@ export function OhlcCandlestickChart({
           high: bar.high,
           low: bar.low,
           close: bar.close,
-          volume: null,
+          volume: typeof volBar?.value === "number" ? volBar.value : null,
         });
       } else {
         setHoverCandle(null);
@@ -189,6 +238,7 @@ export function OhlcCandlestickChart({
 
     chartRef.current = chart;
     seriesRef.current = series;
+    volumeSeriesRef.current = volumeSeries;
 
     const ro = new ResizeObserver((entries) => {
       const entry = entries[0];
@@ -204,11 +254,13 @@ export function OhlcCandlestickChart({
       chart.remove();
       chartRef.current = null;
       seriesRef.current = null;
+      volumeSeriesRef.current = null;
     };
   }, [height]);
 
   useEffect(() => {
     const series = seriesRef.current;
+    const volumeSeries = volumeSeriesRef.current;
     const chart = chartRef.current;
     if (!series || !chart) return;
 
@@ -222,9 +274,24 @@ export function OhlcCandlestickChart({
           close: c.close,
         })),
       );
+      if (volumeSeries) {
+        volumeSeries.setData(
+          data.candles
+            .filter((c) => c.volume !== null && Number.isFinite(c.volume))
+            .map((c) => ({
+              time: c.time as UTCTimestamp,
+              value: c.volume as number,
+              color:
+                c.close >= c.open
+                  ? "rgba(25, 230, 162, 0.32)"
+                  : "rgba(242, 95, 107, 0.32)",
+            })),
+        );
+      }
       chart.timeScale().fitContent();
     } else {
       series.setData([]);
+      if (volumeSeries) volumeSeries.setData([]);
     }
   }, [data]);
 
@@ -284,17 +351,26 @@ export function OhlcCandlestickChart({
               <span className="text-[#5e727e]">
                 C <span className="text-[#f4f8fa]">{formatPrice(activeCandle.close)}</span>
               </span>
+              {activeCandle.volume !== null ? (
+                <span className="text-[#5e727e]">
+                  Vol <span className="text-[#84fbe0]">{formatCompactVolume(activeCandle.volume)}</span>
+                </span>
+              ) : null}
             </div>
           ) : null}
-          <Badge variant={data?.status === "live" ? "emerald" : "silver"} dot>
-            {data?.status === "live"
-              ? `${data.providerName} · ${data.candles.length}`
-              : "Unavailable"}
-          </Badge>
-          {data?.fetchedAt ? (
-            <span className="hidden font-mono text-[10px] text-[#5e727e] sm:inline">
-              {new Date(data.fetchedAt).toLocaleTimeString()}
-            </span>
+          {!compact ? (
+            <>
+              <Badge variant={data?.status === "live" ? "emerald" : "silver"} dot>
+                {data?.status === "live"
+                  ? `${data.providerName} · ${data.candles.length}`
+                  : "Unavailable"}
+              </Badge>
+              {data?.fetchedAt ? (
+                <span className="hidden font-mono text-[10px] text-[#5e727e] sm:inline">
+                  {new Date(data.fetchedAt).toLocaleTimeString()}
+                </span>
+              ) : null}
+            </>
           ) : null}
         </div>
       </div>

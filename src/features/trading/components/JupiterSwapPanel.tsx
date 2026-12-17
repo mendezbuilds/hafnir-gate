@@ -36,6 +36,7 @@ interface JupiterSwapPanelProps {
   defaultSlippagePct?: string;
   initialDirection?: TradeDirection;
   initialAmount?: string;
+  mode?: "default" | "terminal";
 }
 
 type SwapPhase =
@@ -80,6 +81,7 @@ export function JupiterSwapPanel({
   defaultSlippagePct = "1",
   initialDirection = "buy",
   initialAmount = "0.1",
+  mode = "default",
 }: JupiterSwapPanelProps) {
   const queryClient = useQueryClient();
   const { connection } = useConnection();
@@ -181,6 +183,21 @@ export function JupiterSwapPanel({
     return Math.min(5000, Math.max(10, Math.round(pct * 100)));
   }, [slippagePct]);
 
+  const parsedInputAmount = Number(amountInput);
+  const estimatedNetworkFeeSol = quote
+    ? Number(quote.estimatedNetworkFeeLamports) / 1_000_000_000
+    : 0.001;
+  const requiredAmountForBalanceCheck =
+    direction === "buy"
+      ? parsedInputAmount + (Number.isFinite(estimatedNetworkFeeSol) ? estimatedNetworkFeeSol : 0.001)
+      : parsedInputAmount;
+  const isInsufficientBalance =
+    connected &&
+    availableBalance !== null &&
+    Number.isFinite(parsedInputAmount) &&
+    parsedInputAmount > 0 &&
+    availableBalance < requiredAmountForBalanceCheck;
+
   const handleGetQuote = async () => {
     setErrorMsg(null);
     setConfirmedTrade(null);
@@ -200,6 +217,13 @@ export function JupiterSwapPanel({
     const amountBaseUnits = decimalToBaseUnitsStr(amountInput, inputDecimals);
     if (!amountBaseUnits) {
       setErrorMsg(`Enter a valid positive ${inputSymbol} amount.`);
+      return;
+    }
+
+    if (isInsufficientBalance) {
+      setErrorMsg(
+        `Insufficient ${inputSymbol} balance (available: ${availableBalance?.toLocaleString("en-US", { maximumFractionDigits: 4 }) ?? "0"} ${inputSymbol}).`,
+      );
       return;
     }
 
@@ -267,6 +291,13 @@ export function JupiterSwapPanel({
     const amountBaseUnits = decimalToBaseUnitsStr(amountInput, inputDecimals);
     if (!amountBaseUnits) {
       setErrorMsg(`Enter a valid positive ${inputSymbol} amount.`);
+      return;
+    }
+
+    if (isInsufficientBalance) {
+      setErrorMsg(
+        `Insufficient ${inputSymbol} balance (available: ${availableBalance?.toLocaleString("en-US", { maximumFractionDigits: 4 }) ?? "0"} ${inputSymbol}).`,
+      );
       return;
     }
 
@@ -444,7 +475,7 @@ export function JupiterSwapPanel({
         </div>
       ) : null}
 
-      {/* Buy / Sell Toggle */}
+      {/* Buy / Sell (SNIPE / DUMP) Toggle */}
       <div className="grid grid-cols-2 gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.025] p-1">
         {(["buy", "sell"] as const).map((dir) => (
           <button
@@ -465,7 +496,13 @@ export function JupiterSwapPanel({
                 : "text-[#8fa3ae] hover:text-[#f4f8fa]"
             }`}
           >
-            {dir === "buy" ? `Buy ${asset.symbol}` : `Sell ${asset.symbol}`}
+            {mode === "terminal"
+              ? dir === "buy"
+                ? "SNIPE"
+                : "DUMP"
+              : dir === "buy"
+                ? `Buy ${asset.symbol}`
+                : `Sell ${asset.symbol}`}
           </button>
         ))}
       </div>
@@ -566,6 +603,19 @@ export function JupiterSwapPanel({
                 {s}%
               </button>
             ))}
+            {mode === "terminal" ? (
+              <div className="flex items-center rounded-lg border border-white/[0.08] bg-white/[0.02] px-1.5 py-1">
+                <input
+                  type="text"
+                  inputMode="decimal"
+                  aria-label="Custom slippage percent"
+                  value={slippagePct}
+                  onChange={(e) => setSlippagePct(e.target.value)}
+                  className="w-9 bg-transparent text-right font-mono text-[11px] text-[#f4f8fa] outline-none"
+                />
+                <span className="ml-0.5 font-mono text-[10px] text-[#5e727e]">%</span>
+              </div>
+            ) : null}
             {(["standard", "fast", "turbo"] as const).map((p) => (
               <button
                 key={p}
@@ -645,6 +695,22 @@ export function JupiterSwapPanel({
         </div>
       ) : null}
 
+      {isInsufficientBalance ? (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+          <span>
+            Insufficient {inputSymbol} balance (available:{" "}
+            {availableBalance?.toLocaleString("en-US", {
+              maximumFractionDigits: direction === "buy" ? 4 : 2,
+            }) ?? "0"}{" "}
+            {inputSymbol}).
+          </span>
+        </div>
+      ) : null}
+
       {errorMsg ? (
         <div className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-xs text-rose-200">
           <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
@@ -713,6 +779,7 @@ export function JupiterSwapPanel({
             disabled={
               !executionEnabled ||
               !quote ||
+              isInsufficientBalance ||
               phase === "preparing" ||
               phase === "signing" ||
               phase === "confirming"
@@ -729,6 +796,8 @@ export function JupiterSwapPanel({
                       : "Confirming…"}
                 </span>
               </>
+            ) : mode === "terminal" ? (
+              `${direction === "buy" ? "Snipe" : "Dump"} ${asset.symbol}`
             ) : (
               `Review & ${direction === "buy" ? "Buy" : "Sell"} ${asset.symbol}`
             )}

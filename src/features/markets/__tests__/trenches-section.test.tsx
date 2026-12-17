@@ -396,9 +396,11 @@ describe("TrenchesSection automatic discovery refresh", () => {
     // Disconnected wallet shows Connect Solana Wallet button
     expect(within(panel).getByRole("button", { name: /Connect Solana Wallet/i })).toBeInTheDocument();
 
-    // Clicking Dump switches to Sell mode without auto-executing
+    // Clicking Dump switches to Sell/Dump mode without auto-executing
     fireEvent.click(within(postGradCard).getByRole("button", { name: /Dump/i }));
-    expect(within(panel).getByText(/Sell POSTG/i)).toBeInTheDocument();
+    const dumpToggle = within(panel).getByRole("button", { name: "DUMP" });
+    expect(dumpToggle).toBeInTheDocument();
+    expect(dumpToggle.className).toContain("bg-rose-500/20");
 
     // 3. Graduated (connected wallet): SNIPE + Get Live Quote shows quote preview without auto-confirming
     mockWalletState = {

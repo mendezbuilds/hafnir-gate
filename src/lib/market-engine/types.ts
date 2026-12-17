@@ -105,6 +105,12 @@ export interface DexPool {
   liquidityUsd: number | null;
   volume24hUsd: number | null;
   priceUsd: number | null;
+  priceChangePct?: {
+    m5: number | null;
+    h1: number | null;
+    h6: number | null;
+    h24: number | null;
+  } | null;
   createdAt: number | null;
   provider: string;
 }

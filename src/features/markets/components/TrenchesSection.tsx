@@ -10,16 +10,13 @@ import {
   Flame,
   Loader2,
   Search,
-  ShieldAlert,
   SlidersHorizontal,
   TrendingDown,
-  X,
   Zap,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, GlassPanel, Input } from "@/components/ui";
-import { JupiterSwapPanel } from "@/features/trading/components/JupiterSwapPanel";
 import {
   type BondingCurveState,
   type DexPool,
@@ -31,7 +28,6 @@ import {
   abbreviateContractAddress,
   formatCompactUsd,
   formatCount,
-  formatDetailUsd as formatUsd,
   formatMarketDataFreshness,
   formatSignedPct,
   formatTrenchesTokenIdentity,
@@ -44,6 +40,7 @@ import {
 } from "../lib/trenches-lifecycle";
 import { MobileTokenDetailSheet } from "./MobileTokenDetailSheet";
 import { MobileTrenchesCard } from "./MobileTrenchesCard";
+import { TokenInspectorTerminal } from "./TokenInspectorTerminal";
 
 interface TrenchesDiscoverResponse {
   spotAssets: SpotAsset[];
@@ -1085,8 +1082,46 @@ export function TrenchesSection({
     view,
   ]);
 
+  const liveInspectedAsset = useMemo(() => {
+    if (!inspectedAsset) return null;
+    const liveMatch =
+      stageBuckets.bonding.find(
+        (a) => a.canonicalId === inspectedAsset.canonicalId,
+      ) ??
+      stageBuckets.graduated.find(
+        (a) => a.canonicalId === inspectedAsset.canonicalId,
+      );
+    if (!liveMatch) return inspectedAsset;
+    return {
+      ...inspectedAsset,
+      ...liveMatch,
+      name:
+        liveMatch.name && liveMatch.name !== "Unknown Token"
+          ? liveMatch.name
+          : inspectedAsset.name,
+      symbol:
+        liveMatch.symbol && liveMatch.symbol !== "UNKNOWN"
+          ? liveMatch.symbol
+          : inspectedAsset.symbol,
+      priceUsd: liveMatch.priceUsd ?? inspectedAsset.priceUsd,
+      marketCapUsd: liveMatch.marketCapUsd ?? inspectedAsset.marketCapUsd ?? null,
+      liquidityUsd: liveMatch.liquidityUsd ?? inspectedAsset.liquidityUsd,
+      volume24hUsd: liveMatch.volume24hUsd ?? inspectedAsset.volume24hUsd,
+      change24hPct: liveMatch.change24hPct ?? inspectedAsset.change24hPct,
+      primaryPoolAddress:
+        liveMatch.primaryPoolAddress ?? inspectedAsset.primaryPoolAddress,
+      bondingCurve: liveMatch.bondingCurve ?? inspectedAsset.bondingCurve,
+      metadata: {
+        ...inspectedAsset.metadata,
+        ...liveMatch.metadata,
+        logoUrl:
+          liveMatch.metadata?.logoUrl ?? inspectedAsset.metadata?.logoUrl ?? null,
+      },
+    };
+  }, [inspectedAsset, stageBuckets.bonding, stageBuckets.graduated]);
+
   const activeAsset =
-    inspectedAsset ??
+    liveInspectedAsset ??
     bondingView.pageItems[0] ??
     graduatedView.pageItems[0] ??
     null;
@@ -1390,7 +1425,7 @@ export function TrenchesSection({
       {/* Main Responsive Workspace: Token Discovery (left) + Contextual Inspector (right on xl+) */}
       <div className="grid grid-cols-1 gap-4 xl:grid-cols-12">
         <div
-          className={`flex flex-col gap-3 ${showSideInspector ? "xl:col-span-8" : "xl:col-span-12"}`}
+          className={`flex flex-col gap-3 ${showSideInspector ? "xl:col-span-7" : "xl:col-span-12"}`}
         >
           {view === "explorer" && inspectedMint ? (
             <GlassPanel padding="md" className="flex flex-col gap-3">
@@ -2113,177 +2148,39 @@ export function TrenchesSection({
           )}
         </div>
 
-        {/* In-Place Token Inspector & Lifecycle-Aware Trading Panel (Desktop) */}
+        {/* In-Place Token Inspector & Full Trading Terminal (Desktop) */}
         {!isMobileViewport && (() => {
           const activeLifecycle = activeAsset
             ? getTrenchesLifecycleInfo(activeAsset)
             : null;
-          const activeCurve = mintDetail?.bondingCurve ?? activeAsset?.bondingCurve ?? null;
           const panelVisibilityClass = inspectorOpen && activeAsset
-            ? "block xl:col-span-4"
+            ? "block xl:col-span-5"
             : showSideInspector
-              ? "hidden xl:block xl:col-span-4"
+              ? "hidden xl:block xl:col-span-5"
               : "hidden";
 
           return (
             <div className={panelVisibilityClass} data-testid="trenches-trading-panel">
-              <GlassPanel padding="md" className="sticky top-20 flex flex-col gap-3">
-                <div className="flex items-center justify-between border-b border-white/[0.06] pb-3">
-                  <div className="flex items-center gap-2">
-                    <h3 className="text-xs font-semibold uppercase tracking-[0.14em] text-[#96aab6]">
-                      Token Inspector &amp; Trade
-                    </h3>
-                    {activeLifecycle ? (
-                      <Badge variant={activeLifecycle.badgeVariant}>
-                        {activeLifecycle.label}
-                      </Badge>
-                    ) : null}
-                  </div>
-                  {inspectorOpen ? (
-                    <button
-                      type="button"
-                      onClick={() => setInspectorOpen(false)}
-                      aria-label="Close token inspector"
-                      className="inline-flex h-6 w-6 items-center justify-center rounded-lg border border-white/[0.08] text-[#96aab6] hover:text-[#f4f8fa] cursor-pointer"
-                    >
-                      <X className="h-3.5 w-3.5" />
-                    </button>
-                  ) : null}
-                </div>
-
+              <GlassPanel
+                padding="md"
+                className="sticky top-20 max-h-[calc(100vh-6rem)] overflow-y-auto pr-2"
+              >
                 {activeAsset && activeLifecycle ? (
-                  <>
-                    <div className="flex items-start justify-between gap-2">
-                      <div className="flex min-w-0 items-center gap-2.5">
-                        <TokenImage
-                          src={activeAsset.metadata?.logoUrl}
-                          alt={activeAsset.symbol}
-                          size="sm"
-                        />
-                        <div className="min-w-0">
-                          <div className="flex items-center gap-1.5">
-                            <span className="text-base font-semibold text-[#f4f8fa]">
-                              {activeAsset.symbol}
-                            </span>
-                            <Badge variant="neutral">
-                              {activeLifecycle.venueLabel}
-                            </Badge>
-                          </div>
-                          <p className="truncate text-xs text-[#8fa3ae]">
-                            {activeAsset.name}
-                          </p>
-                        </div>
-                      </div>
-                      <span className="font-mono text-sm font-semibold text-[#f4f8fa] tabular-nums">
-                        {formatUsd(activeAsset.priceUsd)}
-                      </span>
-                    </div>
-
-                    <p className="font-mono text-[10px] break-all text-[#5e727e]">
-                      {activeAsset.address}
-                    </p>
-
-                    <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5 text-[11px]">
-                      <span className="text-[#8fa3ae]">Execution Route</span>
-                      <span
-                        className={
-                          activeLifecycle.executionSupported
-                            ? "font-medium text-[#84fbe0]"
-                            : "font-medium text-[#f6cb78]"
-                        }
-                      >
-                        {activeLifecycle.routeLabel}
-                      </span>
-                    </div>
-
-                    <div className="grid grid-cols-2 gap-2 font-mono text-xs">
-                      <GlassPanel variant="nested" padding="sm">
-                        <p className="text-[10px] uppercase text-[#5e727e]">
-                          {activeLifecycle.liquidityLabel}
-                        </p>
-                        <p className="mt-0.5 text-[#f4f8fa]">
-                          {formatUsd(activeAsset.liquidityUsd)}
-                        </p>
-                      </GlassPanel>
-                      <GlassPanel variant="nested" padding="sm">
-                        <p className="text-[10px] uppercase text-[#5e727e]">
-                          24h Volume
-                        </p>
-                        <p className="mt-0.5 text-[#f4f8fa]">
-                          {formatUsd(activeAsset.volume24hUsd)}
-                        </p>
-                      </GlassPanel>
-                    </div>
-
-                    {activeCurve && !activeLifecycle.executionSupported ? (
-                      <div className="space-y-1.5 rounded-xl border border-white/[0.06] bg-white/[0.02] p-2.5">
-                        <div className="flex items-center justify-between text-[11px]">
-                          <span className="text-[#8fa3ae]">Bonding Curve Progress</span>
-                          <span className="font-mono text-[#84fbe0]">
-                            {activeCurve.progressPct}%
-                          </span>
-                        </div>
-                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-white/[0.08]">
-                          <div
-                            className="h-full rounded-full bg-[#19e6a2]"
-                            style={{
-                              width: `${Math.min(100, Math.max(0, activeCurve.progressPct))}%`,
-                            }}
-                          />
-                        </div>
-                      </div>
-                    ) : activeAsset.primaryPoolAddress ? (
-                      <div className="flex items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5 font-mono text-[10px]">
-                        <span className="text-[#5e727e]">Migrated Pool</span>
-                        <span className="truncate text-[#d2e2eb]">
-                          {activeAsset.primaryPoolAddress}
-                        </span>
-                      </div>
-                    ) : null}
-
-                    {activeLifecycle.executionSupported ? (
-                      <JupiterSwapPanel
-                        key={`${activeAsset.canonicalId}-${tradeDirection}`}
-                        asset={activeAsset}
-                        isAuthenticated={isAuthenticated}
-                        defaultPriority={priority}
-                        defaultSlippagePct={slippagePct}
-                        initialDirection={tradeDirection}
-                        initialAmount={tradeDirection === "buy" ? buyAmountSol : "0.1"}
-                      />
-                    ) : (
-                      <GlassPanel
-                        variant="nested"
-                        padding="md"
-                        className="flex flex-col gap-2 border border-amber-400/20 bg-amber-500/[0.05]"
-                      >
-                        <div className="flex items-start gap-2">
-                          <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#f6cb78]" />
-                          <div className="space-y-1 text-xs">
-                            <p className="font-semibold text-[#f4f8fa]">
-                              Bonding-Curve Execution Unavailable
-                            </p>
-                            <p className="text-[#96aab6]">
-                              This token is still in the pre-graduation{" "}
-                              <strong className="text-[#d2e2eb]">New</strong>{" "}
-                              bonding-curve stage ({activeLifecycle.venueLabel}).
-                              Direct bonding-curve swaps are not yet supported;
-                              live Jupiter execution unlocks once the token
-                              migrates to a Post-Graduated or Graduated pool.
-                            </p>
-                          </div>
-                        </div>
-                      </GlassPanel>
-                    )}
-
-                    <button
-                      type="button"
-                      onClick={() => onSelectInstrument(activeAsset)}
-                      className="w-full rounded-xl border border-white/[0.1] bg-white/[0.03] px-3 py-2 text-xs text-[#d2e2eb] hover:text-[#f4f8fa] cursor-pointer"
-                    >
-                      Open Full OHLCV Chart &amp; Pools
-                    </button>
-                  </>
+                  <TokenInspectorTerminal
+                    key={activeAsset.canonicalId}
+                    asset={activeAsset}
+                    lifecycle={activeLifecycle}
+                    mintDetail={mintDetail}
+                    isAuthenticated={isAuthenticated}
+                    isWatchlisted={watchlistByCanonical.has(activeAsset.canonicalId)}
+                    tradeDirection={tradeDirection}
+                    priority={priority}
+                    slippagePct={slippagePct}
+                    buyAmountSol={buyAmountSol}
+                    onToggleWatchlist={onToggleWatchlist}
+                    onOpenFullModal={onSelectInstrument}
+                    onClose={() => setInspectorOpen(false)}
+                  />
                 ) : (
                   <p className="py-6 text-xs text-[#5e727e]">
                     Select a token from the list to inspect metrics and trade
@@ -2297,16 +2194,16 @@ export function TrenchesSection({
       </div>
 
       {/* Dedicated Mobile Token Detail & Launchpad Trading Sheet */}
-      {isMobileViewport && mobileDetailOpen && inspectedAsset ? (
+      {isMobileViewport && mobileDetailOpen && activeAsset ? (
         <MobileTokenDetailSheet
-          key={`mobile-sheet-${inspectedAsset.canonicalId}-${tradeDirection}`}
-          asset={inspectedAsset}
+          key={`mobile-sheet-${activeAsset.canonicalId}-${tradeDirection}`}
+          asset={activeAsset}
           initialDirection={tradeDirection}
           defaultPriority={priority}
           defaultSlippagePct={slippagePct}
           defaultBuyAmountSol={buyAmountSol}
           isAuthenticated={isAuthenticated}
-          isWatchlisted={watchlistByCanonical.has(inspectedAsset.canonicalId)}
+          isWatchlisted={watchlistByCanonical.has(activeAsset.canonicalId)}
           onToggleWatchlist={(asset) => onToggleWatchlist(asset)}
           onClose={() => setMobileDetailOpen(false)}
         />

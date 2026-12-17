@@ -385,6 +385,9 @@ export class CoinGeckoOnchainAdapter
       (isRobinhoodWeth9 ? "Wrapped Ether" : "Quote Asset");
 
     const volObj = attrs.volume_usd as Record<string, unknown> | undefined;
+    const changeObj = attrs.price_change_percentage as
+      | Record<string, unknown>
+      | undefined;
 
     return {
       network,
@@ -416,6 +419,14 @@ export class CoinGeckoOnchainAdapter
       liquidityUsd: parseFinite(attrs.reserve_in_usd),
       volume24hUsd: parseFinite(volObj?.h24),
       priceUsd: parseFinite(attrs.base_token_price_usd),
+      priceChangePct: changeObj
+        ? {
+            m5: parseFinite(changeObj.m5),
+            h1: parseFinite(changeObj.h1),
+            h6: parseFinite(changeObj.h6),
+            h24: parseFinite(changeObj.h24),
+          }
+        : null,
       createdAt: parseIsoTimestamp(attrs.pool_created_at),
       provider: providerName,
     };
