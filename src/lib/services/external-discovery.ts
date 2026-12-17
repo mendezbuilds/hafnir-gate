@@ -23,6 +23,7 @@ import {
 } from "@/lib/market-engine";
 import {
   fetchSolanaTokenActivityBatch,
+  recordTokenActivitySnapshot,
   resetBondingActivityCacheForTests,
 } from "@/lib/services/bonding-activity-engine";
 import {
@@ -501,6 +502,27 @@ async function executePoolsMultiRefresh(params: {
     }
 
     backoffMap.delete(poolAddr);
+    if (
+      network === "solana" &&
+      (match.buys24h != null ||
+        match.sells24h != null ||
+        match.volume24hUsd != null)
+    ) {
+      const addr = candidate.addressNormalized ?? candidate.address;
+      recordTokenActivitySnapshot(`solana:${addr}`, {
+        address: addr,
+        priceUsd: match.priceUsd ?? null,
+        marketCapUsd: match.marketCapUsd ?? null,
+        liquidityUsd: match.liquidityUsd ?? null,
+        volume24hUsd: match.volume24hUsd ?? null,
+        change24hPct: match.change24hPct ?? null,
+        buys24h: match.buys24h ?? null,
+        sells24h: match.sells24h ?? null,
+        primaryPoolAddress: match.primaryPoolAddress ?? poolAddr,
+        logoUrl: match.metadata?.logoUrl ?? null,
+        observedAtMs: effectiveNowMs,
+      });
+    }
     updates.push({
       addressNormalized: candidate.addressNormalized ?? candidate.address,
       priceUsd: match.priceUsd,
@@ -1644,8 +1666,33 @@ export async function discoverMultiDexGraduatedPoolsBatch(options?: {
           authoritativeGraduation: true,
           primaryPoolAddress: primary.primaryPoolAddress,
           providerSource: providerName,
+          tokenCreatedAt:
+            primary.createdAt &&
+            Number.isFinite(primary.createdAt) &&
+            primary.createdAt > 0
+              ? new Date(primary.createdAt)
+              : null,
           observedAt,
         });
+        if (
+          primary.buys24h != null ||
+          primary.sells24h != null ||
+          primary.volume24hUsd != null
+        ) {
+          recordTokenActivitySnapshot(primary.canonicalId, {
+            address: primary.address,
+            priceUsd: primary.priceUsd ?? null,
+            marketCapUsd: primary.marketCapUsd ?? null,
+            liquidityUsd: primary.liquidityUsd ?? null,
+            volume24hUsd: primary.volume24hUsd ?? null,
+            change24hPct: primary.change24hPct ?? null,
+            buys24h: primary.buys24h ?? null,
+            sells24h: primary.sells24h ?? null,
+            primaryPoolAddress: primary.primaryPoolAddress ?? null,
+            logoUrl: primary.metadata?.logoUrl ?? null,
+            observedAtMs: observedAt.getTime(),
+          });
+        }
         syncedAssets += 1;
 
         for (const pool of pools) {

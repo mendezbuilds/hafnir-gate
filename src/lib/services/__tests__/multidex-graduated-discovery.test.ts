@@ -214,4 +214,77 @@ describe("Multi-DEX Graduated Discovery", () => {
     expect(buckets.graduated).toHaveLength(1);
     expect(buckets.bonding).toHaveLength(0);
   });
+
+  it("merges HAFNIR-tracked graduations and external Raydium/Meteora/Orca/PumpSwap tokens while preserving earliest createdAt", () => {
+    const originalLaunchMs = 1_770_000_000_000;
+    const laterPoolCreatedMs = 1_770_005_000_000;
+
+    const hafnirGraduated = makeSpotPool({
+      canonicalId: `solana:${SOL_MINT_RAY}`,
+      address: SOL_MINT_RAY,
+      symbol: "HAFGRAD",
+      dexId: "pumpswap",
+      primaryPoolAddress: POOL_RAY_1,
+      origin: "pumpfun",
+      graduated: true,
+      createdAt: originalLaunchMs,
+      updatedAt: 1_770_005_100_000,
+    });
+
+    const duplicateExternalDiscovery = makeSpotPool({
+      canonicalId: `solana:${SOL_MINT_RAY}`,
+      address: SOL_MINT_RAY,
+      symbol: "HAFGRAD",
+      dexId: "pumpswap",
+      primaryPoolAddress: POOL_RAY_1,
+      origin: "raydium",
+      graduated: true,
+      createdAt: laterPoolCreatedMs,
+      updatedAt: 1_770_006_000_000,
+      buys24h: 420,
+      sells24h: 190,
+    });
+
+    const externalRaydium = makeSpotPool({
+      canonicalId: `solana:${SOL_MINT_MET}`,
+      address: SOL_MINT_MET,
+      symbol: "EXTRAY",
+      dexId: "raydium",
+      primaryPoolAddress: POOL_MET_1,
+      origin: "raydium",
+      graduated: true,
+      createdAt: 1_769_500_000_000,
+      updatedAt: 1_770_006_000_000,
+    });
+
+    const externalOrca = makeSpotPool({
+      canonicalId: `solana:${SOL_MINT_ORCA}`,
+      address: SOL_MINT_ORCA,
+      symbol: "EXTORCA",
+      dexId: "orca",
+      primaryPoolAddress: POOL_ORCA_1,
+      origin: "unknown",
+      graduated: true,
+      createdAt: 1_769_800_000_000,
+      updatedAt: 1_770_006_000_000,
+    });
+
+    const buckets = partitionTrenchesStageBuckets({
+      catalogGraduatedAssets: [hafnirGraduated],
+      discoverAssets: [
+        duplicateExternalDiscovery,
+        externalRaydium,
+        externalOrca,
+      ],
+    });
+
+    expect(buckets.graduated).toHaveLength(3);
+    const mergedHaf = buckets.graduated.find((a) => a.symbol === "HAFGRAD");
+    expect(mergedHaf?.createdAt).toBe(originalLaunchMs);
+    expect(mergedHaf?.buys24h).toBe(420);
+    expect(mergedHaf?.sells24h).toBe(190);
+    expect(buckets.graduated.map((a) => a.symbol)).toEqual(
+      expect.arrayContaining(["HAFGRAD", "EXTRAY", "EXTORCA"]),
+    );
+  });
 });

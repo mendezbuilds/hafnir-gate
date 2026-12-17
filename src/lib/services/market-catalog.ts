@@ -1151,6 +1151,7 @@ export async function listGraduatedRefreshCandidates(options?: {
   const db = getDb();
   const network = options?.network ?? "solana";
   const limit = Math.max(1, Math.min(options?.limit ?? 120, 200));
+  const recentCutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
 
   return db
     .select()
@@ -1161,6 +1162,11 @@ export async function listGraduatedRefreshCandidates(options?: {
         eq(marketAsset.network, network),
         eq(marketAsset.graduated, true),
         isNotNull(marketAsset.primaryPoolAddress),
+        or(
+          sql`${marketAsset.firstDiscoveredAt} >= ${recentCutoff.toISOString()}::timestamp`,
+          sql`${marketAsset.volume24hUsd} > 0`,
+          sql`${marketAsset.liquidityUsd} >= 5000`,
+        ),
       ),
     )
     .orderBy(

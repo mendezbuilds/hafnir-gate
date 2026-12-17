@@ -61,9 +61,28 @@ function mergeSpotAsset(
   const resolvedDexId = primary.dexId ?? secondary.dexId;
   const isCurve = isBondingCurveDexId(resolvedDexId);
 
+  const resolvedCreatedAt =
+    existing.createdAt &&
+    Number.isFinite(existing.createdAt) &&
+    existing.createdAt > 0 &&
+    incoming.createdAt &&
+    Number.isFinite(incoming.createdAt) &&
+    incoming.createdAt > 0
+      ? Math.min(existing.createdAt, incoming.createdAt)
+      : existing.createdAt &&
+          Number.isFinite(existing.createdAt) &&
+          existing.createdAt > 0
+        ? existing.createdAt
+        : incoming.createdAt &&
+            Number.isFinite(incoming.createdAt) &&
+            incoming.createdAt > 0
+          ? incoming.createdAt
+          : undefined;
+
   return {
     ...secondary,
     ...primary,
+    createdAt: resolvedCreatedAt,
     name:
       primary.name && primary.name !== "Unknown Token"
         ? primary.name

@@ -1327,10 +1327,10 @@ export function TrenchesSection({
                             isAuthenticated={isAuthenticated}
                             isWatchlisted={saved}
                             discoveredAtMs={
+                              asset.createdAt ??
                               catalogDiscoveredAtByCanonical.get(
                                 asset.canonicalId,
                               ) ??
-                              asset.createdAt ??
                               asset.updatedAt
                             }
                             onInspect={(target) => openTokenInspector(target)}
@@ -1453,8 +1453,8 @@ export function TrenchesSection({
                 const saved = watchlistByCanonical.has(asset.canonicalId);
                 const selected = activeAsset?.canonicalId === asset.canonicalId;
                 const discoveredAtMs =
-                  catalogDiscoveredAtByCanonical.get(asset.canonicalId) ??
                   asset.createdAt ??
+                  catalogDiscoveredAtByCanonical.get(asset.canonicalId) ??
                   asset.updatedAt;
                 const freshness = formatMarketDataFreshness(asset.updatedAt);
                 const curveProgress =
