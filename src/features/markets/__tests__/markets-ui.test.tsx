@@ -1,3 +1,16 @@
+const { mockRouterPush } = vi.hoisted(() => ({
+  mockRouterPush: vi.fn(),
+}));
+
+vi.mock("next/navigation", () => ({
+  useRouter: () => ({
+    push: mockRouterPush,
+    replace: vi.fn(),
+    refresh: vi.fn(),
+    prefetch: vi.fn(),
+  }),
+}));
+
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -152,6 +165,12 @@ describe("MarketsDiscoveryClient (Spots only)", () => {
     ).toBeInTheDocument();
     expect(fetchSpy.mock.calls[0]?.[0]).toContain("kind=spot");
     expect(fetchSpy.mock.calls[0]?.[0]).toContain("graduatedOnly=true");
+
+    // Clicking a Spot token navigates directly to the Spots Trading Terminal
+    fireEvent.click(screen.getAllByText("JUP")[0]!);
+    expect(mockRouterPush).toHaveBeenCalledWith(
+      "/trade?ecosystem=solana&token=JupMint",
+    );
   });
 
   it("strictly excludes pumpfun, pump-fun, meteora_dbc, unknown graduation status, and missing bonding-curve metadata from Spots", () => {

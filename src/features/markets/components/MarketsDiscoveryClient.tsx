@@ -5,9 +5,11 @@ import {
   AlertCircle,
   Bookmark,
   BookmarkCheck,
+  Info,
   Loader2,
   Search,
 } from "lucide-react";
+import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { TokenImage } from "@/components/brand/TokenImage";
 import { NetworkUnavailableNotice } from "@/components/layout/NetworkUnavailableNotice";
@@ -63,6 +65,7 @@ export function MarketsDiscoveryClient({
   isAuthenticated,
   initialWatchlist,
 }: MarketsDiscoveryClientProps) {
+  const router = useRouter();
   const queryClient = useQueryClient();
   const {
     activeNetwork,
@@ -219,6 +222,12 @@ export function MarketsDiscoveryClient({
     setSpotPage(1);
   };
 
+  const openSpotTerminal = (asset: SpotAsset) => {
+    router.push(
+      `/trade?ecosystem=${encodeURIComponent(asset.network)}&token=${encodeURIComponent(asset.address)}`,
+    );
+  };
+
   return (
     <PageContainer className="gap-4">
       <GlassPanel
@@ -348,8 +357,8 @@ export function MarketsDiscoveryClient({
                     return (
                       <div
                         key={`m-${asset.canonicalId}`}
-                        onClick={() => setSelectedInstrument(asset)}
-                        className="flex flex-col gap-2 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 cursor-pointer"
+                        onClick={() => openSpotTerminal(asset)}
+                        className="flex flex-col gap-2 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 cursor-pointer transition-colors hover:border-[#19e6a2]/35"
                       >
                         <div className="flex items-start justify-between gap-2">
                           <div className="flex min-w-0 items-center gap-2.5">
@@ -396,23 +405,36 @@ export function MarketsDiscoveryClient({
                         <div className="flex items-center justify-between border-t border-white/[0.06] pt-2 font-mono text-[11px] text-[#96aab6]">
                           <span>Liq {formatUsd(asset.liquidityUsd)}</span>
                           <span>Vol {formatUsd(asset.volume24hUsd)}</span>
-                          {isAuthenticated ? (
+                          <div className="flex items-center gap-1.5">
                             <button
                               type="button"
                               onClick={(e) => {
                                 e.stopPropagation();
-                                toggleWatchlistMutation.mutate(asset);
+                                setSelectedInstrument(asset);
                               }}
-                              aria-label={`Toggle watchlist for ${asset.symbol}`}
-                              className="inline-flex h-6 w-6 items-center justify-center rounded border border-white/[0.1]"
+                              aria-label={`Inspect ${asset.symbol} details`}
+                              className="inline-flex h-6 w-6 items-center justify-center rounded border border-white/[0.1] text-[#96aab6] hover:text-[#84fbe0]"
                             >
-                              {saved ? (
-                                <BookmarkCheck className="h-3 w-3 text-[#19e6a2]" />
-                              ) : (
-                                <Bookmark className="h-3 w-3" />
-                              )}
+                              <Info className="h-3 w-3" />
                             </button>
-                          ) : null}
+                            {isAuthenticated ? (
+                              <button
+                                type="button"
+                                onClick={(e) => {
+                                  e.stopPropagation();
+                                  toggleWatchlistMutation.mutate(asset);
+                                }}
+                                aria-label={`Toggle watchlist for ${asset.symbol}`}
+                                className="inline-flex h-6 w-6 items-center justify-center rounded border border-white/[0.1]"
+                              >
+                                {saved ? (
+                                  <BookmarkCheck className="h-3 w-3 text-[#19e6a2]" />
+                                ) : (
+                                  <Bookmark className="h-3 w-3" />
+                                )}
+                              </button>
+                            ) : null}
+                          </div>
                         </div>
                       </div>
                     );
@@ -439,7 +461,7 @@ export function MarketsDiscoveryClient({
                         return (
                           <tr
                             key={asset.canonicalId}
-                            onClick={() => setSelectedInstrument(asset)}
+                            onClick={() => openSpotTerminal(asset)}
                             className="cursor-pointer transition-colors hover:bg-white/[0.03]"
                           >
                             <td className="py-3 pr-4">
@@ -497,24 +519,32 @@ export function MarketsDiscoveryClient({
                               className="py-3 text-right"
                               onClick={(e) => e.stopPropagation()}
                             >
-                              {isAuthenticated ? (
+                              <div className="inline-flex items-center justify-end gap-1.5">
                                 <button
                                   type="button"
-                                  onClick={() =>
-                                    toggleWatchlistMutation.mutate(asset)
-                                  }
-                                  aria-label={`Toggle watchlist for ${asset.symbol}`}
-                                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.03] text-[#96aab6] hover:text-[#19e6a2] cursor-pointer"
+                                  onClick={() => setSelectedInstrument(asset)}
+                                  aria-label={`Inspect ${asset.symbol} details`}
+                                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.03] text-[#96aab6] hover:text-[#84fbe0] cursor-pointer"
                                 >
-                                  {saved ? (
-                                    <BookmarkCheck className="h-3.5 w-3.5 text-[#19e6a2]" />
-                                  ) : (
-                                    <Bookmark className="h-3.5 w-3.5" />
-                                  )}
+                                  <Info className="h-3.5 w-3.5" />
                                 </button>
-                              ) : (
-                                <span className="text-[#5e727e]">—</span>
-                              )}
+                                {isAuthenticated ? (
+                                  <button
+                                    type="button"
+                                    onClick={() =>
+                                      toggleWatchlistMutation.mutate(asset)
+                                    }
+                                    aria-label={`Toggle watchlist for ${asset.symbol}`}
+                                    className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.1] bg-white/[0.03] text-[#96aab6] hover:text-[#19e6a2] cursor-pointer"
+                                  >
+                                    {saved ? (
+                                      <BookmarkCheck className="h-3.5 w-3.5 text-[#19e6a2]" />
+                                    ) : (
+                                      <Bookmark className="h-3.5 w-3.5" />
+                                    )}
+                                  </button>
+                                ) : null}
+                              </div>
                             </td>
                           </tr>
                         );

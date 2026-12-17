@@ -127,9 +127,28 @@ export function MultiChainTradeTerminal({
     );
   }, [data?.spotAssets, normalizedInitialToken]);
 
+  const deepLinkNetwork =
+    ecosystem === "solana" || ecosystem === "robinhood" ? ecosystem : "solana";
+
   const { data: deepLinkedData } = useQuery<DiscoverResponse>({
     queryKey: ["trade-market-deeplink", ecosystem, initialTokenAddress],
     queryFn: async () => {
+      // 1. Try direct catalog lookup by (network, address) first so any graduated/cataloged token loads reliably
+      if (initialTokenAddress) {
+        try {
+          const catRes = await fetch(
+            `/api/markets/catalog/${encodeURIComponent(deepLinkNetwork)}/${encodeURIComponent(initialTokenAddress)}`,
+          );
+          if (catRes.ok) {
+            const catJson = (await catRes.json()) as { asset?: SpotAsset };
+            if (catJson.asset) {
+              return { spotAssets: [catJson.asset] };
+            }
+          }
+        } catch {
+          // fall through to discover search
+        }
+      }
       const res = await fetch(
         `/api/markets/discover?ecosystem=${encodeURIComponent(ecosystem)}&kind=spot&q=${encodeURIComponent(initialTokenAddress!)}&limit=10`,
       );
@@ -181,7 +200,10 @@ export function MultiChainTradeTerminal({
     refetchOnWindowFocus: false,
   });
 
-  const availablePools = assetDetail?.pools ?? [];
+  const availablePools = useMemo(
+    () => assetDetail?.pools ?? [],
+    [assetDetail?.pools],
+  );
   const activePool =
     availablePools.find((p) => p.poolAddress === selectedPoolOverride) ??
     assetDetail?.primaryPool ??
@@ -189,6 +211,17 @@ export function MultiChainTradeTerminal({
     null;
   const activePoolAddress =
     activePool?.poolAddress ?? activeSpot?.primaryPoolAddress ?? null;
+
+  const activeQuoteSymbol =
+    activePool?.quoteAsset.symbol ??
+    (activeSpot?.network === "solana" ? "SOL" : "ETH");
+  const activePairLabel = activeInstrument
+    ? activeInstrument.kind === "spot"
+      ? activePool
+        ? `${activePool.baseAsset.symbol}/${activePool.quoteAsset.symbol}`
+        : `${activeInstrument.symbol}/${activeQuoteSymbol}`
+      : `${activeInstrument.symbol}-PERP`
+    : null;
 
   const { data: terminalData, isLoading: loadingTerminal } =
     useQuery<SolanaTokenTerminalData>({
@@ -338,6 +371,8 @@ export function MultiChainTradeTerminal({
             asset={activeInstrument}
             isAuthenticated={isAuthenticated}
             supportedQuoteAssets={supportedQuoteAssets}
+            activePairLabel={activePairLabel ?? undefined}
+            activeQuoteSymbol={activeQuoteSymbol}
           />
         );
       }
@@ -618,9 +653,7 @@ export function MultiChainTradeTerminal({
                   <div className="min-w-0">
                     <div className="flex items-center gap-1.5">
                       <span className="truncate text-sm font-bold text-[#f4f8fa]">
-                        {activeInstrument.kind === "spot"
-                          ? `${activeInstrument.symbol} / USD`
-                          : `${activeInstrument.symbol}-PERP`}
+                        {activePairLabel}
                       </span>
                       <ChevronDown
                         className={`h-3.5 w-3.5 text-[#84fbe0] transition-transform ${
@@ -692,9 +725,7 @@ export function MultiChainTradeTerminal({
                     <div>
                       <div className="flex items-center gap-2">
                         <h2 className="text-lg font-bold tracking-tight text-[#f4f8fa]">
-                          {activeInstrument.kind === "spot"
-                            ? `${activeInstrument.symbol} / USD`
-                            : `${activeInstrument.symbol}-PERP`}
+                          {activePairLabel}
                         </h2>
                         <Badge
                           variant={
@@ -738,6 +769,30 @@ export function MultiChainTradeTerminal({
                   </div>
                 </div>
                 {renderMarketStats()}
+                {availablePools.length > 1 ? (
+                  <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                    <span className="font-mono text-[10px] uppercase tracking-wider text-[#5e727e]">
+                      Pairs:
+                    </span>
+                    {availablePools.slice(0, 6).map((p) => {
+                      const isSelected = p.poolAddress === activePoolAddress;
+                      return (
+                        <button
+                          key={p.poolAddress}
+                          type="button"
+                          onClick={() => setSelectedPoolOverride(p.poolAddress)}
+                          className={`rounded-lg border px-2.5 py-1 font-mono text-[11px] transition-colors cursor-pointer ${
+                            isSelected
+                              ? "border-[#19e6a2]/45 bg-[#19e6a2]/16 text-[#84fbe0]"
+                              : "border-white/[0.08] bg-white/[0.02] text-[#96aab6] hover:text-[#f4f8fa]"
+                          }`}
+                        >
+                          {p.baseAsset.symbol}/{p.quoteAsset.symbol} · {p.dexId}
+                        </button>
+                      );
+                    })}
+                  </div>
+                ) : null}
               </GlassPanel>
             ) : null}
 

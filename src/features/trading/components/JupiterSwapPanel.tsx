@@ -40,6 +40,8 @@ interface JupiterSwapPanelProps {
   initialAmount?: string;
   mode?: "default" | "terminal";
   supportedQuoteAssets?: Array<"SOL" | "USDC">;
+  activePairLabel?: string;
+  activeQuoteSymbol?: string;
 }
 
 interface PendingTradeState {
@@ -101,6 +103,8 @@ export function JupiterSwapPanel({
   initialAmount = "0.1",
   mode = "default",
   supportedQuoteAssets = ["SOL"],
+  activePairLabel,
+  activeQuoteSymbol,
 }: JupiterSwapPanelProps) {
   const queryClient = useQueryClient();
   const { connection } = useConnection();
@@ -771,7 +775,16 @@ export function JupiterSwapPanel({
           </Badge>
         </div>
         <div className="flex items-center gap-2">
-          {supportedQuoteAssets.length > 0 ? (
+          {activePairLabel ? (
+            <span className="rounded-md border border-[#19e6a2]/35 bg-[#19e6a2]/12 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#84fbe0]">
+              {activePairLabel}
+            </span>
+          ) : null}
+          {activeQuoteSymbol ? (
+            <span className="rounded-md border border-white/[0.1] bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-[#cfdce3]">
+              Quote: {activeQuoteSymbol}
+            </span>
+          ) : supportedQuoteAssets.length > 0 ? (
             <span className="rounded-md border border-white/[0.1] bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-[#cfdce3]">
               Quote: {supportedQuoteAssets.join(" / ")}
             </span>

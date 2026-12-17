@@ -211,6 +211,7 @@ export function MarketDetailModal({
             {spot ? (
               <Link
                 href={`/trade?ecosystem=${encodeURIComponent(spot.network)}&token=${encodeURIComponent(spot.address)}`}
+                onClick={onClose}
                 className="inline-flex items-center gap-1.5 rounded-xl border border-[#19e6a2]/45 bg-[#19e6a2]/16 px-3 py-1.5 text-xs font-semibold text-[#84fbe0] transition-colors hover:bg-[#19e6a2]/25"
               >
                 <span>Trade in Spots</span>
