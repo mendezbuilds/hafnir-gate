@@ -1,4 +1,5 @@
 import crypto from "node:crypto";
+import bs58 from "bs58";
 import { Connection, PublicKey, clusterApiUrl } from "@solana/web3.js";
 import { getAddress, isAddress, parseAbi, zeroAddress } from "viem";
 import { z } from "zod";
@@ -8,6 +9,7 @@ import {
   computePumpFunBondingCurveLiquidityUsd,
   computePumpFunBondingCurveMarketCapUsd,
   computePumpFunBondingCurvePriceUsd,
+  derivePumpFunBondingCurvePda,
   isBondingCurveDexId,
   isConfirmedGraduatedSpotAsset,
   isListedSpotDexId,
@@ -32,6 +34,10 @@ import {
   type RateLimitExecutor,
 } from "@/lib/services/rate-limit/distributed";
 import {
+  PUMP_FUN_BUY_DISCRIMINATOR,
+  PUMP_FUN_SELL_DISCRIMINATOR,
+} from "./helius-webhook-adapter";
+import {
   batchUpdateGraduatedMarketMetrics,
   batchUpdatePumpFunCurveEnrichment,
   classifyOriginFromDexOrProgram,
@@ -42,6 +48,7 @@ import {
   listGraduatedRefreshCandidates,
   listPumpFunCurveEnrichmentCandidates,
   recordIngestionEvent,
+  recordPersistentTradeMetrics,
   recordPumpFunCurveAttemptFailures,
   upsertMarketAsset,
   upsertMarketPool,
@@ -530,6 +537,8 @@ async function executePoolsMultiRefresh(params: {
       volume24hUsd: match.volume24hUsd,
       liquidityUsd: match.liquidityUsd,
       change24hPct: match.change24hPct,
+      buys24h: match.buys24h ?? null,
+      sells24h: match.sells24h ?? null,
       providerSource: refreshed.providerName ?? match.provider,
       observedAt,
     });
@@ -859,6 +868,7 @@ export async function enrichUngraduatedPumpFunCurves(options?: {
       if (decodedCurves.length === 0) return 0;
 
       const updates: PumpFunCurveEnrichmentUpdate[] = [];
+      const changedActiveCurves: Array<{ address: string; pda: string }> = [];
       for (const entry of decodedCurves) {
         const existing = byAddress.get(entry.address);
         if (!existing) continue;
@@ -883,6 +893,20 @@ export async function enrichUngraduatedPumpFunCurves(options?: {
           tokenDecimals: existing.decimals ?? 6,
           complete: entry.decoded.complete,
         });
+
+        if (
+          !entry.decoded.complete &&
+          entry.decoded.progressPct > 0 &&
+          existing.bondingCurveProgressPct !== entry.decoded.progressPct
+        ) {
+          const pda = await derivePumpFunBondingCurvePda(
+            new PublicKey(entry.address),
+          );
+          changedActiveCurves.push({
+            address: existing.addressNormalized ?? existing.address,
+            pda: pda.toBase58(),
+          });
+        }
 
         updates.push({
           addressNormalized: existing.addressNormalized ?? existing.address,
@@ -937,6 +961,149 @@ export async function enrichUngraduatedPumpFunCurves(options?: {
           }
           if (milestoneTasks.length > 0) {
             await Promise.all(milestoneTasks);
+          }
+        }
+      }
+
+      const rpcConnection =
+        options?.connection ??
+        (process.env.SOLANA_RPC_URL
+          ? new Connection(process.env.SOLANA_RPC_URL, "confirmed")
+          : null);
+
+      if (
+        process.env.DATABASE_URL &&
+        changedActiveCurves.length > 0 &&
+        rpcConnection &&
+        typeof rpcConnection.getSignaturesForAddress === "function" &&
+        typeof rpcConnection.getParsedTransactions === "function" &&
+        typeof recordIngestionEvent === "function"
+      ) {
+        const tradeBackfillGate = await checkDistributedRateLimit({
+          scope: "pumpfun_trade_backfill",
+          identifier: "solana",
+          maxRequests: 1,
+          windowMs: 15_000,
+          nowMs: effectiveNowMs,
+          dbOverride: options?.dbOverride,
+          allowTestFallback: true,
+        }).catch(() => ({ allowed: false }));
+
+        if (tradeBackfillGate.allowed) {
+          for (const target of changedActiveCurves.slice(0, 2)) {
+            try {
+              const sigInfos = await rpcConnection.getSignaturesForAddress(
+                new PublicKey(target.pda),
+                { limit: 10 },
+              );
+              const sigs = sigInfos
+                .filter((s) => !s.err && Boolean(s.signature))
+                .map((s) => s.signature);
+              if (sigs.length === 0) continue;
+
+              const parsedTxs = await rpcConnection.getParsedTransactions(sigs, {
+                maxSupportedTransactionVersion: 0,
+              });
+              const pumpProgramStr = PUMP_FUN_PROGRAM_ID.toBase58();
+
+              for (let idx = 0; idx < parsedTxs.length; idx++) {
+                const ptx = parsedTxs[idx];
+                const sig = sigs[idx];
+                if (!ptx || !sig || ptx.meta?.err) continue;
+
+                const msg = ptx.transaction.message;
+                const accountKeys = msg.accountKeys.map((k: unknown) =>
+                  typeof k === "string"
+                    ? k
+                    : typeof k === "object" && k !== null && "pubkey" in k
+                      ? String((k as { pubkey: unknown }).pubkey)
+                      : String(k),
+                );
+                const allIxs: Array<{ programId: string; data: string }> = [];
+                for (const ix of msg.instructions) {
+                  const progId =
+                    "programId" in ix ? String(ix.programId) : "";
+                  const data = "data" in ix ? String(ix.data) : "";
+                  if (progId && data) allIxs.push({ programId: progId, data });
+                }
+                for (const inner of ptx.meta?.innerInstructions ?? []) {
+                  for (const ix of inner.instructions) {
+                    const progId =
+                      "programId" in ix ? String(ix.programId) : "";
+                    const data = "data" in ix ? String(ix.data) : "";
+                    if (progId && data) allIxs.push({ programId: progId, data });
+                  }
+                }
+
+                let side: "buy" | "sell" | null = null;
+                for (const ix of allIxs) {
+                  if (ix.programId !== pumpProgramStr) continue;
+                  try {
+                    const raw = bs58.decode(ix.data);
+                    if (
+                      raw.length >= 8 &&
+                      PUMP_FUN_BUY_DISCRIMINATOR.every((b, i) => raw[i] === b)
+                    ) {
+                      side = "buy";
+                      break;
+                    }
+                    if (
+                      raw.length >= 8 &&
+                      PUMP_FUN_SELL_DISCRIMINATOR.every((b, i) => raw[i] === b)
+                    ) {
+                      side = "sell";
+                      break;
+                    }
+                  } catch {
+                    // Ignore malformed instruction data
+                  }
+                }
+                if (!side) continue;
+
+                const pdaIdx = accountKeys.indexOf(target.pda);
+                let solAmount: number | null = null;
+                if (
+                  pdaIdx >= 0 &&
+                  ptx.meta?.preBalances?.[pdaIdx] !== undefined &&
+                  ptx.meta?.postBalances?.[pdaIdx] !== undefined
+                ) {
+                  const deltaLamports = Math.abs(
+                    Number(ptx.meta.postBalances[pdaIdx]) -
+                      Number(ptx.meta.preBalances[pdaIdx]),
+                  );
+                  if (deltaLamports > 0) {
+                    solAmount = deltaLamports / 1_000_000_000;
+                  }
+                }
+
+                const volumeUsd =
+                  solAmount !== null && solUsdPrice !== null
+                    ? solAmount * solUsdPrice
+                    : null;
+                const txTime =
+                  typeof ptx.blockTime === "number" && ptx.blockTime > 0
+                    ? new Date(ptx.blockTime * 1000)
+                    : observedAt;
+                const eventId = `rpc:${sig}:token_trade:${target.address}:${side}`;
+                const recorded = await recordIngestionEvent({
+                  eventKey: eventId,
+                  network: "solana",
+                  source: `helius_trade:${side}:${target.address}`,
+                  txSignature: sig,
+                  eventTimestamp: txTime,
+                }).catch(() => ({ accepted: false }));
+
+                if (recorded.accepted) {
+                  await recordPersistentTradeMetrics({
+                    address: target.address,
+                    volumeUsd,
+                    observedAt: txTime,
+                  }).catch(() => undefined);
+                }
+              }
+            } catch {
+              // Non-fatal per-curve trade backfill
+            }
           }
         }
       }
@@ -1037,6 +1204,8 @@ export async function refreshBondingActivityBatch(options?: {
           volume24hUsd: snap.volume24hUsd,
           liquidityUsd: snap.liquidityUsd,
           change24hPct: snap.change24hPct,
+          buys24h: snap.buys24h ?? null,
+          sells24h: snap.sells24h ?? null,
           providerSource: "DexScreener (Solana)",
           observedAt,
         });

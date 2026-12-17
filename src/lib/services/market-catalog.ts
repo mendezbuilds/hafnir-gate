@@ -1084,34 +1084,7 @@ export async function listLiveMarketAssetUpdatesSince(params: {
 
   if (rows.length === 0) return [];
 
-  const cutoff24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
-  const tradeCounts = new Map<string, { buys: number; sells: number }>();
-
-  try {
-    const aggResult = await db.execute(sql`
-      SELECT
-        split_part(source, ':', 3) AS mint,
-        split_part(source, ':', 2) AS side,
-        COUNT(*)::int AS cnt
-      FROM ingestion_event
-      WHERE network = 'solana'
-        AND source LIKE 'helius_trade:%'
-        AND event_timestamp >= ${cutoff24h.toISOString()}::timestamp
-      GROUP BY 1, 2
-    `);
-    const aggRows =
-      (aggResult as { rows?: Array<{ mint?: string; side?: string; cnt?: number }> })
-        ?.rows ?? [];
-    for (const r of aggRows) {
-      if (!r.mint) continue;
-      const entry = tradeCounts.get(r.mint) ?? { buys: 0, sells: 0 };
-      if (r.side === "buy") entry.buys += Number(r.cnt ?? 0);
-      if (r.side === "sell") entry.sells += Number(r.cnt ?? 0);
-      tradeCounts.set(r.mint, entry);
-    }
-  } catch {
-    // Non-fatal: return asset metrics even if trade-count aggregation fails
-  }
+  const tradeCounts = await listRecentTradeCounts24h();
 
   return rows.map((r) => {
     const counts = tradeCounts.get(r.addressNormalized);
@@ -1248,6 +1221,8 @@ export interface GraduatedMarketMetricsUpdate {
   volume24hUsd: number | null;
   liquidityUsd: number | null;
   change24hPct: number | null;
+  buys24h?: number | null;
+  sells24h?: number | null;
   providerSource: string;
   observedAt: Date;
 }
@@ -1347,6 +1322,38 @@ export async function batchUpdateGraduatedMarketMetrics(
   `);
 
   const rowCount = (result as { rowCount?: number } | null)?.rowCount;
+
+  if (network === "solana") {
+    const txnSnapshots = uniqueEntries.filter(
+      (e) =>
+        (e.buys24h !== null && e.buys24h !== undefined && Number.isFinite(e.buys24h)) ||
+        (e.sells24h !== null && e.sells24h !== undefined && Number.isFinite(e.sells24h)),
+    );
+    if (txnSnapshots.length > 0) {
+      try {
+        const snapValues = sql.join(
+          txnSnapshots.map((e) => {
+            const buys = Math.max(0, Math.trunc(e.buys24h ?? 0));
+            const sells = Math.max(0, Math.trunc(e.sells24h ?? 0));
+            const eventId = `dex_txns_24h:solana:${e.addressNormalized}`;
+            const source = `dex_txns_24h:${e.addressNormalized}:${buys}:${sells}`;
+            return sql`(${eventId}::text, ${eventId}::text, 'solana'::text, ${source}::text, ${e.observedAt.toISOString()}::timestamp)`;
+          }),
+          sql`, `,
+        );
+        await db.execute(sql`
+          INSERT INTO ingestion_event (id, event_key, network, source, event_timestamp)
+          VALUES ${snapValues}
+          ON CONFLICT (event_key) DO UPDATE SET
+            source = EXCLUDED.source,
+            event_timestamp = EXCLUDED.event_timestamp
+        `);
+      } catch {
+        // Non-fatal: market_asset metrics were already persisted above
+      }
+    }
+  }
+
   return typeof rowCount === "number" ? rowCount : uniqueEntries.length;
 }
 
@@ -1362,17 +1369,39 @@ export async function listRecentTradeCounts24h(): Promise<
   const db = getDb();
   const cutoff24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
   try {
-    const aggResult = await db.execute(sql`
-      SELECT
-        split_part(source, ':', 3) AS mint,
-        split_part(source, ':', 2) AS side,
-        COUNT(*)::int AS cnt
-      FROM ingestion_event
-      WHERE network = 'solana'
-        AND source LIKE 'helius_trade:%'
-        AND event_timestamp >= ${cutoff24h.toISOString()}::timestamp
-      GROUP BY 1, 2
-    `);
+    const [aggResult, dexSnapResult] = await Promise.all([
+      db.execute(sql`
+        SELECT
+          split_part(source, ':', 3) AS mint,
+          split_part(source, ':', 2) AS side,
+          COUNT(*)::int AS cnt
+        FROM ingestion_event
+        WHERE network = 'solana'
+          AND source LIKE 'helius_trade:%'
+          AND event_timestamp >= ${cutoff24h.toISOString()}::timestamp
+        GROUP BY 1, 2
+      `),
+      db.execute(sql`
+        SELECT
+          split_part(source, ':', 2) AS mint,
+          split_part(source, ':', 3)::int AS buys,
+          split_part(source, ':', 4)::int AS sells
+        FROM ingestion_event
+        WHERE network = 'solana'
+          AND source LIKE 'dex_txns_24h:%'
+          AND event_timestamp >= ${cutoff24h.toISOString()}::timestamp
+      `),
+    ]);
+    const dexRows =
+      (dexSnapResult as { rows?: Array<{ mint?: string; buys?: number; sells?: number }> })
+        ?.rows ?? [];
+    for (const r of dexRows) {
+      if (!r.mint) continue;
+      counts.set(r.mint, {
+        buys: Math.max(0, Number(r.buys ?? 0)),
+        sells: Math.max(0, Number(r.sells ?? 0)),
+      });
+    }
     const aggRows =
       (aggResult as { rows?: Array<{ mint?: string; side?: string; cnt?: number }> })
         ?.rows ?? [];

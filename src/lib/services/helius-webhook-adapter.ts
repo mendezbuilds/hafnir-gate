@@ -25,12 +25,12 @@ const PUMP_FUN_CREATE_V2_DISCRIMINATOR = Uint8Array.from([
 ]);
 
 /** Anchor discriminator for Pump.fun `global:buy` instruction: sha256("global:buy")[0..8] */
-const PUMP_FUN_BUY_DISCRIMINATOR = Uint8Array.from([
+export const PUMP_FUN_BUY_DISCRIMINATOR = Uint8Array.from([
   0x66, 0x06, 0x3d, 0x12, 0x01, 0xda, 0xeb, 0xea,
 ]);
 
 /** Anchor discriminator for Pump.fun `global:sell` instruction: sha256("global:sell")[0..8] */
-const PUMP_FUN_SELL_DISCRIMINATOR = Uint8Array.from([
+export const PUMP_FUN_SELL_DISCRIMINATOR = Uint8Array.from([
   0x33, 0xe6, 0x85, 0xa4, 0x01, 0x7f, 0x83, 0xad,
 ]);
 
