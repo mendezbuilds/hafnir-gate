@@ -649,11 +649,15 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
     const catalogUrls = fetchMock.mock.calls
       .map((c) => String(c[0]))
       .filter((u) => u.startsWith("/api/markets/catalog"));
-    expect(catalogUrls).toHaveLength(1);
+    expect(catalogUrls).toHaveLength(2);
     expect(catalogUrls[0]).toContain("network=solana");
     expect(catalogUrls[0]).toContain("graduated=false");
     expect(catalogUrls[0]).toContain("sort=newest");
     expect(catalogUrls[0]).toContain("sync=false");
+    expect(catalogUrls[1]).toContain("network=solana");
+    expect(catalogUrls[1]).toContain("graduated=true");
+    expect(catalogUrls[1]).toContain("sort=newest");
+    expect(catalogUrls[1]).toContain("sync=false");
 
     // Both ungraduated launches are visible in the New tab & Board (not crowded out by 30 graduated pools)
     expect(screen.getAllByText("FRESHV2").length).toBeGreaterThan(0);
@@ -677,6 +681,102 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
     const catalogCallsAfterPoll = fetchMock.mock.calls
       .map((c) => String(c[0]))
       .filter((u) => u.startsWith("/api/markets/catalog"));
-    expect(catalogCallsAfterPoll).toHaveLength(2);
+    expect(catalogCallsAfterPoll).toHaveLength(4);
+  });
+
+  it("polls graduated=true catalog every 20s with sync=false, prefers newer catalog metrics over stale discover, and displays Updated/Stale badges", async () => {
+    const now = 1_750_000_000_000;
+    vi.setSystemTime(now);
+
+    const staleDiscoverOverlap = makeSolanaSpot({
+      address: "GradOverlap1111111111111111111111111111111",
+      symbol: "OVERLAP",
+      name: "Overlap Graduated",
+      dexId: "pumpswap",
+      primaryPoolAddress: "PoolOverlap1111111111111111111111111111111",
+      graduated: true,
+      bondingCurve: null,
+      priceUsd: 0.1,
+      marketCapUsd: null,
+      liquidityUsd: 12_000,
+      updatedAt: now - 40 * 60_000,
+    });
+
+    const fresherCatalogOverlap = makeSolanaSpot({
+      address: "GradOverlap1111111111111111111111111111111",
+      symbol: "OVERLAP",
+      name: "Overlap Graduated",
+      dexId: "pumpswap",
+      primaryPoolAddress: "PoolOverlap1111111111111111111111111111111",
+      graduated: true,
+      bondingCurve: null,
+      priceUsd: 0.25,
+      marketCapUsd: null, // honest null preserved
+      liquidityUsd: 18_000,
+      updatedAt: now - 20_000, // 20s ago -> fresh
+    });
+
+    const staleCatalogOnly = makeSolanaSpot({
+      address: "GradStaleOnly22222222222222222222222222222",
+      symbol: "STALECAT",
+      name: "Stale Catalog Graduated",
+      dexId: "pumpswap",
+      primaryPoolAddress: "PoolStaleCat22222222222222222222222222222",
+      graduated: true,
+      bondingCurve: null,
+      priceUsd: 0.05,
+      marketCapUsd: null,
+      liquidityUsd: 10_000,
+      updatedAt: now - 45 * 60_000, // 45m ago -> stale
+    });
+
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/markets/discover")) {
+        return {
+          ok: true,
+          json: async () => ({
+            ecosystem: "solana",
+            spotAssets: [staleDiscoverOverlap],
+            providerStatus: { solana: { status: "live", reason: null } },
+            fetchedAt: now,
+          }),
+        };
+      }
+      if (url.startsWith("/api/markets/catalog") && url.includes("graduated=true")) {
+        return {
+          ok: true,
+          json: async () => ({
+            items: [fresherCatalogOverlap, staleCatalogOnly],
+            records: [],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ items: [], records: [] }) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderTrenches();
+
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    // Freshness badge shows Updated 20s for fresher catalog overlap (price $0.2500 won over stale $0.1000)
+    expect(screen.getByTestId("trenches-updated-OVERLAP")).toHaveTextContent("Updated 20s");
+    expect(screen.getByText("$0.2500")).toBeInTheDocument();
+    expect(screen.getByTestId("trenches-updated-STALECAT")).toHaveTextContent("Stale · 45m");
+
+    // Advance 20s -> graduated=true catalog polls again with sync=false
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(20_000);
+    });
+    const gradCatalogCalls = fetchMock.mock.calls
+      .map((c) => String(c[0]))
+      .filter((u) => u.startsWith("/api/markets/catalog") && u.includes("graduated=true"));
+    expect(gradCatalogCalls).toHaveLength(2);
+    for (const u of gradCatalogCalls) {
+      expect(u).toContain("sync=false");
+    }
   });
 });

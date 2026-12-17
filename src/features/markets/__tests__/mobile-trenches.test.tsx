@@ -1,7 +1,7 @@
 // @vitest-environment jsdom
 import { PublicKey } from "@solana/web3.js";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { MobileTrenchesCard } from "@/features/markets/components/MobileTrenchesCard";
 import { TrenchesSection } from "@/features/markets/components/TrenchesSection";
@@ -709,5 +709,100 @@ describe("Mobile Trenches Redesign", () => {
     expect(
       within(curveCard).getByRole("button", { name: "SNIPE CURVE" }),
     ).toBeDisabled();
+  });
+
+  it("displays fresh Updated and Stale indicators on mobile graduated cards and prefers newer catalog metrics", async () => {
+    const nowMs = Date.parse("2026-12-14T12:00:00.000Z");
+    vi.useFakeTimers();
+    vi.setSystemTime(nowMs);
+
+    try {
+      const staleDiscover = makeSpot({
+        address: "MintMobFresh111111111111111111111111111111",
+        symbol: "MFRESH",
+        name: "Mobile Fresh",
+        dexId: "pumpswap",
+        primaryPoolAddress: "PoolMobFresh111111111111111111111111111111",
+        graduated: true,
+        priceUsd: 0.01,
+        marketCapUsd: null,
+        liquidityUsd: 25_000,
+        updatedAt: nowMs - 30 * 60_000,
+      });
+
+      const freshCatalog = makeSpot({
+        address: "MintMobFresh111111111111111111111111111111",
+        symbol: "MFRESH",
+        name: "Mobile Fresh",
+        dexId: "pumpswap",
+        primaryPoolAddress: "PoolMobFresh111111111111111111111111111111",
+        graduated: true,
+        priceUsd: 0.02,
+        marketCapUsd: null,
+        liquidityUsd: 25_000,
+        updatedAt: nowMs - 30_000, // 30s -> fresh
+      });
+
+      const staleCatalog = makeSpot({
+        address: "MintMobStale222222222222222222222222222222",
+        symbol: "MSTALE",
+        name: "Mobile Stale",
+        dexId: "raydium",
+        primaryPoolAddress: "PoolMobStale222222222222222222222222222222",
+        graduated: true,
+        priceUsd: 0.05,
+        marketCapUsd: null,
+        liquidityUsd: 15_000,
+        updatedAt: nowMs - 20 * 60_000, // 20m -> stale
+      });
+
+      vi.stubGlobal(
+        "fetch",
+        vi.fn(async (input: RequestInfo | URL) => {
+          const url = String(input);
+          if (url.startsWith("/api/markets/discover")) {
+            return {
+              ok: true,
+              json: async () => ({
+                ecosystem: "solana",
+                spotAssets: [staleDiscover],
+                providerStatus: { solana: { status: "live", reason: null } },
+                fetchedAt: nowMs,
+              }),
+            };
+          }
+          if (url.startsWith("/api/markets/catalog") && url.includes("graduated=true")) {
+            return {
+              ok: true,
+              json: async () => ({
+                items: [freshCatalog, staleCatalog],
+                records: [],
+              }),
+            };
+          }
+          return { ok: true, json: async () => ({ items: [], records: [] }) };
+        }),
+      );
+
+      renderMobileTrenches();
+
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(100);
+      });
+
+      const tablist = screen.getByRole("tablist", {
+        name: "Mobile Trenches categories",
+      });
+      fireEvent.click(within(tablist).getByRole("tab", { name: /^Graduated/i }));
+
+      expect(screen.getByTestId("mobile-trenches-updated-MFRESH")).toHaveTextContent(
+        "Updated 30s",
+      );
+      expect(screen.getByTestId("mobile-trenches-updated-MSTALE")).toHaveTextContent(
+        "Stale · 20m",
+      );
+    } finally {
+      vi.useRealTimers();
+    }
   });
 });

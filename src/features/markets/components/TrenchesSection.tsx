@@ -29,6 +29,7 @@ import {
 import type { TradingFeatureStatus } from "@/lib/services/trading/types";
 import { resolveContextualTradeAction } from "../lib/trenches-card-action";
 import {
+  formatMarketDataFreshness,
   getTrenchesLifecycleInfo,
   partitionMobileTrenchesBuckets,
   partitionTrenchesStageBuckets,
@@ -225,6 +226,9 @@ export function TrenchesSection({
           void queryClient.invalidateQueries({
             queryKey: ["assets-trenches-solana-new-catalog"],
           });
+          void queryClient.invalidateQueries({
+            queryKey: ["assets-trenches-solana-graduated-catalog"],
+          });
         }
         return json;
       } catch {
@@ -247,6 +251,28 @@ export function TrenchesSection({
           graduated: "false",
           sort: "newest",
           limit: "24",
+          sync: "false",
+        });
+        if (search.trim()) params.set("search", search.trim());
+        const res = await fetch(`/api/markets/catalog?${params.toString()}`);
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as TrenchesCatalogNewResponse;
+      },
+      staleTime: TRENCHES_STALE_TIME_MS,
+      refetchInterval: TRENCHES_POLL_INTERVAL_MS,
+      refetchIntervalInBackground: false,
+      refetchOnWindowFocus: true,
+    });
+
+  const { data: catalogGraduatedData, isLoading: isCatalogGraduatedLoading } =
+    useQuery<TrenchesCatalogNewResponse>({
+      queryKey: ["assets-trenches-solana-graduated-catalog", search],
+      queryFn: async () => {
+        const params = new URLSearchParams({
+          network: "solana",
+          graduated: "true",
+          sort: "newest",
+          limit: "36",
           sync: "false",
         });
         if (search.trim()) params.set("search", search.trim());
@@ -284,6 +310,9 @@ export function TrenchesSection({
           void queryClient.invalidateQueries({
             queryKey: ["assets-trenches-solana-new-catalog"],
           });
+          void queryClient.invalidateQueries({
+            queryKey: ["assets-trenches-solana-graduated-catalog"],
+          });
         }
         return json;
       } catch {
@@ -298,7 +327,8 @@ export function TrenchesSection({
   });
 
   const isLoading =
-    isDiscoverLoading || (isCatalogNewLoading && !data?.spotAssets);
+    isDiscoverLoading ||
+    ((isCatalogNewLoading || isCatalogGraduatedLoading) && !data?.spotAssets);
 
   const clientTradingFlagEnabled =
     process.env.NEXT_PUBLIC_SOLANA_TRADING_ENABLED?.trim().toLowerCase() ===
@@ -395,7 +425,10 @@ export function TrenchesSection({
 
   const catalogDiscoveredAtByCanonical = useMemo(() => {
     const map = new Map<string, number>();
-    for (const rec of catalogNewData?.records ?? []) {
+    for (const rec of [
+      ...(catalogNewData?.records ?? []),
+      ...(catalogGraduatedData?.records ?? []),
+    ]) {
       if (!rec.firstDiscoveredAt) continue;
       const ms = Date.parse(rec.firstDiscoveredAt);
       if (Number.isFinite(ms)) {
@@ -403,13 +436,14 @@ export function TrenchesSection({
       }
     }
     return map;
-  }, [catalogNewData?.records]);
+  }, [catalogNewData?.records, catalogGraduatedData?.records]);
 
   const stageBuckets = useMemo(
     () =>
       partitionTrenchesStageBuckets({
         discoverAssets: data?.spotAssets ?? [],
         catalogNewAssets: catalogNewData?.items ?? [],
+        catalogGraduatedAssets: catalogGraduatedData?.items ?? [],
         catalogDiscoveredAtByCanonical,
         watchlistByCanonical,
         onlyWatchlist: view === "watchlist",
@@ -417,6 +451,7 @@ export function TrenchesSection({
     [
       data?.spotAssets,
       catalogNewData?.items,
+      catalogGraduatedData?.items,
       catalogDiscoveredAtByCanonical,
       watchlistByCanonical,
       view,
@@ -428,6 +463,7 @@ export function TrenchesSection({
       partitionMobileTrenchesBuckets({
         discoverAssets: data?.spotAssets ?? [],
         catalogNewAssets: catalogNewData?.items ?? [],
+        catalogGraduatedAssets: catalogGraduatedData?.items ?? [],
         catalogDiscoveredAtByCanonical,
         watchlistByCanonical,
         onlyWatchlist: view === "watchlist",
@@ -437,6 +473,7 @@ export function TrenchesSection({
       data?.spotAssets,
       data?.fetchedAt,
       catalogNewData?.items,
+      catalogGraduatedData?.items,
       catalogDiscoveredAtByCanonical,
       watchlistByCanonical,
       view,
@@ -1170,6 +1207,7 @@ export function TrenchesSection({
                           activeAsset?.canonicalId === asset.canonicalId;
                         const positive = (asset.change24hPct ?? 0) >= 0;
                         const lifecycle = getTrenchesLifecycleInfo(asset);
+                        const freshness = formatMarketDataFreshness(asset.updatedAt);
                         return (
                           <div
                             key={`${col.id}-${asset.canonicalId}`}
@@ -1198,6 +1236,16 @@ export function TrenchesSection({
                             <div className="mt-1 flex items-center justify-between font-mono text-[10px]">
                               <span className="text-[#5e727e]">
                                 Liq {formatUsd(asset.liquidityUsd)}
+                              </span>
+                              <span
+                                data-testid={`trenches-updated-${asset.symbol}`}
+                                className={
+                                  freshness.isStale
+                                    ? "text-[#f6cb78]"
+                                    : "text-[#8fa3ae]"
+                                }
+                              >
+                                {freshness.label}
                               </span>
                               <span
                                 className={
@@ -1309,8 +1357,26 @@ export function TrenchesSection({
                         <p className="truncate text-[11px] text-[#8fa3ae]">
                           {asset.name}
                         </p>
-                        <p className="font-mono text-[10px] text-[#5e727e]">
-                          {asset.address.slice(0, 6)}...{asset.address.slice(-4)}
+                        <p className="flex flex-wrap items-center gap-2 font-mono text-[10px] text-[#5e727e]">
+                          <span>
+                            {asset.address.slice(0, 6)}...{asset.address.slice(-4)}
+                          </span>
+                          {(() => {
+                            const freshness = formatMarketDataFreshness(
+                              asset.updatedAt,
+                            );
+                            return (
+                              <span
+                                className={
+                                  freshness.isStale
+                                    ? "text-[#f6cb78]"
+                                    : "text-[#8fa3ae]"
+                                }
+                              >
+                                {freshness.label}
+                              </span>
+                            );
+                          })()}
                         </p>
                       </div>
 

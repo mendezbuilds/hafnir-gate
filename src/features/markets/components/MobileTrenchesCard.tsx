@@ -6,9 +6,10 @@ import { Badge, GlassPanel } from "@/components/ui";
 import type { SpotAsset } from "@/lib/market-engine";
 import type { TradeDirection } from "@/lib/services/trading/types";
 import type { ContextualTradeActionState } from "../lib/trenches-card-action";
-import type {
-  MobileTrenchesCategory,
-  TrenchesLifecycleInfo,
+import {
+  formatMarketDataFreshness,
+  type MobileTrenchesCategory,
+  type TrenchesLifecycleInfo,
 } from "../lib/trenches-lifecycle";
 
 interface MobileTrenchesCardProps {
@@ -61,6 +62,7 @@ export function MobileTrenchesCard({
   const graduatedVenueText =
     category === "graduated" ? lifecycle.venueLabel : null;
   const resolvedMarketCapUsd = marketCapUsd ?? asset.marketCapUsd ?? null;
+  const freshness = formatMarketDataFreshness(asset.updatedAt);
 
   return (
     <GlassPanel
@@ -94,8 +96,16 @@ export function MobileTrenchesCard({
                 {badgeMeta.label}
               </Badge>
             </div>
-            <p className="font-mono text-[10px] leading-tight text-[#8fa3ae]">
-              {asset.symbol} · SOL
+            <p className="flex flex-wrap items-center gap-1.5 font-mono text-[10px] leading-tight text-[#8fa3ae]">
+              <span>{asset.symbol} · SOL</span>
+              <span
+                data-testid={`mobile-trenches-updated-${asset.symbol}`}
+                className={
+                  freshness.isStale ? "text-[#f6cb78]" : "text-[#8fa3ae]"
+                }
+              >
+                {freshness.label}
+              </span>
             </p>
           </div>
         </div>

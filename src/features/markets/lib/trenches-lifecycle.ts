@@ -7,6 +7,52 @@ import {
 export type TrenchesStage = "new" | "post_graduated" | "graduated";
 
 export const PUMP_SWAP_POST_GRADUATED_MIN_LIQUIDITY_USD = 25_000;
+export const STALE_MARKET_DATA_THRESHOLD_MS = 5 * 60 * 1000;
+
+export function formatMarketDataAge(
+  timestampMs: number | null | undefined,
+  nowMs: number = Date.now(),
+): string {
+  if (
+    timestampMs === null ||
+    timestampMs === undefined ||
+    !Number.isFinite(timestampMs) ||
+    timestampMs <= 0
+  ) {
+    return "—";
+  }
+  const diffMs = nowMs - timestampMs;
+  if (diffMs < 0) return "0s";
+  const sec = Math.floor(diffMs / 1000);
+  if (sec < 60) return `${sec}s`;
+  const min = Math.floor(sec / 60);
+  if (min < 60) return `${min}m`;
+  const hr = Math.floor(min / 60);
+  if (hr < 24) return `${hr}h`;
+  const days = Math.floor(hr / 24);
+  return `${days}d`;
+}
+
+export function formatMarketDataFreshness(
+  updatedAtMs: number | null | undefined,
+  nowMs: number = Date.now(),
+): { label: string; isStale: boolean } {
+  if (
+    updatedAtMs === null ||
+    updatedAtMs === undefined ||
+    !Number.isFinite(updatedAtMs) ||
+    updatedAtMs <= 0
+  ) {
+    return { label: "Updated —", isStale: true };
+  }
+  const diffMs = Math.max(0, nowMs - updatedAtMs);
+  const ageText = formatMarketDataAge(updatedAtMs, nowMs);
+  const isStale = diffMs > STALE_MARKET_DATA_THRESHOLD_MS;
+  return {
+    label: isStale ? `Stale · ${ageText}` : `Updated ${ageText}`,
+    isStale,
+  };
+}
 
 const POST_GRADUATED_AMM_DEX_IDS = new Set([
   "raydium",
@@ -100,20 +146,62 @@ export interface TrenchesStageBuckets {
 export interface PartitionTrenchesParams {
   discoverAssets: SpotAsset[];
   catalogNewAssets?: SpotAsset[];
+  catalogGraduatedAssets?: SpotAsset[];
   catalogDiscoveredAtByCanonical?: ReadonlyMap<string, number>;
   watchlistByCanonical?: ReadonlyMap<string, string>;
   onlyWatchlist?: boolean;
 }
 
+function mergeSpotAssetsByFreshness(
+  existing: SpotAsset,
+  incoming: SpotAsset,
+): SpotAsset {
+  const incomingIsNewer = (incoming.updatedAt ?? 0) >= (existing.updatedAt ?? 0);
+  const primary = incomingIsNewer ? incoming : existing;
+  const secondary = incomingIsNewer ? existing : incoming;
+
+  return {
+    ...secondary,
+    ...primary,
+    name:
+      primary.name && primary.name !== "Unknown Token"
+        ? primary.name
+        : secondary.name,
+    symbol:
+      primary.symbol && primary.symbol !== "UNKNOWN"
+        ? primary.symbol
+        : secondary.symbol,
+    primaryPoolAddress:
+      primary.primaryPoolAddress ?? secondary.primaryPoolAddress,
+    priceUsd: primary.priceUsd ?? secondary.priceUsd,
+    marketCapUsd:
+      primary.marketCapUsd !== undefined
+        ? primary.marketCapUsd
+        : (secondary.marketCapUsd ?? null),
+    liquidityUsd: primary.liquidityUsd ?? secondary.liquidityUsd,
+    volume24hUsd: primary.volume24hUsd ?? secondary.volume24hUsd,
+    change24hPct: primary.change24hPct ?? secondary.change24hPct,
+    metadata: {
+      ...secondary.metadata,
+      ...primary.metadata,
+      logoUrl: primary.metadata.logoUrl ?? secondary.metadata.logoUrl,
+    },
+    bondingCurve: primary.bondingCurve ?? secondary.bondingCurve ?? null,
+    verificationSummary:
+      primary.verificationSummary ?? secondary.verificationSummary ?? null,
+  };
+}
+
 /**
  * Partitions Trenches assets into three mutually exclusive stage buckets
  * (`new`, `post_graduated`, `graduated`) using `getTrenchesLifecycleInfo`.
- * Ungraduated launches from the persistent catalog are merged into `new`
- * and ordered by genuine discovery/launch recency.
+ * Ungraduated and graduated launches from the persistent catalog are merged
+ * with discovery payloads, preferring the newest `updatedAt` timestamp.
  */
 export function partitionTrenchesStageBuckets({
   discoverAssets,
   catalogNewAssets = [],
+  catalogGraduatedAssets = [],
   catalogDiscoveredAtByCanonical,
   watchlistByCanonical,
   onlyWatchlist = false,
@@ -121,26 +209,32 @@ export function partitionTrenchesStageBuckets({
   const applyWatchlist = (asset: SpotAsset) =>
     !onlyWatchlist || Boolean(watchlistByCanonical?.has(asset.canonicalId));
 
-  const postGraduated: SpotAsset[] = [];
-  const graduated: SpotAsset[] = [];
-  const newByCanonical = new Map<string, SpotAsset>();
-
-  for (const asset of catalogNewAssets) {
+  const mergedByCanonical = new Map<string, SpotAsset>();
+  for (const asset of [
+    ...catalogNewAssets,
+    ...catalogGraduatedAssets,
+    ...discoverAssets,
+  ]) {
     if (!applyWatchlist(asset)) continue;
-    if (getTrenchesLifecycleInfo(asset).stage === "new") {
-      newByCanonical.set(asset.canonicalId, asset);
-    }
+    const existing = mergedByCanonical.get(asset.canonicalId);
+    mergedByCanonical.set(
+      asset.canonicalId,
+      existing ? mergeSpotAssetsByFreshness(existing, asset) : asset,
+    );
   }
 
-  for (const asset of discoverAssets) {
-    if (!applyWatchlist(asset)) continue;
+  const postGraduated: SpotAsset[] = [];
+  const graduated: SpotAsset[] = [];
+  const newestList: SpotAsset[] = [];
+
+  for (const asset of mergedByCanonical.values()) {
     const { stage } = getTrenchesLifecycleInfo(asset);
     if (stage === "post_graduated") {
       postGraduated.push(asset);
     } else if (stage === "graduated") {
       graduated.push(asset);
-    } else if (!newByCanonical.has(asset.canonicalId)) {
-      newByCanonical.set(asset.canonicalId, asset);
+    } else {
+      newestList.push(asset);
     }
   }
 
@@ -152,7 +246,7 @@ export function partitionTrenchesStageBuckets({
     return asset.updatedAt ?? 0;
   };
 
-  const newest = Array.from(newByCanonical.values()).sort(
+  const newest = newestList.sort(
     (a, b) => getNewRecencyMs(b) - getNewRecencyMs(a),
   );
 
@@ -224,6 +318,7 @@ export function getMobileTrenchesCategory(
 export function partitionMobileTrenchesBuckets({
   discoverAssets,
   catalogNewAssets = [],
+  catalogGraduatedAssets = [],
   catalogDiscoveredAtByCanonical,
   watchlistByCanonical,
   onlyWatchlist = false,
@@ -233,14 +328,17 @@ export function partitionMobileTrenchesBuckets({
     !onlyWatchlist || Boolean(watchlistByCanonical?.has(asset.canonicalId));
 
   const mergedByCanonical = new Map<string, SpotAsset>();
-  for (const asset of catalogNewAssets) {
+  for (const asset of [
+    ...catalogNewAssets,
+    ...catalogGraduatedAssets,
+    ...discoverAssets,
+  ]) {
     if (!applyWatchlist(asset)) continue;
-    mergedByCanonical.set(asset.canonicalId, asset);
-  }
-  for (const asset of discoverAssets) {
-    if (!applyWatchlist(asset)) continue;
-    // Prefer live discover payload when available for richer pool/curve metrics
-    mergedByCanonical.set(asset.canonicalId, asset);
+    const existing = mergedByCanonical.get(asset.canonicalId);
+    mergedByCanonical.set(
+      asset.canonicalId,
+      existing ? mergeSpotAssetsByFreshness(existing, asset) : asset,
+    );
   }
 
   const getRecencyMs = (asset: SpotAsset): number => {
