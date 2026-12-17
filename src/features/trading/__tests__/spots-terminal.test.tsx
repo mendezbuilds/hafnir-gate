@@ -360,19 +360,21 @@ describe("HAFNIR Spots Professional Trading Terminal", () => {
         expect(screen.getAllByText("$1.27").length).toBeGreaterThanOrEqual(1);
         expect(screen.getAllByText("10,000,000,000").length).toBeGreaterThanOrEqual(1);
         expect(screen.getAllByText("$1.65B").length).toBeGreaterThanOrEqual(1);
-        // Recent trades rendered
-        expect(screen.getAllByText("Recent Trades (JUP)").length).toBeGreaterThanOrEqual(1);
+        // Recent trades rendered with TOKEN/SOL pair
+        expect(screen.getAllByText("Recent Trades (JUP/SOL)").length).toBeGreaterThanOrEqual(1);
         expect(screen.getAllByText("SELL").length).toBeGreaterThanOrEqual(1);
-        // Buy/Sell integration + quote-asset indicator
-        expect(screen.getAllByText("JUP/USDC").length).toBeGreaterThanOrEqual(1);
-        expect(screen.getAllByText("Quote: USDC").length).toBeGreaterThanOrEqual(1);
+        // Buy/Sell integration always displays JUP/SOL and Quote: SOL (never USDC)
+        expect(screen.getAllByText("JUP/SOL").length).toBeGreaterThanOrEqual(1);
+        expect(screen.getAllByText("Quote: SOL").length).toBeGreaterThanOrEqual(1);
+        expect(screen.queryByText("JUP/USDC")).toBeNull();
+        expect(screen.queryByText("Quote: USDC")).toBeNull();
         expect(screen.getAllByText(/Jupiter Swap \(JUP\)/i).length).toBeGreaterThanOrEqual(1);
       },
       { timeout: 4000 },
     );
   });
 
-  it("deep-links a graduated PumpSwap token (AGENC), switches AGENC/SOL and AGENC/USDC pairs, and fetches Jupiter Buy quote", async () => {
+  it("deep-links a graduated PumpSwap token (AGENC), keeps AGENC/SOL pair across pool switches, and fetches Jupiter Buy quote", async () => {
     const AGENC_MINT = "Agenc111111111111111111111111111111111111111";
     const AGENC_SOL_POOL = "AgencSolPool11111111111111111111111111111111";
     const AGENC_USDC_POOL = "AgencUsdcPool1111111111111111111111111111111";
@@ -595,20 +597,22 @@ describe("HAFNIR Spots Professional Trading Terminal", () => {
         expect(screen.getAllByText("AGENC/SOL").length).toBeGreaterThanOrEqual(1);
         expect(screen.getAllByText("Quote: SOL").length).toBeGreaterThanOrEqual(1);
         expect(screen.getAllByText(/Jupiter Swap \(AGENC\)/i).length).toBeGreaterThanOrEqual(1);
-        expect(screen.getAllByText("Recent Trades (AGENC)").length).toBeGreaterThanOrEqual(1);
+        expect(screen.getAllByText("Recent Trades (AGENC/SOL)").length).toBeGreaterThanOrEqual(1);
+        expect(screen.queryByText("AGENC/USDC")).toBeNull();
       },
       { timeout: 4000 },
     );
 
-    // Switch pair to AGENC/USDC once assetDetail pools load
-    const usdcPairBtn = await screen.findByRole("button", {
-      name: /AGENC\/USDC · raydium/i,
+    // Switch pool while keeping AGENC/SOL as the Solana trading pair
+    const raydiumPoolBtn = await screen.findByRole("button", {
+      name: /AGENC\/SOL · raydium/i,
     });
-    fireEvent.click(usdcPairBtn);
+    fireEvent.click(raydiumPoolBtn);
 
     await waitFor(() => {
-      expect(screen.getAllByText("AGENC/USDC").length).toBeGreaterThanOrEqual(1);
-      expect(screen.getAllByText("Quote: USDC").length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText("AGENC/SOL").length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText("Quote: SOL").length).toBeGreaterThanOrEqual(1);
+      expect(screen.queryByText("AGENC/USDC")).toBeNull();
       expect(ohlcvPools).toContain(AGENC_USDC_POOL);
     });
 

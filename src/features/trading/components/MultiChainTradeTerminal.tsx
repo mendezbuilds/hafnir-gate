@@ -23,7 +23,16 @@ import { JupiterSwapPanel } from "./JupiterSwapPanel";
 import { RobinhoodSwapPanel } from "./RobinhoodSwapPanel";
 import { SpotRecentTrades } from "./SpotRecentTrades";
 
-const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+const WSOL_MINT = "So11111111111111111111111111111111111111112";
+
+function isSolQuotePool(pool: DexPool): boolean {
+  const sym = pool.quoteAsset.symbol.toUpperCase();
+  return (
+    sym === "SOL" ||
+    sym === "WSOL" ||
+    pool.quoteAsset.address === WSOL_MINT
+  );
+}
 
 interface AssetDetailResponse {
   primaryPool: DexPool | null;
@@ -204,8 +213,16 @@ export function MultiChainTradeTerminal({
     () => assetDetail?.pools ?? [],
     [assetDetail?.pools],
   );
+  const preferredSolPool = useMemo(
+    () =>
+      activeSpot?.network === "solana"
+        ? availablePools.find(isSolQuotePool) ?? null
+        : null,
+    [activeSpot?.network, availablePools],
+  );
   const activePool =
     availablePools.find((p) => p.poolAddress === selectedPoolOverride) ??
+    preferredSolPool ??
     assetDetail?.primaryPool ??
     availablePools[0] ??
     null;
@@ -213,13 +230,16 @@ export function MultiChainTradeTerminal({
     activePool?.poolAddress ?? activeSpot?.primaryPoolAddress ?? null;
 
   const activeQuoteSymbol =
-    activePool?.quoteAsset.symbol ??
-    (activeSpot?.network === "solana" ? "SOL" : "ETH");
+    activeSpot?.network === "solana"
+      ? "SOL"
+      : (activePool?.quoteAsset.symbol ?? "ETH");
   const activePairLabel = activeInstrument
     ? activeInstrument.kind === "spot"
-      ? activePool
-        ? `${activePool.baseAsset.symbol}/${activePool.quoteAsset.symbol}`
-        : `${activeInstrument.symbol}/${activeQuoteSymbol}`
+      ? activeInstrument.network === "solana"
+        ? `${activeInstrument.symbol}/SOL`
+        : activePool
+          ? `${activePool.baseAsset.symbol}/${activePool.quoteAsset.symbol}`
+          : `${activeInstrument.symbol}/${activeQuoteSymbol}`
       : `${activeInstrument.symbol}-PERP`
     : null;
 
@@ -259,17 +279,10 @@ export function MultiChainTradeTerminal({
     assetDetail?.rpcDetails?.totalSupplyFormatted ??
     null;
 
-  const supportedQuoteAssets = useMemo<Array<"SOL" | "USDC">>(() => {
-    const hasUsdcPool =
-      activeSpot?.address !== USDC_MINT &&
-      availablePools.some(
-        (p) =>
-          p.quoteAsset.address === USDC_MINT ||
-          p.baseAsset.address === USDC_MINT ||
-          p.quoteAsset.symbol.toUpperCase() === "USDC",
-      );
-    return hasUsdcPool ? ["SOL", "USDC"] : ["SOL"];
-  }, [activeSpot?.address, availablePools]);
+  const supportedQuoteAssets = useMemo<Array<"SOL" | "USDC">>(
+    () => ["SOL"],
+    [],
+  );
 
   const handleEcosystemChange = (next: EcosystemId) => {
     setActiveNetwork(next);
@@ -336,7 +349,9 @@ export function MultiChainTradeTerminal({
                 <div className="flex min-w-0 items-center gap-2">
                   <TokenImage src={item.metadata?.logoUrl} alt={item.symbol} size="sm" />
                   <div className="min-w-0">
-                    <p className="truncate font-semibold">{item.symbol}</p>
+                    <p className="truncate font-semibold">
+                      {item.network === "solana" ? `${item.symbol}/SOL` : item.symbol}
+                    </p>
                     <p className="text-[10px] capitalize text-[#5e727e]">
                       {item.network}
                     </p>
@@ -425,7 +440,11 @@ export function MultiChainTradeTerminal({
     if (!activeSpot) return null;
     return (
       <SpotRecentTrades
-        symbol={activeSpot.symbol}
+        symbol={
+          activeSpot.network === "solana"
+            ? `${activeSpot.symbol}/SOL`
+            : activeSpot.symbol
+        }
         network={activeSpot.network}
         trades={terminalData?.trades ?? []}
         tradesStatus={
@@ -787,7 +806,9 @@ export function MultiChainTradeTerminal({
                               : "border-white/[0.08] bg-white/[0.02] text-[#96aab6] hover:text-[#f4f8fa]"
                           }`}
                         >
-                          {p.baseAsset.symbol}/{p.quoteAsset.symbol} · {p.dexId}
+                          {activeSpot?.network === "solana"
+                            ? `${activeSpot.symbol}/SOL · ${p.dexId}`
+                            : `${p.baseAsset.symbol}/${p.quoteAsset.symbol} · ${p.dexId}`}
                         </button>
                       );
                     })}

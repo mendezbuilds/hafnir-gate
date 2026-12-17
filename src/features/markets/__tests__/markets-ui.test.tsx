@@ -157,9 +157,14 @@ describe("MarketsDiscoveryClient (Spots only)", () => {
     expect(screen.queryByRole("tab", { name: /Perps/i })).not.toBeInTheDocument();
 
     await waitFor(() => {
-      expect(screen.getAllByText("JUP").length).toBeGreaterThanOrEqual(1);
+      expect(screen.getAllByText("JUP/SOL").length).toBeGreaterThanOrEqual(1);
     });
     expect(screen.queryByText("EPUMP")).not.toBeInTheDocument();
+    expect(screen.queryByText("JUP/USDC")).not.toBeInTheDocument();
+    expect(screen.getByRole("link", { name: /Trading Terminal/i })).toHaveAttribute(
+      "href",
+      "/trade?ecosystem=solana",
+    );
     expect(
       screen.getByText(/Robinhood Chain: Robinhood rate limited/),
     ).toBeInTheDocument();
@@ -167,7 +172,7 @@ describe("MarketsDiscoveryClient (Spots only)", () => {
     expect(fetchSpy.mock.calls[0]?.[0]).toContain("graduatedOnly=true");
 
     // Clicking a Spot token navigates directly to the Spots Trading Terminal
-    fireEvent.click(screen.getAllByText("JUP")[0]!);
+    fireEvent.click(screen.getAllByText("JUP/SOL")[0]!);
     expect(mockRouterPush).toHaveBeenCalledWith(
       "/trade?ecosystem=solana&token=JupMint",
     );

@@ -3,12 +3,14 @@
 import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
 import {
   AlertCircle,
+  ArrowRight,
   Bookmark,
   BookmarkCheck,
   Info,
   Loader2,
   Search,
 } from "lucide-react";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useMemo, useState } from "react";
 import { TokenImage } from "@/components/brand/TokenImage";
@@ -228,6 +230,9 @@ export function MarketsDiscoveryClient({
     );
   };
 
+  const formatSpotPair = (asset: SpotAsset) =>
+    asset.network === "solana" ? `${asset.symbol}/SOL` : asset.symbol;
+
   return (
     <PageContainer className="gap-4">
       <GlassPanel
@@ -248,20 +253,33 @@ export function MarketsDiscoveryClient({
             </h2>
           </div>
 
-          {isAuthenticated ? (
-            <button
-              type="button"
-              onClick={() => setShowWatchlistOnly((v) => !v)}
-              className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
-                showWatchlistOnly
-                  ? "border-[#19e6a2]/45 bg-[#19e6a2]/16 text-[#84fbe0]"
-                  : "border-white/[0.1] bg-[#04070a]/75 text-[#c8d6de] hover:text-[#f4f8fa]"
-              }`}
+          <div className="flex flex-wrap items-center gap-2">
+            <Link
+              href={
+                spotEcosystem === "robinhood"
+                  ? "/trade?ecosystem=robinhood"
+                  : "/trade?ecosystem=solana"
+              }
+              className="inline-flex items-center gap-1.5 rounded-xl border border-[#19e6a2]/45 bg-[#19e6a2]/16 px-3 py-2 text-xs font-semibold text-[#84fbe0] transition-colors hover:bg-[#19e6a2]/25"
             >
-              <BookmarkCheck className="h-3.5 w-3.5" />
-              <span>Watchlist ({watchlistEntries.length})</span>
-            </button>
-          ) : null}
+              <span>Trading Terminal</span>
+              <ArrowRight className="h-3.5 w-3.5" />
+            </Link>
+            {isAuthenticated ? (
+              <button
+                type="button"
+                onClick={() => setShowWatchlistOnly((v) => !v)}
+                className={`inline-flex items-center gap-1.5 rounded-xl border px-3 py-2 text-xs font-medium transition-colors cursor-pointer ${
+                  showWatchlistOnly
+                    ? "border-[#19e6a2]/45 bg-[#19e6a2]/16 text-[#84fbe0]"
+                    : "border-white/[0.1] bg-[#04070a]/75 text-[#c8d6de] hover:text-[#f4f8fa]"
+                }`}
+              >
+                <BookmarkCheck className="h-3.5 w-3.5" />
+                <span>Watchlist ({watchlistEntries.length})</span>
+              </button>
+            ) : null}
+          </div>
         </div>
 
         {watchlistError ? (
@@ -370,7 +388,7 @@ export function MarketsDiscoveryClient({
                             <div className="min-w-0">
                               <div className="flex items-center gap-1.5">
                                 <span className="text-sm font-semibold text-[#f4f8fa]">
-                                  {asset.symbol}
+                                  {formatSpotPair(asset)}
                                 </span>
                                 <Badge variant="emerald">
                                   {asset.network === "robinhood"
@@ -406,6 +424,13 @@ export function MarketsDiscoveryClient({
                           <span>Liq {formatUsd(asset.liquidityUsd)}</span>
                           <span>Vol {formatUsd(asset.volume24hUsd)}</span>
                           <div className="flex items-center gap-1.5">
+                            <Link
+                              href={`/trade?ecosystem=${encodeURIComponent(asset.network)}&token=${encodeURIComponent(asset.address)}`}
+                              onClick={(e) => e.stopPropagation()}
+                              className="inline-flex h-6 items-center gap-1 rounded border border-[#19e6a2]/35 bg-[#19e6a2]/12 px-2 text-[10px] font-semibold text-[#84fbe0] hover:bg-[#19e6a2]/22"
+                            >
+                              Trade
+                            </Link>
                             <button
                               type="button"
                               onClick={(e) => {
@@ -446,13 +471,13 @@ export function MarketsDiscoveryClient({
                   <table className="w-full text-left text-xs">
                     <thead>
                       <tr className="border-b border-white/[0.08] font-mono text-[10px] uppercase tracking-wider text-[#5e727e]">
-                        <th className="pb-2.5 pr-4">Asset</th>
+                        <th className="pb-2.5 pr-4">Pair / Asset</th>
                         <th className="pb-2.5 pr-4">Network / DEX</th>
                         <th className="pb-2.5 pr-4 text-right">Price</th>
                         <th className="pb-2.5 pr-4 text-right">24h %</th>
                         <th className="pb-2.5 pr-4 text-right">Liquidity</th>
                         <th className="pb-2.5 pr-4 text-right">24h Volume</th>
-                        <th className="pb-2.5 text-right">Watch</th>
+                        <th className="pb-2.5 text-right">Action</th>
                       </tr>
                     </thead>
                     <tbody className="divide-y divide-white/[0.05]">
@@ -473,7 +498,7 @@ export function MarketsDiscoveryClient({
                                 />
                                 <div>
                                   <div className="font-semibold text-[#f4f8fa]">
-                                    {asset.symbol}
+                                    {formatSpotPair(asset)}
                                   </div>
                                   <div className="text-[11px] text-[#8fa3ae]">
                                     {asset.name}
@@ -520,6 +545,12 @@ export function MarketsDiscoveryClient({
                               onClick={(e) => e.stopPropagation()}
                             >
                               <div className="inline-flex items-center justify-end gap-1.5">
+                                <Link
+                                  href={`/trade?ecosystem=${encodeURIComponent(asset.network)}&token=${encodeURIComponent(asset.address)}`}
+                                  className="inline-flex h-7 items-center gap-1 rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/12 px-2.5 text-[11px] font-semibold text-[#84fbe0] hover:bg-[#19e6a2]/22"
+                                >
+                                  <span>Trade</span>
+                                </Link>
                                 <button
                                   type="button"
                                   onClick={() => setSelectedInstrument(asset)}

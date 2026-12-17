@@ -90,7 +90,7 @@ export function SpotRecentTrades({
               <tr className="border-b border-white/[0.07] font-mono text-[10px] uppercase tracking-[0.14em] text-[#5e727e]">
                 <th className="px-4 py-2.5">Side</th>
                 <th className="px-3 py-2.5 text-right">Price</th>
-                <th className="px-3 py-2.5 text-right">Amount ({symbol})</th>
+                <th className="px-3 py-2.5 text-right">Amount ({symbol.split("/")[0]})</th>
                 <th className="px-3 py-2.5 text-right">Total</th>
                 <th className="px-4 py-2.5 text-right">Time</th>
               </tr>
