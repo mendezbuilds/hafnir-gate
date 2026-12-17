@@ -1,8 +1,8 @@
 export function formatCompactUsd(v: number | null | undefined): string {
-  const safe = v === null || v === undefined || !Number.isFinite(v) ? 0 : v;
-  if (safe === 0) return "$0.00";
-  const sign = safe < 0 ? "-" : "";
-  const abs = Math.abs(safe);
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  if (v === 0) return "$0.00";
+  const sign = v < 0 ? "-" : "";
+  const abs = Math.abs(v);
   if (abs >= 1_000_000_000) return `${sign}$${(abs / 1_000_000_000).toFixed(2)}B`;
   if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
   if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(1)}K`;
@@ -15,10 +15,10 @@ export function formatDetailUsd(
   v: number | null | undefined,
   maxFrac = 4,
 ): string {
-  const safe = v === null || v === undefined || !Number.isFinite(v) ? 0 : v;
-  if (safe === 0) return "$0.00";
-  const sign = safe < 0 ? "-" : "";
-  const abs = Math.abs(safe);
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  if (v === 0) return "$0.00";
+  const sign = v < 0 ? "-" : "";
+  const abs = Math.abs(v);
   if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
   if (abs >= 1_000) {
     return `${sign}$${abs.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
@@ -30,13 +30,13 @@ export function formatDetailUsd(
 }
 
 export function formatSignedPct(v: number | null | undefined): string {
-  const safe = v === null || v === undefined || !Number.isFinite(v) ? 0 : v;
-  return `${safe >= 0 ? "+" : ""}${safe.toFixed(1)}%`;
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  return `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
 }
 
 export function formatCount(v: number | null | undefined): string {
-  const safe = v === null || v === undefined || !Number.isFinite(v) ? 0 : v;
-  return safe.toLocaleString("en-US");
+  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
+  return v.toLocaleString("en-US");
 }
 
 export function formatDiscoveryAge(
@@ -67,6 +67,43 @@ export function abbreviateContractAddress(address: string): string {
   const trimmed = address.trim();
   if (trimmed.length <= 10) return trimmed;
   return `${trimmed.slice(0, 4)}…${trimmed.slice(-4)}`;
+}
+
+/**
+ * Resolves a clean display identity for Trenches token cards so unenriched
+ * tokens never render as `Unknown TokenUNKNOWN`.
+ */
+export function formatTrenchesTokenIdentity(asset: {
+  name?: string | null;
+  symbol?: string | null;
+  address: string;
+}): {
+  displayName: string;
+  displaySymbol: string | null;
+  isPendingMetadata: boolean;
+} {
+  const rawName = asset.name?.trim() ?? "";
+  const rawSymbol = asset.symbol?.trim() ?? "";
+  const isMissingName =
+    !rawName || rawName.toLowerCase() === "unknown token";
+  const isMissingSymbol =
+    !rawSymbol || rawSymbol.toUpperCase() === "UNKNOWN";
+
+  if (isMissingName && isMissingSymbol) {
+    return {
+      displayName: abbreviateContractAddress(asset.address),
+      displaySymbol: "Pending",
+      isPendingMetadata: true,
+    };
+  }
+
+  return {
+    displayName: isMissingName
+      ? abbreviateContractAddress(asset.address)
+      : rawName,
+    displaySymbol: isMissingSymbol ? null : rawSymbol,
+    isPendingMetadata: isMissingName || isMissingSymbol,
+  };
 }
 
 export const STALE_MARKET_DATA_THRESHOLD_MS = 5 * 60 * 1000;

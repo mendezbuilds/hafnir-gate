@@ -779,7 +779,7 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
     expect(within(firstBondCard).getByText("BUYS")).toBeInTheDocument();
     expect(within(firstBondCard).getByText("SELLS")).toBeInTheDocument();
     expect(within(firstBondCard).getByText("AGE")).toBeInTheDocument();
-    expect(within(firstBondCard).getAllByText("0").length).toBeGreaterThanOrEqual(2);
+    expect(within(firstBondCard).getAllByText("—").length).toBeGreaterThanOrEqual(2);
     expect(within(firstBondCard).queryByText(/Pump\.fun/i)).not.toBeInTheDocument();
     expect(within(firstBondCard).queryByText(/Bonding Curve/i)).not.toBeInTheDocument();
     expect(within(firstBondCard).queryByText(/Discovered/i)).not.toBeInTheDocument();
@@ -1266,5 +1266,125 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
     expect(within(gradCard).getByText("$110.0K")).toBeInTheDocument();
     expect(within(gradCard).getByText("77")).toBeInTheDocument();
     expect(within(gradCard).getByText("31")).toBeInTheDocument();
+  });
+
+  it("renders unavailable metrics as — without Unknown TokenUNKNOWN and progressively updates from /api/markets/live", async () => {
+    vi.useFakeTimers();
+    const now = Date.now();
+    const pendingPumpSwap = makeSolanaSpot({
+      canonicalId: "spot:solana:7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+      address: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+      addressNormalized: "7xKXtg2CW87d97TXJSDpbD5jBkheTqA83TZRuJosgAsU",
+      name: "Unknown Token",
+      symbol: "UNKNOWN",
+      dexId: "pumpswap",
+      graduated: true,
+      bondingCurve: null,
+      primaryPoolAddress: "PoolPumpSwapNew11111111111111111111111111111",
+      priceUsd: null,
+      marketCapUsd: null,
+      liquidityUsd: null,
+      volume24hUsd: null,
+      change24hPct: null,
+      buys24h: null,
+      sells24h: null,
+      updatedAt: now,
+    });
+
+    let liveCallCount = 0;
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.startsWith("/api/markets/discover")) {
+        return {
+          ok: true,
+          json: async () => ({
+            spotAssets: [],
+            providerStatus: { solana: { status: "live", reason: null } },
+            fetchedAt: now,
+          }),
+        };
+      }
+      if (
+        url.startsWith("/api/markets/catalog") &&
+        url.includes("graduated=true")
+      ) {
+        return {
+          ok: true,
+          json: async () => ({
+            total: 1,
+            items: [pendingPumpSwap],
+            records: [
+              {
+                canonicalId: pendingPumpSwap.canonicalId,
+                firstDiscoveredAt: new Date(now).toISOString(),
+                graduatedAt: new Date(now).toISOString(),
+              },
+            ],
+          }),
+        };
+      }
+      if (url.startsWith("/api/markets/live")) {
+        liveCallCount += 1;
+        if (liveCallCount === 1) {
+          return { ok: true, json: async () => ({ serverTimeMs: now, updates: [] }) };
+        }
+        return {
+          ok: true,
+          json: async () => ({
+            serverTimeMs: now + 5_500,
+            updates: [
+              {
+                address: pendingPumpSwap.address,
+                name: "Hafnir Cat",
+                symbol: "HCAT",
+                logoUrl: "https://cdn.example.com/hcat.png",
+                priceUsd: 0.0042,
+                marketCapUsd: 420_000,
+                liquidityUsd: 68_000,
+                volume24hUsd: 95_000,
+                change24hPct: 34.5,
+                bondingCurveProgressPct: null,
+                graduated: true,
+                primaryPoolAddress: pendingPumpSwap.primaryPoolAddress,
+                buys24h: 112,
+                sells24h: 44,
+                observedAtMs: now + 5_500,
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: true, json: async () => ({ items: [], records: [] }) };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    renderTrenches();
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(100);
+    });
+
+    const gradBoard = screen.getByTestId("trenches-board-graduated");
+    const pendingCard = within(gradBoard).getByTestId("trenches-card-UNKNOWN");
+
+    expect(within(pendingCard).queryByText(/Unknown Token/i)).not.toBeInTheDocument();
+    expect(within(pendingCard).getByText("7xKX…gAsU")).toBeInTheDocument();
+    expect(within(pendingCard).getByText("Pending")).toBeInTheDocument();
+    expect(within(pendingCard).queryByText("$0.00")).not.toBeInTheDocument();
+    expect(within(pendingCard).queryByText("+0.0%")).not.toBeInTheDocument();
+    expect(within(pendingCard).getAllByText("—").length).toBeGreaterThanOrEqual(7);
+
+    // Next 5s live poll delivers resolved metadata, logo, and pool metrics without page reload
+    await act(async () => {
+      await vi.advanceTimersByTimeAsync(5_100);
+    });
+
+    const resolvedCard = within(gradBoard).getByTestId("trenches-card-HCAT");
+    expect(within(resolvedCard).getByText("Hafnir Cat")).toBeInTheDocument();
+    expect(within(resolvedCard).getByText("HCAT")).toBeInTheDocument();
+    expect(within(resolvedCard).getByText("$420.0K")).toBeInTheDocument();
+    expect(within(resolvedCard).getByText("$68.0K")).toBeInTheDocument();
+    expect(within(resolvedCard).getByText("+34.5%")).toBeInTheDocument();
+    expect(within(resolvedCard).getByText("112")).toBeInTheDocument();
+    expect(within(resolvedCard).getByText("44")).toBeInTheDocument();
   });
 });

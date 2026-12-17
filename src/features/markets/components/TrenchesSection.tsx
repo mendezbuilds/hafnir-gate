@@ -34,6 +34,7 @@ import {
   formatDetailUsd as formatUsd,
   formatMarketDataFreshness,
   formatSignedPct,
+  formatTrenchesTokenIdentity,
 } from "../lib/trenches-card-format";
 import { LiveAgeLabel } from "./LiveAgeLabel";
 import { resolveContextualTradeAction } from "../lib/trenches-card-action";
@@ -248,6 +249,9 @@ export function TrenchesSection({
     Map<
       string,
       {
+        name: string | null;
+        symbol: string | null;
+        logoUrl: string | null;
         priceUsd: number | null;
         marketCapUsd: number | null;
         liquidityUsd: number | null;
@@ -329,6 +333,7 @@ export function TrenchesSection({
             address: string;
             name?: string | null;
             symbol?: string | null;
+            logoUrl?: string | null;
             priceUsd: number | null;
             marketCapUsd: number | null;
             liquidityUsd: number | null;
@@ -435,10 +440,18 @@ export function TrenchesSection({
                 u.symbol && u.symbol !== "UNKNOWN" && existing.symbol === "UNKNOWN"
                   ? u.symbol
                   : existing.symbol;
+              const resolvedLogoUrl = u.logoUrl ?? existing.metadata?.logoUrl ?? null;
+              const hasHigherActivity =
+                (u.buys24h ?? 0) > (existing.buys24h ?? 0) ||
+                (u.sells24h ?? 0) > (existing.sells24h ?? 0);
+              const hasNewerMetrics =
+                hasHigherActivity || u.observedAtMs >= (existing.updatedAt ?? 0);
               if (
                 resolvedName !== existing.name ||
                 resolvedSymbol !== existing.symbol ||
-                (u.primaryPoolAddress && u.primaryPoolAddress !== existing.primaryPoolAddress)
+                resolvedLogoUrl !== (existing.metadata?.logoUrl ?? null) ||
+                (u.primaryPoolAddress && u.primaryPoolAddress !== existing.primaryPoolAddress) ||
+                hasNewerMetrics
               ) {
                 changed = true;
                 nextByCanonical.set(cid, {
@@ -446,6 +459,28 @@ export function TrenchesSection({
                   name: resolvedName,
                   symbol: resolvedSymbol,
                   primaryPoolAddress: u.primaryPoolAddress ?? existing.primaryPoolAddress,
+                  priceUsd: hasNewerMetrics
+                    ? (u.priceUsd ?? existing.priceUsd)
+                    : existing.priceUsd,
+                  marketCapUsd: hasNewerMetrics
+                    ? (u.marketCapUsd ?? existing.marketCapUsd ?? null)
+                    : (existing.marketCapUsd ?? null),
+                  liquidityUsd: hasNewerMetrics
+                    ? (u.liquidityUsd ?? existing.liquidityUsd)
+                    : existing.liquidityUsd,
+                  volume24hUsd: hasNewerMetrics
+                    ? (u.volume24hUsd ?? existing.volume24hUsd)
+                    : existing.volume24hUsd,
+                  change24hPct: hasNewerMetrics
+                    ? (u.change24hPct ?? existing.change24hPct)
+                    : existing.change24hPct,
+                  buys24h: u.buys24h ?? existing.buys24h ?? null,
+                  sells24h: u.sells24h ?? existing.sells24h ?? null,
+                  metadata: {
+                    ...existing.metadata,
+                    logoUrl: resolvedLogoUrl,
+                  },
+                  updatedAt: Math.max(existing.updatedAt ?? 0, u.observedAtMs),
                 });
               }
             }
@@ -470,6 +505,15 @@ export function TrenchesSection({
               }
               changed = true;
               next.set(cid, {
+                name:
+                  u.name && u.name !== "Unknown Token"
+                    ? u.name
+                    : (existing?.name ?? null),
+                symbol:
+                  u.symbol && u.symbol !== "UNKNOWN"
+                    ? u.symbol
+                    : (existing?.symbol ?? null),
+                logoUrl: u.logoUrl ?? existing?.logoUrl ?? null,
                 priceUsd: u.priceUsd ?? existing?.priceUsd ?? null,
                 marketCapUsd: u.marketCapUsd ?? existing?.marketCapUsd ?? null,
                 liquidityUsd: u.liquidityUsd ?? existing?.liquidityUsd ?? null,
@@ -910,6 +954,22 @@ export function TrenchesSection({
       }
       return {
         ...asset,
+        name:
+          overlay.name &&
+          overlay.name !== "Unknown Token" &&
+          asset.name === "Unknown Token"
+            ? overlay.name
+            : asset.name,
+        symbol:
+          overlay.symbol &&
+          overlay.symbol !== "UNKNOWN" &&
+          asset.symbol === "UNKNOWN"
+            ? overlay.symbol
+            : asset.symbol,
+        metadata: {
+          ...asset.metadata,
+          logoUrl: overlay.logoUrl ?? asset.metadata?.logoUrl ?? null,
+        },
         priceUsd: overlay.priceUsd ?? asset.priceUsd,
         marketCapUsd: overlay.marketCapUsd ?? asset.marketCapUsd ?? null,
         liquidityUsd: overlay.liquidityUsd ?? asset.liquidityUsd,
@@ -1758,14 +1818,27 @@ export function TrenchesSection({
                           className="rounded-xl border border-white/[0.08] bg-[#0b1216]"
                         />
                         <div className="min-w-0">
-                          <div className="flex items-baseline gap-1.5">
-                            <span className="truncate text-[15px] font-semibold leading-tight text-[#f4f8fa]">
-                              {asset.name}
-                            </span>
-                            <span className="shrink-0 font-mono text-xs font-semibold text-[#84fbe0]">
-                              {asset.symbol}
-                            </span>
-                          </div>
+                          {(() => {
+                            const identity = formatTrenchesTokenIdentity(asset);
+                            return (
+                              <div className="flex items-baseline gap-1.5">
+                                <span className="truncate text-[15px] font-semibold leading-tight text-[#f4f8fa]">
+                                  {identity.displayName}
+                                </span>
+                                {identity.displaySymbol ? (
+                                  <span
+                                    className={`shrink-0 font-mono text-xs font-semibold ${
+                                      identity.isPendingMetadata
+                                        ? "text-[#8fa3ae]"
+                                        : "text-[#84fbe0]"
+                                    }`}
+                                  >
+                                    {identity.displaySymbol}
+                                  </span>
+                                ) : null}
+                              </div>
+                            );
+                          })()}
                           <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-[10px] text-[#5e727e]">
                             <span>{abbreviateContractAddress(asset.address)} · SOL</span>
                             {board.id === "graduated" && lifecycle.venueLabel ? (

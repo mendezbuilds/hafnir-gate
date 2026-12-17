@@ -1127,6 +1127,7 @@ export interface LiveMarketAssetDelta {
   canonicalId: string;
   name: string;
   symbol: string;
+  logoUrl: string | null;
   priceUsd: number | null;
   marketCapUsd: number | null;
   liquidityUsd: number | null;
@@ -1191,6 +1192,7 @@ export async function listLiveMarketAssetUpdatesSince(params: {
       canonicalId: r.canonicalId,
       name: r.name,
       symbol: r.symbol,
+      logoUrl: r.logoUrl ?? null,
       priceUsd: r.priceUsd,
       marketCapUsd: r.marketCapUsd,
       liquidityUsd: r.liquidityUsd,

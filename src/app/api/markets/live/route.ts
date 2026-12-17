@@ -58,6 +58,7 @@ export async function GET(request: NextRequest) {
         canonicalId: `spot:solana:${mem.address}`,
         name: "",
         symbol: "",
+        logoUrl: mem.logoUrl ?? null,
         priceUsd: mem.priceUsd,
         marketCapUsd: mem.marketCapUsd,
         liquidityUsd: mem.liquidityUsd,
@@ -73,6 +74,10 @@ export async function GET(request: NextRequest) {
     } else {
       mergedByAddress.set(mem.address, {
         ...existing,
+        logoUrl:
+          mem.observedAtMs >= existing.observedAtMs && mem.logoUrl
+            ? mem.logoUrl
+            : (existing.logoUrl ?? mem.logoUrl ?? null),
         priceUsd:
           mem.observedAtMs >= existing.observedAtMs && mem.priceUsd !== null
             ? mem.priceUsd

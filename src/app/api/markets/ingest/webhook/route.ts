@@ -2,6 +2,10 @@ import type { NextRequest } from "next/server";
 import { after, NextResponse } from "next/server";
 import { ZodError } from "zod";
 import {
+  isBondingCurveDexId,
+  isListedSpotDexId,
+} from "@/lib/market-engine";
+import {
   enrichUngraduatedPumpFunCurves,
   getFreshSolUsdPrice,
   ingestNormalizedEvent,
@@ -225,7 +229,15 @@ export async function POST(request: NextRequest) {
           signature: adapted.event.txSignature,
         });
       } else {
-        if (adapted.event.eventType === "curve_graduated") {
+        const isGraduatedPoolInit =
+          adapted.event.eventType === "pool_initialized" &&
+          Boolean(adapted.event.pool) &&
+          !isBondingCurveDexId(adapted.event.pool?.dexId) &&
+          isListedSpotDexId(adapted.event.pool?.dexId);
+        if (
+          adapted.event.eventType === "curve_graduated" ||
+          isGraduatedPoolInit
+        ) {
           graduatedMints.add(adapted.event.token.address);
         } else if (res.origin === "pumpfun") {
           priorityMints.add(adapted.event.token.address);

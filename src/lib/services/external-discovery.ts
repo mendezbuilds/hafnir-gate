@@ -35,6 +35,7 @@ import {
   batchUpdateGraduatedMarketMetrics,
   batchUpdatePumpFunCurveEnrichment,
   classifyOriginFromDexOrProgram,
+  getCatalogAssetByNetworkAndAddress,
   hasIngestionEvent,
   listBondingActivityCandidates,
   listBondingPoolRefreshCandidates,
@@ -641,6 +642,7 @@ export async function resolveGraduatedPumpFunDexPoolsBatch(options?: {
     }
 
     let targetMints = priority.slice(0, MAX_POOLS_MULTI_BATCH_SIZE);
+    const placeholderRowsByMint = new Map<string, string>();
     if (targetMints.length === 0) {
       const [missing, placeholder] = await Promise.all([
         typeof listGraduatedMissingPoolCandidates === "function"
@@ -652,10 +654,15 @@ export async function resolveGraduatedPumpFunDexPoolsBatch(options?: {
         typeof listGraduatedPlaceholderMetadataCandidates === "function"
           ? listGraduatedPlaceholderMetadataCandidates({
               network: "solana",
-              limit: 10,
+              limit: 20,
             })
           : Promise.resolve([]),
       ]);
+      for (const row of placeholder) {
+        if (row.primaryPoolAddress) {
+          placeholderRowsByMint.set(row.address, row.primaryPoolAddress);
+        }
+      }
       targetMints = Array.from(
         new Set([...missing, ...placeholder].map((m) => m.address)),
       ).slice(0, MAX_POOLS_MULTI_BATCH_SIZE);
@@ -731,11 +738,125 @@ export async function resolveGraduatedPumpFunDexPoolsBatch(options?: {
           },
         ]);
       }
+      recordTokenActivitySnapshot(`solana:${address}`, {
+        address,
+        priceUsd: snap.priceUsd ?? null,
+        marketCapUsd: snap.marketCapUsd ?? null,
+        liquidityUsd: snap.liquidityUsd ?? null,
+        volume24hUsd: snap.volume24hUsd ?? null,
+        change24hPct: snap.change24hPct ?? null,
+        buys24h: snap.buys24h ?? null,
+        sells24h: snap.sells24h ?? null,
+        primaryPoolAddress: snap.primaryPoolAddress ?? null,
+        logoUrl: snap.logoUrl ?? null,
+        observedAtMs: effectiveNowMs,
+      });
       resolvedMints.add(address);
       resolvedCount += 1;
     }
 
-    const unresolvedMints = targetMints.filter((m) => !resolvedMints.has(m));
+    let unresolvedMints = targetMints.filter((m) => !resolvedMints.has(m));
+    if (
+      unresolvedMints.length > 0 &&
+      typeof coinGeckoOnchainAdapter?.refreshPoolsBatch === "function"
+    ) {
+      const poolToMint = new Map<string, string>();
+      for (const mint of unresolvedMints) {
+        const knownPool = placeholderRowsByMint.get(mint);
+        if (knownPool) {
+          poolToMint.set(knownPool, mint);
+          continue;
+        }
+        if (typeof getCatalogAssetByNetworkAndAddress === "function") {
+          const existingAsset = await getCatalogAssetByNetworkAndAddress(
+            "solana",
+            mint,
+          ).catch(() => null);
+          if (existingAsset?.asset?.primaryPoolAddress) {
+            poolToMint.set(existingAsset.asset.primaryPoolAddress, mint);
+          }
+        }
+      }
+
+      if (poolToMint.size > 0) {
+        const cgRes = await coinGeckoOnchainAdapter
+          .refreshPoolsBatch("solana", Array.from(poolToMint.keys()))
+          .catch(() => null);
+        if (cgRes?.status === "live" && cgRes.data && cgRes.data.length > 0) {
+          for (const spot of cgRes.data) {
+            const matchedMint =
+              (spot.primaryPoolAddress
+                ? poolToMint.get(spot.primaryPoolAddress)
+                : undefined) ??
+              (unresolvedMints.includes(spot.address) ? spot.address : undefined);
+            if (!matchedMint || !spot.primaryPoolAddress) continue;
+            if (isBondingCurveDexId(spot.dexId)) continue;
+
+            const assetRow = await upsertMarketAsset({
+              network: "solana",
+              address: matchedMint,
+              name: spot.name ?? "Unknown Token",
+              symbol: spot.symbol ?? "UNKNOWN",
+              logoUrl: spot.metadata?.logoUrl ?? null,
+              origin: "pumpfun",
+              launchPlatform: spot.dexId ?? "pumpswap",
+              priceUsd: spot.priceUsd ?? null,
+              marketCapUsd: spot.marketCapUsd ?? null,
+              liquidityUsd: spot.liquidityUsd ?? null,
+              volume24hUsd: spot.volume24hUsd ?? null,
+              change24hPct: spot.change24hPct ?? null,
+              graduated: true,
+              authoritativeGraduation: true,
+              primaryPoolAddress: spot.primaryPoolAddress,
+              providerSource: cgRes.providerName ?? "CoinGecko Onchain (Pool)",
+              observedAt,
+            });
+            await upsertMarketPool({
+              network: "solana",
+              poolAddress: spot.primaryPoolAddress,
+              baseAssetId: assetRow.id,
+              quoteSymbol: "SOL",
+              quoteAddress: "So11111111111111111111111111111111111111112",
+              dexId: spot.dexId ?? "pumpswap",
+              priceUsd: spot.priceUsd ?? null,
+              liquidityUsd: spot.liquidityUsd ?? null,
+              volume24hUsd: spot.volume24hUsd ?? null,
+              observedAt,
+              providerSource: cgRes.providerName ?? "CoinGecko Onchain (Pool)",
+            });
+            if (
+              (spot.buys24h != null || spot.sells24h != null) &&
+              typeof upsertDexTransactionSnapshots === "function"
+            ) {
+              await upsertDexTransactionSnapshots([
+                {
+                  addressNormalized: matchedMint,
+                  buys24h: spot.buys24h ?? null,
+                  sells24h: spot.sells24h ?? null,
+                  observedAt,
+                },
+              ]);
+            }
+            recordTokenActivitySnapshot(`solana:${matchedMint}`, {
+              address: matchedMint,
+              priceUsd: spot.priceUsd ?? null,
+              marketCapUsd: spot.marketCapUsd ?? null,
+              liquidityUsd: spot.liquidityUsd ?? null,
+              volume24hUsd: spot.volume24hUsd ?? null,
+              change24hPct: spot.change24hPct ?? null,
+              buys24h: spot.buys24h ?? null,
+              sells24h: spot.sells24h ?? null,
+              primaryPoolAddress: spot.primaryPoolAddress,
+              logoUrl: spot.metadata?.logoUrl ?? null,
+              observedAtMs: effectiveNowMs,
+            });
+            resolvedMints.add(matchedMint);
+            resolvedCount += 1;
+          }
+          unresolvedMints = targetMints.filter((m) => !resolvedMints.has(m));
+        }
+      }
+    }
     if (
       unresolvedMints.length > 0 &&
       typeof recordPumpFunCurveAttemptFailures === "function"

@@ -12,6 +12,7 @@ import {
   formatCount,
   formatMarketDataFreshness,
   formatSignedPct,
+  formatTrenchesTokenIdentity,
 } from "../lib/trenches-card-format";
 import { LiveAgeLabel } from "./LiveAgeLabel";
 import type {
@@ -60,6 +61,7 @@ export function MobileTrenchesCard({
       : null;
   const buysText = formatCount(asset.buys24h);
   const sellsText = formatCount(asset.sells24h);
+  const identity = formatTrenchesTokenIdentity(asset);
 
   return (
     <GlassPanel
@@ -85,11 +87,19 @@ export function MobileTrenchesCard({
           <div className="min-w-0">
             <div className="flex items-baseline gap-1.5">
               <span className="truncate text-[13px] font-semibold leading-tight text-[#f4f8fa]">
-                {asset.name}
+                {identity.displayName}
               </span>
-              <span className="shrink-0 font-mono text-[10px] font-bold uppercase tracking-wider text-[#19e6a2]">
-                {asset.symbol}
-              </span>
+              {identity.displaySymbol ? (
+                <span
+                  className={`shrink-0 font-mono text-[10px] font-bold uppercase tracking-wider ${
+                    identity.isPendingMetadata
+                      ? "text-[#8fa3ae]"
+                      : "text-[#19e6a2]"
+                  }`}
+                >
+                  {identity.displaySymbol}
+                </span>
+              ) : null}
             </div>
             {/* 3. Token details: shortened CA, live age, freshness */}
             <p className="mt-0.5 flex flex-wrap items-center gap-1 font-mono text-[10px] leading-tight text-[#5e727e]">
