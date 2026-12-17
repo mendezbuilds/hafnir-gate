@@ -252,7 +252,12 @@ export async function batchFetchPumpFunBondingCurves(
   if (validPairs.length === 0) return [];
 
   const rpcUrl = process.env.SOLANA_RPC_URL?.trim() || clusterApiUrl("mainnet-beta");
-  const connection = options?.connection ?? new Connection(rpcUrl, "confirmed");
+  const connection =
+    options?.connection ??
+    new Connection(rpcUrl, {
+      commitment: "confirmed",
+      disableRetryOnRateLimit: true,
+    });
   const accountInfos = await connection.getMultipleAccountsInfo(
     validPairs.map((p) => p.pda),
   );

@@ -426,4 +426,108 @@ describe("Phase 1 Automatic Solana Curve Enrichment", () => {
     ]);
     expect(dbOverride.execute).toHaveBeenCalledTimes(3);
   });
+
+  it("throttles priority webhook curve enrichment to 15s and never calls getSignaturesForAddress/getParsedTransactions", async () => {
+    const nowMs = 1_750_100_000_000;
+    const mint = makeMintAddress(999);
+    const dbOverride = {
+      execute: vi.fn(async () => ({
+        rows: [{ count: 1, last_request: nowMs, now_ms: nowMs }],
+      })),
+    };
+    listCandidatesMock.mockResolvedValue([
+      {
+        id: "asset-priority-1",
+        canonicalId: `spot:solana:${mint}`,
+        network: "solana",
+        address: mint,
+        addressNormalized: mint,
+        name: "Priority Token",
+        symbol: "PRIO",
+        decimals: 6,
+        origin: "pumpfun",
+        graduated: false,
+        priceUsd: null,
+        bondingCurveProgressPct: 0,
+        firstDiscoveredAt: new Date(nowMs - 5_000),
+        lastMarketDataUpdatedAt: null,
+      },
+    ]);
+    batchUpdateMock.mockResolvedValue(1);
+
+    const activeCurveData = buildCurveBuffer({
+      virtualTokenReserves: BigInt("900000000000000"),
+      virtualSolReserves: BigInt("45000000000"),
+      realTokenReserves: BigInt("600000000000000"),
+      realSolReserves: BigInt("15000000000"),
+      complete: false,
+    });
+    const fakeConnection = {
+      getMultipleAccountsInfo: vi.fn(async () => [
+        { owner: PUMP_FUN_PROGRAM_ID, data: activeCurveData },
+      ]),
+      getSignaturesForAddress: vi.fn(async () => []),
+      getParsedTransactions: vi.fn(async () => []),
+    } as unknown as Connection;
+
+    // First priority run executes 1 getMultipleAccountsInfo call and 0 signature/tx backfill calls
+    const first = await enrichUngraduatedPumpFunCurves({
+      nowMs,
+      priorityAddresses: [mint],
+      connection: fakeConnection,
+      dbOverride,
+    });
+    expect(first).toBe(1);
+    expect(fakeConnection.getMultipleAccountsInfo).toHaveBeenCalledTimes(1);
+    expect(fakeConnection.getSignaturesForAddress).not.toHaveBeenCalled();
+    expect(fakeConnection.getParsedTransactions).not.toHaveBeenCalled();
+
+    // Repeated priority runs within 15s (e.g. +2s, +10s) are throttled locally without DB/RPC calls
+    expect(
+      await enrichUngraduatedPumpFunCurves({
+        nowMs: nowMs + 2_000,
+        priorityAddresses: [mint],
+        connection: fakeConnection,
+        dbOverride,
+      }),
+    ).toBe(0);
+    expect(
+      await enrichUngraduatedPumpFunCurves({
+        nowMs: nowMs + 10_000,
+        priorityAddresses: [mint],
+        connection: fakeConnection,
+        dbOverride,
+      }),
+    ).toBe(0);
+    expect(dbOverride.execute).toHaveBeenCalledTimes(1);
+    expect(fakeConnection.getMultipleAccountsInfo).toHaveBeenCalledTimes(1);
+
+    // After 15s, priority enrichment runs again and still preserves graduation detection
+    const graduatedCurveData = buildCurveBuffer({
+      virtualTokenReserves: BigInt(0),
+      virtualSolReserves: BigInt(0),
+      realTokenReserves: BigInt(0),
+      realSolReserves: BigInt(0),
+      complete: true,
+    });
+    (fakeConnection.getMultipleAccountsInfo as ReturnType<typeof vi.fn>).mockResolvedValueOnce([
+      { owner: PUMP_FUN_PROGRAM_ID, data: graduatedCurveData },
+    ]);
+    const afterCooldown = await enrichUngraduatedPumpFunCurves({
+      nowMs: nowMs + 15_000,
+      priorityAddresses: [mint],
+      connection: fakeConnection,
+      dbOverride,
+    });
+    expect(afterCooldown).toBe(1);
+    expect(batchUpdateMock).toHaveBeenLastCalledWith([
+      expect.objectContaining({
+        addressNormalized: mint,
+        graduated: true,
+        bondingCurveProgressPct: 100,
+      }),
+    ]);
+    expect(fakeConnection.getSignaturesForAddress).not.toHaveBeenCalled();
+    expect(fakeConnection.getParsedTransactions).not.toHaveBeenCalled();
+  });
 });
