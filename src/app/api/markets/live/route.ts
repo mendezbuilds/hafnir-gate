@@ -2,6 +2,10 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getLiveActivityUpdatesSince } from "@/lib/services/bonding-activity-engine";
+import {
+  listLiveMarketAssetUpdatesSince,
+  type LiveMarketAssetDelta,
+} from "@/lib/services/market-catalog";
 
 const querySchema = z.object({
   network: z.literal("solana").default("solana"),
@@ -9,9 +13,9 @@ const querySchema = z.object({
 });
 
 /**
- * Lightweight incremental live-delta endpoint for Trenches.
- * Returns only recent activity/trade snapshots updated since `since` without
- * triggering RPC calls or full-catalog database queries.
+ * Dynamic incremental live-delta endpoint for Trenches.
+ * Queries PostgreSQL (`market_asset` + 24h `ingestion_event` trade counts) and
+ * merges any warm-instance activity snapshots updated since `since`.
  */
 export async function GET(request: NextRequest) {
   const sp = request.nextUrl.searchParams;
@@ -28,11 +32,78 @@ export async function GET(request: NextRequest) {
   }
 
   const nowMs = Date.now();
-  const updates = getLiveActivityUpdatesSince(parsed.data.since, nowMs);
+  const sinceMs = parsed.data.since;
 
-  return NextResponse.json({
-    network: parsed.data.network,
-    updates,
-    serverTimeMs: nowMs,
-  });
+  const [dbUpdates, memoryUpdates] = await Promise.all([
+    listLiveMarketAssetUpdatesSince({ sinceMs, limit: 60 }).catch(
+      () => [] as LiveMarketAssetDelta[],
+    ),
+    Promise.resolve(getLiveActivityUpdatesSince(sinceMs, nowMs)),
+  ]);
+
+  const mergedByAddress = new Map<string, LiveMarketAssetDelta>();
+  for (const row of dbUpdates) {
+    mergedByAddress.set(row.address, row);
+  }
+  for (const mem of memoryUpdates) {
+    const existing = mergedByAddress.get(mem.address);
+    if (!existing) {
+      mergedByAddress.set(mem.address, {
+        address: mem.address,
+        canonicalId: `spot:solana:${mem.address}`,
+        name: "",
+        symbol: "",
+        priceUsd: mem.priceUsd,
+        marketCapUsd: mem.marketCapUsd,
+        liquidityUsd: mem.liquidityUsd,
+        volume24hUsd: mem.volume24hUsd,
+        change24hPct: mem.change24hPct,
+        bondingCurveProgressPct: null,
+        graduated: false,
+        primaryPoolAddress: mem.primaryPoolAddress,
+        buys24h: mem.buys24h,
+        sells24h: mem.sells24h,
+        observedAtMs: mem.observedAtMs,
+      });
+    } else {
+      mergedByAddress.set(mem.address, {
+        ...existing,
+        priceUsd:
+          mem.observedAtMs >= existing.observedAtMs && mem.priceUsd !== null
+            ? mem.priceUsd
+            : existing.priceUsd,
+        volume24hUsd:
+          mem.observedAtMs >= existing.observedAtMs &&
+          mem.volume24hUsd !== null
+            ? mem.volume24hUsd
+            : existing.volume24hUsd,
+        buys24h:
+          mem.buys24h !== null
+            ? Math.max(mem.buys24h, existing.buys24h ?? 0)
+            : existing.buys24h,
+        sells24h:
+          mem.sells24h !== null
+            ? Math.max(mem.sells24h, existing.sells24h ?? 0)
+            : existing.sells24h,
+        observedAtMs: Math.max(existing.observedAtMs, mem.observedAtMs),
+      });
+    }
+  }
+
+  const updates = Array.from(mergedByAddress.values()).sort(
+    (a, b) => b.observedAtMs - a.observedAtMs,
+  );
+
+  return NextResponse.json(
+    {
+      network: parsed.data.network,
+      updates,
+      serverTimeMs: nowMs,
+    },
+    {
+      headers: {
+        "Cache-Control": "no-store, max-age=0",
+      },
+    },
+  );
 }

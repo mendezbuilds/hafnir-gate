@@ -9,6 +9,10 @@ import {
 } from "@/lib/services/external-discovery";
 import { recordOnChainTradeEvent } from "@/lib/services/bonding-activity-engine";
 import {
+  recordIngestionEvent,
+  recordPersistentTradeMetrics,
+} from "@/lib/services/market-catalog";
+import {
   adaptWebhookPayloadItem,
   logWebhookEvent,
 } from "@/lib/services/helius-webhook-adapter";
@@ -109,6 +113,7 @@ export async function POST(request: NextRequest) {
   }> = [];
 
   let hasTradeEvents = false;
+  const priorityMints = new Set<string>();
   for (const item of events) {
     const metadataBudgetExceeded =
       metadataFetchAttempts >= MAX_BATCH_METADATA_FETCHES ||
@@ -159,6 +164,26 @@ export async function POST(request: NextRequest) {
         adapted.event.solAmount !== null && solUsd !== null
           ? adapted.event.solAmount * solUsd
           : null;
+
+      let dbDuplicate = false;
+      if (process.env.DATABASE_URL) {
+        const recorded = await recordIngestionEvent({
+          eventKey: adapted.event.eventId,
+          network: "solana",
+          source: `helius_trade:${adapted.event.side}:${adapted.event.mint}`,
+          txSignature: adapted.event.txSignature,
+          eventTimestamp: new Date(adapted.event.timestampMs),
+        });
+        dbDuplicate = !recorded.accepted;
+        if (recorded.accepted) {
+          await recordPersistentTradeMetrics({
+            address: adapted.event.mint,
+            volumeUsd,
+            observedAt: new Date(adapted.event.timestampMs),
+          }).catch(() => undefined);
+        }
+      }
+
       const tradeRes = recordOnChainTradeEvent({
         eventId: adapted.event.eventId,
         address: adapted.event.mint,
@@ -166,13 +191,17 @@ export async function POST(request: NextRequest) {
         volumeUsd,
         timestampMs: adapted.event.timestampMs,
       });
-      if (!tradeRes.duplicate) {
+
+      const isDuplicate = dbDuplicate || tradeRes.duplicate;
+      if (!isDuplicate) {
         hasTradeEvents = true;
+        priorityMints.add(adapted.event.mint);
       }
       logWebhookEvent("info", "webhook_trade_processed", {
         mint: adapted.event.mint,
         side: adapted.event.side,
-        duplicate: tradeRes.duplicate,
+        volumeUsd,
+        duplicate: isDuplicate,
         signature: adapted.event.txSignature,
       });
       continue;
@@ -194,6 +223,9 @@ export async function POST(request: NextRequest) {
           signature: adapted.event.txSignature,
         });
       } else {
+        if (res.origin === "pumpfun") {
+          priorityMints.add(adapted.event.token.address);
+        }
         logWebhookEvent("info", "webhook_event_ingested", {
           canonicalId: res.canonicalId,
           origin: res.origin,
@@ -243,9 +275,12 @@ export async function POST(request: NextRequest) {
     try {
       after(async () => {
         try {
-          const enrichedCount = await enrichUngraduatedPumpFunCurves();
+          const enrichedCount = await enrichUngraduatedPumpFunCurves({
+            priorityAddresses: Array.from(priorityMints),
+          });
           logWebhookEvent("info", "webhook_curve_enrichment_completed", {
             enrichedCount,
+            priorityMints: priorityMints.size,
           });
         } catch (err) {
           logWebhookEvent("warn", "webhook_curve_enrichment_failed", {

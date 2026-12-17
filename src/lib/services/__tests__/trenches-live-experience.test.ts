@@ -218,4 +218,57 @@ describe("Trenches Live Data & Bonding Experience", () => {
     expect(deltas[0]?.sells24h).toBe(1);
     expect(deltas[0]?.volume24hUsd).toBe(150);
   });
+
+  it("GET /api/markets/live queries PostgreSQL across cold serverless instances with no-store headers", async () => {
+    vi.resetModules();
+    const mockDbUpdates = [
+      {
+        address: "MintColdDb111111111111111111111111111111111",
+        canonicalId: "spot:solana:MintColdDb111111111111111111111111111111111",
+        name: "Cold DB Token",
+        symbol: "COLD",
+        priceUsd: 0.00042,
+        marketCapUsd: 420_000,
+        liquidityUsd: 8_400,
+        volume24hUsd: 12_500,
+        change24hPct: 18.2,
+        bondingCurveProgressPct: 64,
+        graduated: false,
+        primaryPoolAddress: null,
+        buys24h: 19,
+        sells24h: 7,
+        observedAtMs: 1_750_000_050_000,
+      },
+    ];
+
+    vi.doMock("@/lib/services/market-catalog", async () => {
+      const actual = await vi.importActual<
+        typeof import("@/lib/services/market-catalog")
+      >("@/lib/services/market-catalog");
+      return {
+        ...actual,
+        listLiveMarketAssetUpdatesSince: vi.fn(async () => mockDbUpdates),
+      };
+    });
+
+    const { NextRequest } = await import("next/server");
+    const { GET } = await import("@/app/api/markets/live/route");
+    const req = new NextRequest(
+      "https://hafnir.app/api/markets/live?network=solana&since=1750000000000",
+    );
+    const res = await GET(req);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toContain("no-store");
+
+    const json = (await res.json()) as {
+      updates: typeof mockDbUpdates;
+      serverTimeMs: number;
+    };
+    expect(json.updates).toHaveLength(1);
+    expect(json.updates[0]?.symbol).toBe("COLD");
+    expect(json.updates[0]?.buys24h).toBe(19);
+    expect(json.updates[0]?.sells24h).toBe(7);
+    expect(json.updates[0]?.bondingCurveProgressPct).toBe(64);
+    expect(typeof json.serverTimeMs).toBe("number");
+  });
 });

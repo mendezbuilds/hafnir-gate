@@ -722,6 +722,7 @@ export async function enrichUngraduatedPumpFunCurves(options?: {
   nowMs?: number;
   force?: boolean;
   dbOverride?: RateLimitExecutor;
+  priorityAddresses?: string[];
 }): Promise<number> {
   if (inFlightCurveEnrichment && !options?.force && !options?.connection) {
     return inFlightCurveEnrichment;
@@ -777,10 +778,20 @@ export async function enrichUngraduatedPumpFunCurves(options?: {
         return 0;
       }
 
-      const batch = selectPumpFunCurveBatch(candidates, {
+      const selected = selectPumpFunCurveBatch(candidates, {
         maxBatchSize: MAX_PUMPFUN_CURVE_BATCH_SIZE,
         nowMs: options?.nowMs,
       });
+      const prioritySet = new Set(
+        (options?.priorityAddresses ?? []).map((a) => a.trim()).filter(Boolean),
+      );
+      const batch =
+        prioritySet.size > 0
+          ? [
+              ...candidates.filter((c) => prioritySet.has(c.address)),
+              ...selected.filter((c) => !prioritySet.has(c.address)),
+            ].slice(0, MAX_PUMPFUN_CURVE_BATCH_SIZE)
+          : selected;
       if (batch.length === 0) {
         return 0;
       }

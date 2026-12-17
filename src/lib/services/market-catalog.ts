@@ -970,6 +970,147 @@ export async function batchUpdatePumpFunCurveEnrichment(
 }
 
 /**
+ * Persists an accepted on-chain trade's volume and freshness timestamp into `market_asset`
+ * so all serverless instances and `/api/markets/live` observe the update immediately.
+ */
+export async function recordPersistentTradeMetrics(params: {
+  address: string;
+  volumeUsd: number | null;
+  observedAt: Date;
+}): Promise<void> {
+  const db = getDb();
+  const volDelta =
+    params.volumeUsd !== null &&
+    Number.isFinite(params.volumeUsd) &&
+    params.volumeUsd > 0
+      ? params.volumeUsd
+      : 0;
+
+  await db.execute(sql`
+    UPDATE market_asset
+    SET
+      volume_24h_usd = CASE
+        WHEN ${volDelta}::double precision > 0
+        THEN COALESCE(volume_24h_usd, 0) + ${volDelta}::double precision
+        ELSE volume_24h_usd
+      END,
+      last_market_data_updated_at = GREATEST(
+        COALESCE(last_market_data_updated_at, ${params.observedAt.toISOString()}::timestamp),
+        ${params.observedAt.toISOString()}::timestamp
+      ),
+      updated_at = NOW()
+    WHERE network = 'solana'
+      AND address_normalized = ${params.address.trim()}
+  `);
+}
+
+export interface LiveMarketAssetDelta {
+  address: string;
+  canonicalId: string;
+  name: string;
+  symbol: string;
+  priceUsd: number | null;
+  marketCapUsd: number | null;
+  liquidityUsd: number | null;
+  volume24hUsd: number | null;
+  change24hPct: number | null;
+  bondingCurveProgressPct: number | null;
+  graduated: boolean;
+  primaryPoolAddress: string | null;
+  buys24h: number | null;
+  sells24h: number | null;
+  observedAtMs: number;
+}
+
+/**
+ * Queries PostgreSQL for Solana assets updated after `sinceMs` along with
+ * 24-hour buy/sell counts aggregated from `ingestion_event`.
+ */
+export async function listLiveMarketAssetUpdatesSince(params: {
+  sinceMs: number;
+  limit?: number;
+}): Promise<LiveMarketAssetDelta[]> {
+  if (!process.env.DATABASE_URL) return [];
+  const db = getDb();
+  const limit = Math.max(1, Math.min(params.limit ?? 60, 100));
+  const sinceDate = new Date(
+    params.sinceMs > 0 ? params.sinceMs : Date.now() - 5 * 60 * 1000,
+  );
+
+  const rows = await db
+    .select()
+    .from(marketAsset)
+    .where(
+      and(
+        eq(marketAsset.network, "solana"),
+        eq(marketAsset.isActive, true),
+        or(
+          sql`${marketAsset.updatedAt} > ${sinceDate}`,
+          sql`${marketAsset.lastMarketDataUpdatedAt} > ${sinceDate}`,
+        )!,
+      ),
+    )
+    .orderBy(desc(marketAsset.updatedAt))
+    .limit(limit);
+
+  if (rows.length === 0) return [];
+
+  const cutoff24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  const tradeCounts = new Map<string, { buys: number; sells: number }>();
+
+  try {
+    const aggResult = await db.execute(sql`
+      SELECT
+        split_part(source, ':', 3) AS mint,
+        split_part(source, ':', 2) AS side,
+        COUNT(*)::int AS cnt
+      FROM ingestion_event
+      WHERE network = 'solana'
+        AND source LIKE 'helius_trade:%'
+        AND event_timestamp >= ${cutoff24h.toISOString()}::timestamp
+      GROUP BY 1, 2
+    `);
+    const aggRows =
+      (aggResult as { rows?: Array<{ mint?: string; side?: string; cnt?: number }> })
+        ?.rows ?? [];
+    for (const r of aggRows) {
+      if (!r.mint) continue;
+      const entry = tradeCounts.get(r.mint) ?? { buys: 0, sells: 0 };
+      if (r.side === "buy") entry.buys += Number(r.cnt ?? 0);
+      if (r.side === "sell") entry.sells += Number(r.cnt ?? 0);
+      tradeCounts.set(r.mint, entry);
+    }
+  } catch {
+    // Non-fatal: return asset metrics even if trade-count aggregation fails
+  }
+
+  return rows.map((r) => {
+    const counts = tradeCounts.get(r.addressNormalized);
+    const updatedMs = Math.max(
+      r.updatedAt.getTime(),
+      r.lastMarketDataUpdatedAt?.getTime() ?? 0,
+    );
+    return {
+      address: r.address,
+      canonicalId: r.canonicalId,
+      name: r.name,
+      symbol: r.symbol,
+      priceUsd: r.priceUsd,
+      marketCapUsd: r.marketCapUsd,
+      liquidityUsd: r.liquidityUsd,
+      volume24hUsd: r.volume24hUsd,
+      change24hPct: r.change24hPct,
+      bondingCurveProgressPct: r.bondingCurveProgressPct,
+      graduated: r.graduated,
+      primaryPoolAddress: r.primaryPoolAddress,
+      buys24h: counts ? counts.buys : null,
+      sells24h: counts ? counts.sells : null,
+      observedAtMs: updatedMs,
+    };
+  });
+}
+
+/**
  * Lists active graduated catalog assets with a known primary pool address,
  * ordered stalest-first (`lastMarketDataUpdatedAt ASC NULLS FIRST`) for fair
  * round-robin market-data refresh rotation.

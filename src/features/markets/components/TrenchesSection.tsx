@@ -16,7 +16,7 @@ import {
   X,
   Zap,
 } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, GlassPanel, Input } from "@/components/ui";
 import { JupiterSwapPanel } from "@/features/trading/components/JupiterSwapPanel";
@@ -283,14 +283,20 @@ export function TrenchesSection({
       refetchOnWindowFocus: true,
     });
 
-  // Lightweight 5s incremental live-delta sync for real-time buys/sells, volume, and price updates
+  const liveCursorMsRef = useRef<number>(0);
+
+  // Lightweight 5s incremental live-delta sync for real-time buys/sells, volume, curve progress, and price updates
   useQuery({
     queryKey: ["assets-trenches-solana-live-deltas"],
     queryFn: async () => {
       try {
-        const res = await fetch("/api/markets/live?network=solana&since=0");
+        const res = await fetch(
+          `/api/markets/live?network=solana&since=${liveCursorMsRef.current}`,
+          { cache: "no-store" },
+        );
         if (!res.ok) return { updates: [] };
         const json = (await res.json()) as {
+          serverTimeMs?: number;
           updates?: Array<{
             address: string;
             priceUsd: number | null;
@@ -298,24 +304,66 @@ export function TrenchesSection({
             liquidityUsd: number | null;
             volume24hUsd: number | null;
             change24hPct: number | null;
+            bondingCurveProgressPct?: number | null;
+            graduated?: boolean;
+            primaryPoolAddress?: string | null;
             buys24h: number | null;
             sells24h: number | null;
             observedAtMs: number;
           }>;
         };
+        if (typeof json.serverTimeMs === "number" && json.serverTimeMs > 0) {
+          liveCursorMsRef.current = Math.max(0, json.serverTimeMs - 1_000);
+        }
         const updates = json.updates ?? [];
         if (updates.length > 0) {
+          let sawGraduationOrNewMint = false;
           setRetainedBondingState((prev) => {
-            if (prev.byCanonical.size === 0) return prev;
             let changed = false;
             const nextByCanonical = new Map(prev.byCanonical);
             for (const u of updates) {
               const cid = `spot:solana:${u.address}`;
               const existing = nextByCanonical.get(cid);
-              if (!existing || u.observedAtMs < (existing.updatedAt ?? 0)) {
+              if (!existing) {
+                if (!u.graduated) {
+                  sawGraduationOrNewMint = true;
+                }
+                continue;
+              }
+              if (u.observedAtMs < (existing.updatedAt ?? 0)) {
+                continue;
+              }
+              if (u.graduated === true && !existing.graduated) {
+                sawGraduationOrNewMint = true;
+                nextByCanonical.delete(cid);
+                changed = true;
                 continue;
               }
               changed = true;
+              const nextCurve =
+                u.bondingCurveProgressPct !== undefined &&
+                u.bondingCurveProgressPct !== null &&
+                Number.isFinite(u.bondingCurveProgressPct)
+                  ? {
+                      program: "pump-fun" as const,
+                      progressPct: u.bondingCurveProgressPct,
+                      virtualSolReserves:
+                        existing.bondingCurve?.virtualSolReserves ?? "0",
+                      virtualTokenReserves:
+                        existing.bondingCurve?.virtualTokenReserves ?? "0",
+                      realSolReserves:
+                        existing.bondingCurve?.realSolReserves ?? null,
+                      realTokenReserves:
+                        existing.bondingCurve?.realTokenReserves ?? null,
+                      graduated: Boolean(u.graduated ?? existing.graduated),
+                      pumpSwapPoolAddress:
+                        u.primaryPoolAddress ??
+                        existing.bondingCurve?.pumpSwapPoolAddress ??
+                        null,
+                      updatedAt: u.observedAtMs,
+                    }
+                  : existing.bondingCurve;
+
               nextByCanonical.set(cid, {
                 ...existing,
                 priceUsd: u.priceUsd ?? existing.priceUsd,
@@ -323,6 +371,7 @@ export function TrenchesSection({
                 liquidityUsd: u.liquidityUsd ?? existing.liquidityUsd,
                 volume24hUsd: u.volume24hUsd ?? existing.volume24hUsd,
                 change24hPct: u.change24hPct ?? existing.change24hPct,
+                bondingCurve: nextCurve,
                 buys24h: u.buys24h ?? existing.buys24h ?? null,
                 sells24h: u.sells24h ?? existing.sells24h ?? null,
                 updatedAt: u.observedAtMs,
@@ -330,6 +379,14 @@ export function TrenchesSection({
             }
             return changed ? { ...prev, byCanonical: nextByCanonical } : prev;
           });
+          if (sawGraduationOrNewMint) {
+            void queryClient.invalidateQueries({
+              queryKey: ["assets-trenches-solana-new-catalog"],
+            });
+            void queryClient.invalidateQueries({
+              queryKey: ["assets-trenches-solana-graduated-catalog"],
+            });
+          }
         }
         return json;
       } catch {
