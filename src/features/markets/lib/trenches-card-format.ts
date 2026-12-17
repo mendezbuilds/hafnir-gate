@@ -1,8 +1,8 @@
 export function formatCompactUsd(v: number | null | undefined): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
-  if (v === 0) return "$0.00";
-  const sign = v < 0 ? "-" : "";
-  const abs = Math.abs(v);
+  const safe = v === null || v === undefined || !Number.isFinite(v) ? 0 : v;
+  if (safe === 0) return "$0.00";
+  const sign = safe < 0 ? "-" : "";
+  const abs = Math.abs(safe);
   if (abs >= 1_000_000_000) return `${sign}$${(abs / 1_000_000_000).toFixed(2)}B`;
   if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
   if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(1)}K`;
@@ -15,10 +15,10 @@ export function formatDetailUsd(
   v: number | null | undefined,
   maxFrac = 4,
 ): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
-  if (v === 0) return "$0.00";
-  const sign = v < 0 ? "-" : "";
-  const abs = Math.abs(v);
+  const safe = v === null || v === undefined || !Number.isFinite(v) ? 0 : v;
+  if (safe === 0) return "$0.00";
+  const sign = safe < 0 ? "-" : "";
+  const abs = Math.abs(safe);
   if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
   if (abs >= 1_000) {
     return `${sign}$${abs.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
@@ -30,13 +30,13 @@ export function formatDetailUsd(
 }
 
 export function formatSignedPct(v: number | null | undefined): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
-  return `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
+  const safe = v === null || v === undefined || !Number.isFinite(v) ? 0 : v;
+  return `${safe >= 0 ? "+" : ""}${safe.toFixed(1)}%`;
 }
 
 export function formatCount(v: number | null | undefined): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
-  return v.toLocaleString("en-US");
+  const safe = v === null || v === undefined || !Number.isFinite(v) ? 0 : v;
+  return safe.toLocaleString("en-US");
 }
 
 export function formatDiscoveryAge(

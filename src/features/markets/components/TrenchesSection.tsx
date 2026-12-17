@@ -409,8 +409,24 @@ export function TrenchesSection({
                     }
                   : existing.bondingCurve;
 
+              const resolvedBondName =
+                u.name && u.name !== "Unknown Token" && existing.name === "Unknown Token"
+                  ? u.name
+                  : existing.name;
+              const resolvedBondSymbol =
+                u.symbol && u.symbol !== "UNKNOWN" && existing.symbol === "UNKNOWN"
+                  ? u.symbol
+                  : existing.symbol;
+              const resolvedBondLogoUrl = u.logoUrl ?? existing.metadata?.logoUrl ?? null;
+
               nextByCanonical.set(cid, {
                 ...existing,
+                name: resolvedBondName,
+                symbol: resolvedBondSymbol,
+                metadata: {
+                  ...existing.metadata,
+                  logoUrl: resolvedBondLogoUrl,
+                },
                 priceUsd: u.priceUsd ?? existing.priceUsd,
                 marketCapUsd: u.marketCapUsd ?? existing.marketCapUsd ?? null,
                 liquidityUsd: u.liquidityUsd ?? existing.liquidityUsd,
