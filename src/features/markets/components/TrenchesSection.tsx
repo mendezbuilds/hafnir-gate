@@ -327,6 +327,8 @@ export function TrenchesSection({
           serverTimeMs?: number;
           updates?: Array<{
             address: string;
+            name?: string | null;
+            symbol?: string | null;
             priceUsd: number | null;
             marketCapUsd: number | null;
             liquidityUsd: number | null;
@@ -414,6 +416,38 @@ export function TrenchesSection({
                 sells24h: u.sells24h ?? existing.sells24h ?? null,
                 updatedAt: u.observedAtMs,
               });
+            }
+            return changed ? { ...prev, byCanonical: nextByCanonical } : prev;
+          });
+          setRetainedGraduatedState((prev) => {
+            let changed = false;
+            const nextByCanonical = new Map(prev.byCanonical);
+            for (const u of updates) {
+              if (!u.graduated) continue;
+              const cid = `spot:solana:${u.address}`;
+              const existing = nextByCanonical.get(cid);
+              if (!existing) continue;
+              const resolvedName =
+                u.name && u.name !== "Unknown Token" && existing.name === "Unknown Token"
+                  ? u.name
+                  : existing.name;
+              const resolvedSymbol =
+                u.symbol && u.symbol !== "UNKNOWN" && existing.symbol === "UNKNOWN"
+                  ? u.symbol
+                  : existing.symbol;
+              if (
+                resolvedName !== existing.name ||
+                resolvedSymbol !== existing.symbol ||
+                (u.primaryPoolAddress && u.primaryPoolAddress !== existing.primaryPoolAddress)
+              ) {
+                changed = true;
+                nextByCanonical.set(cid, {
+                  ...existing,
+                  name: resolvedName,
+                  symbol: resolvedSymbol,
+                  primaryPoolAddress: u.primaryPoolAddress ?? existing.primaryPoolAddress,
+                });
+              }
             }
             return changed ? { ...prev, byCanonical: nextByCanonical } : prev;
           });

@@ -2,6 +2,8 @@ import type { SpotAsset } from "@/lib/market-engine";
 
 export interface SolanaTokenActivitySnapshot {
   address: string;
+  name?: string | null;
+  symbol?: string | null;
   priceUsd: number | null;
   marketCapUsd: number | null;
   liquidityUsd: number | null;
@@ -195,6 +197,8 @@ interface DexScreenerPair {
   pairAddress?: unknown;
   baseToken?: {
     address?: unknown;
+    name?: unknown;
+    symbol?: unknown;
   };
   priceUsd?: unknown;
   marketCap?: unknown;
@@ -316,6 +320,14 @@ export async function fetchSolanaTokenActivityBatch(
 
       const snapshot: SolanaTokenActivitySnapshot = {
         address,
+        name:
+          typeof pair.baseToken?.name === "string" && pair.baseToken.name.trim()
+            ? pair.baseToken.name.trim()
+            : null,
+        symbol:
+          typeof pair.baseToken?.symbol === "string" && pair.baseToken.symbol.trim()
+            ? pair.baseToken.symbol.trim()
+            : null,
         priceUsd,
         marketCapUsd,
         liquidityUsd,

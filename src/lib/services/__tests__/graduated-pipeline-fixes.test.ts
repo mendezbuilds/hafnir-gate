@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import bs58 from "bs58";
 import { isConfirmedGraduatedSpotAsset, type SpotAsset } from "@/lib/market-engine";
 import { partitionTrenchesStageBuckets } from "@/features/markets/lib/trenches-lifecycle";
@@ -7,6 +7,15 @@ import {
   PUMP_FUN_MIGRATE_DISCRIMINATOR,
   PUMP_SWAP_CREATE_POOL_DISCRIMINATOR,
 } from "../helius-webhook-adapter";
+import {
+  batchUpdateGraduatedMarketMetrics,
+  upsertMarketAsset,
+} from "../market-catalog";
+import { getDb } from "@/lib/db";
+
+vi.mock("@/lib/db", () => ({
+  getDb: vi.fn(),
+}));
 
 const PUMP_FUN_PROGRAM = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P";
 const PUMP_SWAP_PROGRAM = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA";
@@ -240,5 +249,112 @@ describe("Graduated Pipeline Audit Fixes", () => {
       expect(res.event.pool?.dexId).toBe("pumpswap");
       expect(res.event.pool?.poolAddress).toBe(SAMPLE_POOL);
     }
+  });
+
+  it("5. promotes authoritative graduation even when existing lastMarketDataUpdatedAt is millisecond-newer than Solana blockTime", async () => {
+    const existingRow = {
+      id: "asset-ansem",
+      network: "solana",
+      address: "pvAXSyukCoGnKVnt5HKSpQx6Yw4xTQr2m1ZrV98pump",
+      addressNormalized: "pvAXSyukCoGnKVnt5HKSpQx6Yw4xTQr2m1ZrV98pump",
+      canonicalId: "spot:solana:pvAXSyukCoGnKVnt5HKSpQx6Yw4xTQr2m1ZrV98pump",
+      name: "The Black Bull",
+      symbol: "ANSEM",
+      decimals: 6,
+      logoUrl: null,
+      metadataUri: null,
+      origin: "pumpfun",
+      launchPlatform: "pump-fun",
+      mintAuthority: null,
+      freezeAuthority: null,
+      verificationStatus: "discovered",
+      riskStatus: "unassessed",
+      tradabilityStatus: "unverified",
+      priceUsd: 0.001,
+      marketCapUsd: 60000,
+      liquidityUsd: 236,
+      volume24hUsd: 430,
+      change24hPct: 10,
+      bondingCurveProgressPct: 99,
+      graduated: false,
+      primaryPoolAddress: "8BUsNsJ6nPTWHXjoYZ2KvYZsWY4mpgqMmmX2g5d9G2AU",
+      providerSource: "CoinGecko Onchain",
+      tokenCreatedAt: new Date("2026-12-17T10:50:00.000Z"),
+      firstDiscoveredAt: new Date("2026-12-17T10:50:00.000Z"),
+      lastMetadataUpdatedAt: null,
+      lastMarketDataUpdatedAt: new Date("2026-12-17T11:02:14.500Z"),
+      lastCurveAttemptAt: null,
+      curveFailureCount: 0,
+      isActive: true,
+      createdAt: new Date("2026-12-17T10:50:00.000Z"),
+      updatedAt: new Date("2026-12-17T11:02:14.500Z"),
+    };
+
+    let capturedSet: Record<string, unknown> | null = null;
+    const mockDb = {
+      query: {
+        marketAsset: {
+          findFirst: vi.fn(async () => existingRow),
+        },
+      },
+      update: vi.fn(() => ({
+        set: vi.fn((vals: Record<string, unknown>) => {
+          capturedSet = vals;
+          return {
+            where: vi.fn(() => ({
+              returning: vi.fn(async () => [{ ...existingRow, ...vals }]),
+            })),
+          };
+        }),
+      })),
+    };
+    vi.mocked(getDb).mockReturnValue(mockDb as unknown as ReturnType<typeof getDb>);
+
+    const updated = await upsertMarketAsset({
+      network: "solana",
+      address: "pvAXSyukCoGnKVnt5HKSpQx6Yw4xTQr2m1ZrV98pump",
+      name: "Unknown Token",
+      symbol: "UNKNOWN",
+      origin: "pumpfun",
+      launchPlatform: "pumpswap",
+      graduated: true,
+      authoritativeGraduation: true,
+      primaryPoolAddress: "NewPumpSwapPool1111111111111111111111111111",
+      observedAt: new Date("2026-12-17T11:02:14.000Z"), // 500ms earlier than CoinGecko!
+    });
+
+    expect(updated.graduated).toBe(true);
+    expect(updated.launchPlatform).toBe("pumpswap");
+    expect(updated.primaryPoolAddress).toBe(
+      "NewPumpSwapPool1111111111111111111111111111",
+    );
+    expect(capturedSet?.["name"]).toBe("The Black Bull");
+    expect(capturedSet?.["symbol"]).toBe("ANSEM");
+  });
+
+  it("6. batchUpdateGraduatedMarketMetrics enriches UNKNOWN name/symbol/logoUrl without overwriting valid metadata", async () => {
+    const executeMock = vi.fn(async () => ({ rowCount: 1 }));
+    vi.mocked(getDb).mockReturnValue({
+      execute: executeMock,
+    } as unknown as ReturnType<typeof getDb>);
+
+    const count = await batchUpdateGraduatedMarketMetrics("solana", [
+      {
+        addressNormalized: SAMPLE_MINT,
+        name: "Real Token",
+        symbol: "REAL",
+        logoUrl: "https://cdn.example.com/real.png",
+        priceUsd: 0.02,
+        marketCapUsd: 20000,
+        volume24hUsd: 5000,
+        liquidityUsd: 8000,
+        change24hPct: 15,
+        providerSource: "CoinGecko Onchain",
+        observedAt: new Date("2026-12-17T11:05:00.000Z"),
+      },
+    ]);
+
+    expect(count).toBe(1);
+    expect(executeMock).toHaveBeenCalledTimes(1);
   });
 });

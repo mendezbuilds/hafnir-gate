@@ -46,6 +46,7 @@ import {
   listBondingPoolRefreshCandidates,
   listCatalogAssets,
   listGraduatedMissingPoolCandidates,
+  listGraduatedPlaceholderMetadataCandidates,
   listGraduatedRefreshCandidates,
   listPumpFunCurveEnrichmentCandidates,
   recordIngestionEvent,
@@ -556,6 +557,9 @@ async function executePoolsMultiRefresh(params: {
     }
     updates.push({
       addressNormalized: candidate.addressNormalized ?? candidate.address,
+      name: match.name,
+      symbol: match.symbol,
+      logoUrl: match.metadata?.logoUrl ?? null,
       priceUsd: match.priceUsd,
       marketCapUsd: match.marketCapUsd ?? null,
       volume24hUsd: match.volume24hUsd,
@@ -642,12 +646,24 @@ export async function resolveGraduatedPumpFunDexPoolsBatch(options?: {
     }
 
     let targetMints = priority.slice(0, MAX_POOLS_MULTI_BATCH_SIZE);
-    if (targetMints.length === 0 && typeof listGraduatedMissingPoolCandidates === "function") {
-      const missing = await listGraduatedMissingPoolCandidates({
-        network: "solana",
-        limit: MAX_POOLS_MULTI_BATCH_SIZE,
-      });
-      targetMints = missing.map((m) => m.address);
+    if (targetMints.length === 0) {
+      const [missing, placeholder] = await Promise.all([
+        typeof listGraduatedMissingPoolCandidates === "function"
+          ? listGraduatedMissingPoolCandidates({
+              network: "solana",
+              limit: 20,
+            })
+          : Promise.resolve([]),
+        typeof listGraduatedPlaceholderMetadataCandidates === "function"
+          ? listGraduatedPlaceholderMetadataCandidates({
+              network: "solana",
+              limit: 10,
+            })
+          : Promise.resolve([]),
+      ]);
+      targetMints = Array.from(
+        new Set([...missing, ...placeholder].map((m) => m.address)),
+      ).slice(0, MAX_POOLS_MULTI_BATCH_SIZE);
     }
     if (targetMints.length === 0 || typeof fetchSolanaTokenActivityBatch !== "function") {
       return 0;
@@ -676,8 +692,8 @@ export async function resolveGraduatedPumpFunDexPoolsBatch(options?: {
       const assetRow = await upsertMarketAsset({
         network: "solana",
         address,
-        name: "Unknown Token",
-        symbol: "UNKNOWN",
+        name: snap.name ?? "Unknown Token",
+        symbol: snap.symbol ?? "UNKNOWN",
         logoUrl: snap.logoUrl,
         origin: "pumpfun",
         launchPlatform: snap.dexId,

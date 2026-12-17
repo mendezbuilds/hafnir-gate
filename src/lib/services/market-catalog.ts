@@ -407,14 +407,26 @@ export async function upsertMarketAsset(
     val.trim() === "" ||
     val.trim().toUpperCase() === addr.slice(0, 6).toUpperCase();
 
+  const isCurvePlatform = isBondingCurveDexId(parsed.launchPlatform);
+  const isAuthoritativeGraduationPromotion =
+    resolvedOrigin !== "hafnir_instant_pool" &&
+    Boolean(parsed.authoritativeGraduation) &&
+    parsed.graduated === true &&
+    !isCurvePlatform;
+
   const resolvedGraduated = (() => {
     if (resolvedOrigin === "hafnir_instant_pool") {
       return false;
     }
+    // An authoritative on-chain graduation event (e.g. Helius migrate/create_pool)
+    // must always promote graduated=true even if a provider sync wrote a millisecond-newer
+    // lastMarketDataUpdatedAt than Solana's whole-second blockTime.
+    if (isAuthoritativeGraduationPromotion) {
+      return true;
+    }
     if (!canOverwriteMarketMetrics) {
       return existing?.graduated ?? false;
     }
-    const isCurvePlatform = isBondingCurveDexId(parsed.launchPlatform);
     if (parsed.authoritativeGraduation) {
       return parsed.graduated === true && !isCurvePlatform;
     }
@@ -490,9 +502,12 @@ export async function upsertMarketAsset(
           parsed.bondingCurveProgressPct ??
           null,
       graduated: resolvedGraduated,
-      primaryPoolAddress: canOverwriteMarketMetrics
-        ? (parsed.primaryPoolAddress ?? existing?.primaryPoolAddress ?? null)
-        : (existing?.primaryPoolAddress ?? parsed.primaryPoolAddress ?? null),
+      primaryPoolAddress:
+        isAuthoritativeGraduationPromotion && !existing?.graduated
+          ? (parsed.primaryPoolAddress ?? existing?.primaryPoolAddress ?? null)
+          : canOverwriteMarketMetrics
+            ? (parsed.primaryPoolAddress ?? existing?.primaryPoolAddress ?? null)
+            : (existing?.primaryPoolAddress ?? parsed.primaryPoolAddress ?? null),
       providerSource: parsed.providerSource ?? existing?.providerSource ?? null,
       tokenCreatedAt: earliestCreatedAt,
       lastMetadataUpdatedAt: now,
@@ -1216,10 +1231,44 @@ export async function listGraduatedMissingPoolCandidates(options?: {
       ),
     )
     .orderBy(
-      desc(marketAsset.graduated),
-      desc(
-        sql`GREATEST(${marketAsset.updatedAt}, COALESCE(${marketAsset.lastMarketDataUpdatedAt}, ${marketAsset.updatedAt}))`,
+      sql`${marketAsset.lastCurveAttemptAt} ASC NULLS FIRST`,
+      desc(marketAsset.firstDiscoveredAt),
+    )
+    .limit(limit);
+}
+
+/**
+ * Lists active graduated assets that already have a primaryPoolAddress but still
+ * have placeholder metadata (UNKNOWN/Unknown Token) or null liquidity, ordered
+ * stalest-attempt-first so newly webhook-graduated assets are enriched with backoff.
+ */
+export async function listGraduatedPlaceholderMetadataCandidates(options?: {
+  network?: CatalogNetwork;
+  limit?: number;
+}): Promise<MarketAssetRow[]> {
+  const db = getDb();
+  const network = options?.network ?? "solana";
+  const limit = Math.max(1, Math.min(options?.limit ?? 15, 30));
+
+  return db
+    .select()
+    .from(marketAsset)
+    .where(
+      and(
+        eq(marketAsset.isActive, true),
+        eq(marketAsset.network, network),
+        eq(marketAsset.graduated, true),
+        isNotNull(marketAsset.primaryPoolAddress),
+        or(
+          eq(marketAsset.symbol, "UNKNOWN"),
+          eq(marketAsset.name, "Unknown Token"),
+          isNull(marketAsset.liquidityUsd),
+        )!,
       ),
+    )
+    .orderBy(
+      sql`${marketAsset.lastCurveAttemptAt} ASC NULLS FIRST`,
+      desc(marketAsset.firstDiscoveredAt),
     )
     .limit(limit);
 }
@@ -1348,6 +1397,9 @@ export async function listBondingActivityCandidates(options?: {
 
 export interface GraduatedMarketMetricsUpdate {
   addressNormalized: string;
+  name?: string | null;
+  symbol?: string | null;
+  logoUrl?: string | null;
   priceUsd: number | null;
   marketCapUsd: number | null;
   volume24hUsd: number | null;
@@ -1436,16 +1488,40 @@ export async function batchUpdateGraduatedMarketMetrics(
 
   const db = getDb();
   const valuesSql = sql.join(
-    uniqueEntries.map(
-      (entry) =>
-        sql`(${entry.addressNormalized}::text, ${entry.priceUsd}::double precision, ${entry.marketCapUsd}::double precision, ${entry.volume24hUsd}::double precision, ${entry.liquidityUsd}::double precision, ${entry.change24hPct}::double precision, ${entry.providerSource}::text, ${entry.observedAt.toISOString()}::timestamp)`,
-    ),
+    uniqueEntries.map((entry) => {
+      const cleanName =
+        entry.name && entry.name.trim() !== "" && entry.name !== "Unknown Token"
+          ? entry.name.trim()
+          : null;
+      const cleanSymbol =
+        entry.symbol && entry.symbol.trim() !== "" && entry.symbol !== "UNKNOWN"
+          ? entry.symbol.trim()
+          : null;
+      const cleanLogo =
+        entry.logoUrl && entry.logoUrl.trim() !== "" ? entry.logoUrl.trim() : null;
+      return sql`(${entry.addressNormalized}::text, ${cleanName}::text, ${cleanSymbol}::text, ${cleanLogo}::text, ${entry.priceUsd}::double precision, ${entry.marketCapUsd}::double precision, ${entry.volume24hUsd}::double precision, ${entry.liquidityUsd}::double precision, ${entry.change24hPct}::double precision, ${entry.providerSource}::text, ${entry.observedAt.toISOString()}::timestamp)`;
+    }),
     sql`, `,
   );
 
   const result = await db.execute(sql`
     UPDATE market_asset AS m
     SET
+      name = CASE
+        WHEN m.name IN ('Unknown Token', '') AND v.name IS NOT NULL
+        THEN v.name
+        ELSE m.name
+      END,
+      symbol = CASE
+        WHEN m.symbol IN ('UNKNOWN', '') AND v.symbol IS NOT NULL
+        THEN v.symbol
+        ELSE m.symbol
+      END,
+      logo_url = CASE
+        WHEN m.logo_url IS NULL AND v.logo_url IS NOT NULL
+        THEN v.logo_url
+        ELSE m.logo_url
+      END,
       price_usd = CASE
         WHEN (m.last_market_data_updated_at IS NULL OR v.observed_at >= m.last_market_data_updated_at)
           AND v.price_usd IS NOT NULL
@@ -1496,6 +1572,9 @@ export async function batchUpdateGraduatedMarketMetrics(
       updated_at = NOW()
     FROM (VALUES ${valuesSql}) AS v(
       address_normalized,
+      name,
+      symbol,
+      logo_url,
       price_usd,
       market_cap_usd,
       volume_24h_usd,
