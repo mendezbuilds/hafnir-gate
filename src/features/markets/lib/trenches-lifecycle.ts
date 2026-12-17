@@ -340,7 +340,11 @@ export function partitionTrenchesStageBuckets({
       (b.bondingCurve?.progressPct ?? -1) - (a.bondingCurve?.progressPct ?? -1)
     );
   });
-  graduated.sort((a, b) => (b.volume24hUsd ?? 0) - (a.volume24hUsd ?? 0));
+  graduated.sort((a, b) => {
+    const recencyDiff = getRecencyMs(b) - getRecencyMs(a);
+    if (recencyDiff !== 0) return recencyDiff;
+    return (b.volume24hUsd ?? 0) - (a.volume24hUsd ?? 0);
+  });
 
   return {
     new: newest,

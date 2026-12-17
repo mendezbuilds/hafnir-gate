@@ -9,6 +9,7 @@ export interface SolanaTokenActivitySnapshot {
   change24hPct: number | null;
   buys24h: number | null;
   sells24h: number | null;
+  dexId?: string | null;
   primaryPoolAddress: string | null;
   logoUrl: string | null;
   observedAtMs: number;
@@ -224,7 +225,11 @@ interface DexScreenerPair {
  */
 export async function fetchSolanaTokenActivityBatch(
   mintAddresses: string[],
-  options?: { nowMs?: number; fetchImpl?: typeof fetch },
+  options?: {
+    nowMs?: number;
+    fetchImpl?: typeof fetch;
+    preferGraduatedDex?: boolean;
+  },
 ): Promise<Map<string, SolanaTokenActivitySnapshot>> {
   const uniqueMints = Array.from(
     new Set(mintAddresses.map((m) => m.trim()).filter(Boolean)),
@@ -275,8 +280,14 @@ export async function fetchSolanaTokenActivityBatch(
       const dexId =
         typeof pair.dexId === "string" ? pair.dexId.toLowerCase() : "";
       const vol24h = parseNonNegNumber(pair.volume?.h24) ?? 0;
-      const isPumpPair = dexId.includes("pumpfun") || dexId === "pump-fun";
-      const score = (isPumpPair ? 1_000_000_000 : 0) + vol24h;
+      const liqUsd = parseNonNegNumber(pair.liquidity?.usd) ?? 0;
+      const isPumpPair =
+        (dexId.includes("pumpfun") || dexId === "pump-fun") &&
+        !dexId.includes("pumpswap");
+      if (options?.preferGraduatedDex && isPumpPair) continue;
+      const score = options?.preferGraduatedDex
+        ? liqUsd + vol24h * 0.5
+        : (isPumpPair ? 1_000_000_000 : 0) + vol24h;
 
       const prev = bestPairByMint.get(baseAddr);
       if (!prev || score > prev.score) {
@@ -312,6 +323,10 @@ export async function fetchSolanaTokenActivityBatch(
         change24hPct,
         buys24h,
         sells24h,
+        dexId:
+          typeof pair.dexId === "string" && pair.dexId.trim()
+            ? pair.dexId.trim().toLowerCase()
+            : null,
         primaryPoolAddress,
         logoUrl,
         observedAtMs: nowMs,

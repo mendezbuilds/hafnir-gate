@@ -5,6 +5,7 @@ import { getLiveActivityUpdatesSince } from "@/lib/services/bonding-activity-eng
 import {
   refreshBondingActivityBatch,
   refreshGraduatedMarketsBatch,
+  resolveGraduatedPumpFunDexPoolsBatch,
 } from "@/lib/services/external-discovery";
 import {
   listLiveMarketAssetUpdatesSince,
@@ -116,6 +117,7 @@ export async function GET(request: NextRequest) {
   if (!process.env.VITEST && process.env.NODE_ENV !== "test") {
     after(async () => {
       await Promise.all([
+        resolveGraduatedPumpFunDexPoolsBatch().catch(() => 0),
         refreshGraduatedMarketsBatch({ network: "solana" }).catch(() => 0),
         refreshBondingActivityBatch().catch(() => 0),
       ]);

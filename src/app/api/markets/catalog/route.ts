@@ -8,6 +8,7 @@ import {
   CATALOG_NETWORKS,
   enrichCatalogAssetsWithDbTradeCounts,
   listCatalogAssets,
+  listGraduationTimestampsByMint,
   mapCatalogAssetToSpotAsset,
   VERIFICATION_STATUSES,
 } from "@/lib/services/market-catalog";
@@ -82,9 +83,14 @@ export async function GET(request: NextRequest) {
     limit: q.limit,
   });
 
-  const catalogSpots = await enrichCatalogAssetsWithDbTradeCounts(
-    res.items.map(mapCatalogAssetToSpotAsset),
-  );
+  const [catalogSpots, gradTimestamps] = await Promise.all([
+    enrichCatalogAssetsWithDbTradeCounts(
+      res.items.map(mapCatalogAssetToSpotAsset),
+    ),
+    q.graduated === true
+      ? listGraduationTimestampsByMint(res.items.map((r) => r.addressNormalized))
+      : Promise.resolve(new Map<string, Date>()),
+  ]);
 
   return NextResponse.json({
     page: q.page,
@@ -111,6 +117,7 @@ export async function GET(request: NextRequest) {
       primaryPoolAddress: r.primaryPoolAddress,
       firstDiscoveredAt: r.firstDiscoveredAt,
       tokenCreatedAt: r.tokenCreatedAt,
+      graduatedAt: gradTimestamps.get(r.addressNormalized) ?? null,
       lastMarketDataUpdatedAt: r.lastMarketDataUpdatedAt,
     })),
     fetchedAt: Date.now(),

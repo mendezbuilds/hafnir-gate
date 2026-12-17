@@ -45,6 +45,7 @@ import {
   listBondingActivityCandidates,
   listBondingPoolRefreshCandidates,
   listCatalogAssets,
+  listGraduatedMissingPoolCandidates,
   listGraduatedRefreshCandidates,
   listPumpFunCurveEnrichmentCandidates,
   recordIngestionEvent,
@@ -614,6 +615,120 @@ async function executePoolsMultiRefresh(params: {
  * liquidity, 24H change) for the stalest batch of graduated catalog assets (<= 30 pools)
  * using 1 CoinGecko Onchain / GeckoTerminal `pools/multi` call and 1 batched DB update.
  */
+export async function resolveGraduatedPumpFunDexPoolsBatch(options?: {
+  priorityAddresses?: string[];
+  nowMs?: number;
+  force?: boolean;
+  dbOverride?: RateLimitExecutor;
+  fetchImpl?: typeof fetch;
+}): Promise<number> {
+  const effectiveNowMs = options?.nowMs ?? Date.now();
+  const priority = Array.from(
+    new Set((options?.priorityAddresses ?? []).map((a) => a.trim()).filter(Boolean)),
+  );
+
+  try {
+    if (!options?.force && priority.length === 0) {
+      const gate = await checkDistributedRateLimit({
+        scope: "graduated_pool_resolution",
+        identifier: "solana",
+        maxRequests: 1,
+        windowMs: GRADUATED_REFRESH_COOLDOWN_MS,
+        nowMs: effectiveNowMs,
+        dbOverride: options?.dbOverride,
+        allowTestFallback: true,
+      });
+      if (!gate.allowed) return 0;
+    }
+
+    let targetMints = priority.slice(0, MAX_POOLS_MULTI_BATCH_SIZE);
+    if (targetMints.length === 0 && typeof listGraduatedMissingPoolCandidates === "function") {
+      const missing = await listGraduatedMissingPoolCandidates({
+        network: "solana",
+        limit: MAX_POOLS_MULTI_BATCH_SIZE,
+      });
+      targetMints = missing.map((m) => m.address);
+    }
+    if (targetMints.length === 0 || typeof fetchSolanaTokenActivityBatch !== "function") {
+      return 0;
+    }
+
+    const dexActivity = await fetchSolanaTokenActivityBatch(targetMints, {
+      nowMs: effectiveNowMs,
+      fetchImpl: options?.fetchImpl,
+      preferGraduatedDex: true,
+    });
+    if (dexActivity.size === 0) return 0;
+
+    const observedAt = new Date(effectiveNowMs);
+    let resolvedCount = 0;
+
+    for (const [address, snap] of dexActivity.entries()) {
+      if (
+        !snap.primaryPoolAddress ||
+        !snap.dexId ||
+        isBondingCurveDexId(snap.dexId) ||
+        !isListedSpotDexId(snap.dexId)
+      ) {
+        continue;
+      }
+
+      const assetRow = await upsertMarketAsset({
+        network: "solana",
+        address,
+        name: "Unknown Token",
+        symbol: "UNKNOWN",
+        logoUrl: snap.logoUrl,
+        origin: "pumpfun",
+        launchPlatform: snap.dexId,
+        priceUsd: snap.priceUsd,
+        marketCapUsd: snap.marketCapUsd,
+        liquidityUsd: snap.liquidityUsd,
+        volume24hUsd: snap.volume24hUsd,
+        change24hPct: snap.change24hPct,
+        graduated: true,
+        authoritativeGraduation: true,
+        primaryPoolAddress: snap.primaryPoolAddress,
+        providerSource: "DexScreener (Graduated Pool)",
+        observedAt,
+      });
+
+      await upsertMarketPool({
+        network: "solana",
+        poolAddress: snap.primaryPoolAddress,
+        baseAssetId: assetRow.id,
+        quoteSymbol: "SOL",
+        quoteAddress: "So11111111111111111111111111111111111111112",
+        dexId: snap.dexId,
+        priceUsd: snap.priceUsd,
+        liquidityUsd: snap.liquidityUsd,
+        volume24hUsd: snap.volume24hUsd,
+        observedAt,
+        providerSource: "DexScreener (Graduated Pool)",
+      });
+
+      if (
+        (snap.buys24h != null || snap.sells24h != null) &&
+        typeof upsertDexTransactionSnapshots === "function"
+      ) {
+        await upsertDexTransactionSnapshots([
+          {
+            addressNormalized: address,
+            buys24h: snap.buys24h ?? null,
+            sells24h: snap.sells24h ?? null,
+            observedAt,
+          },
+        ]);
+      }
+      resolvedCount += 1;
+    }
+
+    return resolvedCount;
+  } catch {
+    return 0;
+  }
+}
+
 export async function refreshGraduatedMarketsBatch(options?: {
   network?: CatalogNetwork;
   nowMs?: number;
@@ -1165,6 +1280,17 @@ export async function enrichUngraduatedPumpFunCurves(options?: {
             }
           }
         }
+      }
+
+      const newlyGraduatedMints = updates
+        .filter((u) => u.graduated)
+        .map((u) => u.addressNormalized);
+      if (newlyGraduatedMints.length > 0) {
+        await resolveGraduatedPumpFunDexPoolsBatch({
+          priorityAddresses: newlyGraduatedMints,
+          nowMs: effectiveNowMs,
+          dbOverride: options?.dbOverride,
+        }).catch(() => 0);
       }
 
       return updatedCount;
@@ -2069,6 +2195,7 @@ export async function syncExternalMarketsToCatalog(
       bondingPoolRefreshed,
       bondingActivityRefreshed,
       multiDexDiscovered,
+      graduatedPoolsResolved,
       graduatedRefreshed,
     ] = await Promise.all([
       enrichUngraduatedPumpFunCurves({
@@ -2092,6 +2219,11 @@ export async function syncExternalMarketsToCatalog(
         force: options.force,
         dbOverride: options.dbOverride,
       }),
+      resolveGraduatedPumpFunDexPoolsBatch({
+        nowMs: options.nowMs,
+        force: options.force,
+        dbOverride: options.dbOverride,
+      }),
       refreshGraduatedMarketsBatch({
         network: "solana",
         nowMs: options.nowMs,
@@ -2104,6 +2236,7 @@ export async function syncExternalMarketsToCatalog(
       bondingPoolRefreshed +
       bondingActivityRefreshed +
       multiDexDiscovered.syncedAssets +
+      graduatedPoolsResolved +
       graduatedRefreshed;
     syncedPools += multiDexDiscovered.syncedPools;
   }

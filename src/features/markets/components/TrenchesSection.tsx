@@ -58,6 +58,7 @@ interface TrenchesCatalogNewResponse {
   records?: Array<{
     canonicalId: string;
     tokenCreatedAt?: string | null;
+    graduatedAt?: string | null;
     firstDiscoveredAt?: string | null;
   }>;
 }
@@ -608,7 +609,8 @@ export function TrenchesSection({
         }
       }
       for (const rec of catalogNewData?.records ?? []) {
-        const tsRaw = rec.tokenCreatedAt ?? rec.firstDiscoveredAt;
+        const tsRaw =
+          rec.graduatedAt ?? rec.tokenCreatedAt ?? rec.firstDiscoveredAt;
         if (!tsRaw) continue;
         const ms = Date.parse(tsRaw);
         if (Number.isFinite(ms)) {
@@ -699,7 +701,8 @@ export function TrenchesSection({
         ...(catalogNewData?.records ?? []),
         ...(catalogGraduatedData?.records ?? []),
       ]) {
-        const tsRaw = rec.tokenCreatedAt ?? rec.firstDiscoveredAt;
+        const tsRaw =
+          rec.graduatedAt ?? rec.tokenCreatedAt ?? rec.firstDiscoveredAt;
         if (!tsRaw) continue;
         const ms = Date.parse(tsRaw);
         if (Number.isFinite(ms)) {

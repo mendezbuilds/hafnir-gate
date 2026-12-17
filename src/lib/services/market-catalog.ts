@@ -723,7 +723,9 @@ export async function listCatalogAssets(
           ? desc(sql`COALESCE(${marketAsset.change24hPct}, -999999)`)
           : query.sort === "stalest"
             ? sql`${marketAsset.lastMarketDataUpdatedAt} ASC NULLS FIRST`
-            : desc(marketAsset.firstDiscoveredAt);
+            : query.graduated === true
+              ? sql`CASE WHEN ${marketAsset.primaryPoolAddress} IS NOT NULL THEN 0 ELSE 1 END ASC, COALESCE((SELECT ie.event_timestamp FROM ingestion_event ie WHERE ie.event_key = 'graduation:' || ${marketAsset.addressNormalized} LIMIT 1), ${marketAsset.firstDiscoveredAt}) DESC`
+              : desc(marketAsset.firstDiscoveredAt);
 
   const secondaryOrder =
     query.sort === "stalest"
@@ -1117,6 +1119,54 @@ export async function listLiveMarketAssetUpdatesSince(params: {
  * ordered stalest-first (`lastMarketDataUpdatedAt ASC NULLS FIRST`) for fair
  * round-robin market-data refresh rotation.
  */
+export async function listGraduatedMissingPoolCandidates(options?: {
+  network?: CatalogNetwork;
+  limit?: number;
+}): Promise<MarketAssetRow[]> {
+  const db = getDb();
+  const network = options?.network ?? "solana";
+  const limit = Math.max(1, Math.min(options?.limit ?? 30, 60));
+
+  return db
+    .select()
+    .from(marketAsset)
+    .where(
+      and(
+        eq(marketAsset.isActive, true),
+        eq(marketAsset.network, network),
+        eq(marketAsset.graduated, true),
+        isNull(marketAsset.primaryPoolAddress),
+      ),
+    )
+    .orderBy(desc(marketAsset.updatedAt))
+    .limit(limit);
+}
+
+export async function listGraduationTimestampsByMint(
+  mints: string[],
+): Promise<Map<string, Date>> {
+  const map = new Map<string, Date>();
+  if (!process.env.DATABASE_URL || mints.length === 0) return map;
+  try {
+    const db = getDb();
+    const keys = mints.map((m) => `graduation:${m}`);
+    const rows = await db
+      .select({
+        eventKey: ingestionEvent.eventKey,
+        eventTimestamp: ingestionEvent.eventTimestamp,
+      })
+      .from(ingestionEvent)
+      .where(inArray(ingestionEvent.eventKey, keys));
+    for (const r of rows) {
+      const mint = r.eventKey.replace(/^graduation:/, "");
+      if (mint) map.set(mint, r.eventTimestamp);
+    }
+  } catch {
+    // Non-fatal
+  }
+  return map;
+}
+
 export async function listGraduatedRefreshCandidates(options?: {
   network?: CatalogNetwork;
   limit?: number;
