@@ -30,6 +30,8 @@ import type { TradingFeatureStatus } from "@/lib/services/trading/types";
 import {
   abbreviateContractAddress,
   formatCompactUsd,
+  formatCount,
+  formatDetailUsd as formatUsd,
   formatMarketDataFreshness,
   formatSignedPct,
 } from "../lib/trenches-card-format";
@@ -95,16 +97,6 @@ const PRIORITY_FEE_SOL_NUM: Record<PriorityPreset, number> = {
 
 const SPL_TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const SPL_TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
-
-function formatUsd(v: number | null): string {
-  if (v === null) return "—";
-  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
-  if (v >= 1_000) return `$${v.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
-  return `$${v.toLocaleString("en-US", {
-    minimumFractionDigits: v < 1 ? 4 : 2,
-    maximumFractionDigits: v < 0.01 ? 6 : 4,
-  })}`;
-}
 
 const TRENCHES_POLL_INTERVAL_MS = 20_000;
 const TRENCHES_STALE_TIME_MS = 15_000;
@@ -1590,7 +1582,8 @@ export function TrenchesSection({
                           </p>
                           <p
                             className={`truncate text-xs font-medium ${
-                              asset.change24hPct === null
+                              asset.change24hPct === null ||
+                              !Number.isFinite(asset.change24hPct)
                                 ? "text-[#5e727e]"
                                 : asset.change24hPct >= 0
                                   ? "text-[#19e6a2]"
@@ -1605,9 +1598,7 @@ export function TrenchesSection({
                             BUYS
                           </p>
                           <p className="truncate text-xs font-medium text-[#8fa3ae]">
-                            {asset.buys24h != null
-                              ? asset.buys24h.toLocaleString("en-US")
-                              : "—"}
+                            {formatCount(asset.buys24h)}
                           </p>
                         </div>
                         <div className="min-w-0">
@@ -1615,9 +1606,7 @@ export function TrenchesSection({
                             SELLS
                           </p>
                           <p className="truncate text-xs font-medium text-[#8fa3ae]">
-                            {asset.sells24h != null
-                              ? asset.sells24h.toLocaleString("en-US")
-                              : "—"}
+                            {formatCount(asset.sells24h)}
                           </p>
                         </div>
                         <div className="min-w-0">

@@ -9,6 +9,7 @@ import type { ContextualTradeActionState } from "../lib/trenches-card-action";
 import {
   abbreviateContractAddress,
   formatCompactUsd,
+  formatCount,
   formatMarketDataFreshness,
   formatSignedPct,
 } from "../lib/trenches-card-format";
@@ -57,10 +58,8 @@ export function MobileTrenchesCard({
     category !== "graduated" && asset.bondingCurve?.progressPct != null
       ? Math.max(0, Math.min(100, asset.bondingCurve.progressPct))
       : null;
-  const buysText =
-    asset.buys24h != null ? asset.buys24h.toLocaleString("en-US") : "—";
-  const sellsText =
-    asset.sells24h != null ? asset.sells24h.toLocaleString("en-US") : "—";
+  const buysText = formatCount(asset.buys24h);
+  const sellsText = formatCount(asset.sells24h);
 
   return (
     <GlassPanel
@@ -170,7 +169,9 @@ export function MobileTrenchesCard({
             <span className="text-[8px] uppercase text-[#5e727e]">24H</span>
             <span
               className={`truncate font-semibold ${
-                change24h === null || change24h === undefined
+                change24h === null ||
+                change24h === undefined ||
+                !Number.isFinite(change24h)
                   ? "text-[#5e727e]"
                   : change24h >= 0
                     ? "text-[#19e6a2]"

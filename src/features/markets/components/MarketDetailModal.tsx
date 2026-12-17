@@ -14,6 +14,7 @@ import type {
   SpotTokenMetadata,
 } from "@/lib/market-engine";
 import type { AssetVerificationAssessment } from "@/lib/services/verification";
+import { formatDetailUsd as formatUsd } from "../lib/trenches-card-format";
 import { OhlcCandlestickChart } from "./OhlcCandlestickChart";
 import { OrderBookPanel } from "./OrderBookPanel";
 
@@ -42,20 +43,6 @@ interface MarketDetailModalProps {
   isWatchlisted: boolean;
   onToggleWatchlist: (instrument: MarketInstrument) => void;
   onClose: () => void;
-}
-
-function formatUsd(v: number | null, maxFrac = 4): string {
-  if (v === null) return "—";
-  if (v >= 1_000_000) {
-    return `$${(v / 1_000_000).toFixed(2)}M`;
-  }
-  if (v >= 1_000) {
-    return `$${v.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
-  }
-  return `$${v.toLocaleString("en-US", {
-    minimumFractionDigits: v < 1 ? 4 : 2,
-    maximumFractionDigits: v < 0.01 ? 6 : maxFrac,
-  })}`;
 }
 
 export function MarketDetailModal({
@@ -290,16 +277,21 @@ export function MarketDetailModal({
                 </p>
                 <p
                   className={`mt-1 font-mono text-sm font-semibold tabular-nums ${
-                    spot.change24hPct === null
+                    spot.change24hPct === null || !Number.isFinite(spot.change24hPct)
                       ? "text-[#96aab6]"
                       : spot.change24hPct >= 0
                         ? "text-[#19e6a2]"
                         : "text-[#f25f6b]"
                   }`}
                 >
-                  {spot.change24hPct !== null
-                    ? `${spot.change24hPct >= 0 ? "+" : ""}${spot.change24hPct.toFixed(2)}%`
-                    : "—"}
+                  {(() => {
+                    const safeChange =
+                      spot.change24hPct !== null &&
+                      Number.isFinite(spot.change24hPct)
+                        ? spot.change24hPct
+                        : 0;
+                    return `${safeChange >= 0 ? "+" : ""}${safeChange.toFixed(2)}%`;
+                  })()}
                 </p>
               </GlassPanel>
               <GlassPanel variant="nested" padding="sm">

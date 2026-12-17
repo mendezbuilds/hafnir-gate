@@ -369,7 +369,7 @@ describe("Mobile Trenches Redesign", () => {
     ).not.toBeInTheDocument();
   });
 
-  it("renders compact card metrics with — for missing values and never shows long mint addresses", () => {
+  it("renders compact card metrics with 0 for missing values and never shows long mint addresses", () => {
     const missingDataAsset = makeSpot({
       address: "MintMissingMetrics111111111111111111111111111",
       symbol: "MISS",
@@ -377,6 +377,9 @@ describe("Mobile Trenches Redesign", () => {
       priceUsd: null,
       liquidityUsd: null,
       volume24hUsd: null,
+      change24hPct: null,
+      buys24h: null,
+      sells24h: null,
     });
 
     const lifecycle = getTrenchesLifecycleInfo(missingDataAsset);
@@ -411,16 +414,20 @@ describe("Mobile Trenches Redesign", () => {
     expect(within(card).getByText("MISS")).toBeInTheDocument();
     expect(within(card).getByText(/Mint.*1111 · SOL/)).toBeInTheDocument();
     expect(within(card).queryByText("NEW")).not.toBeInTheDocument();
-    expect(within(card).getByTestId("mobile-card-price-MISS")).toHaveTextContent("—");
-    expect(within(card).getByTestId("mobile-card-mcap-MISS")).toHaveTextContent("MC —");
+    expect(within(card).getByTestId("mobile-card-price-MISS")).toHaveTextContent("$0.00");
+    expect(within(card).getByTestId("mobile-card-mcap-MISS")).toHaveTextContent("MC $0.00");
     expect(within(card).getByText("Buys")).toBeInTheDocument();
     expect(within(card).getByText("Sells")).toBeInTheDocument();
     const metricsRow = within(card).getByTestId("mobile-card-metrics-MISS");
     expect(within(metricsRow).getByText("24H")).toBeInTheDocument();
+    expect(within(metricsRow).getByText("+0.0%")).toBeInTheDocument();
     expect(within(metricsRow).getByText("VOL")).toBeInTheDocument();
     expect(within(metricsRow).getByText("LIQ")).toBeInTheDocument();
     expect(within(metricsRow).getByText("CURVE")).toBeInTheDocument();
-    expect(within(card).getAllByText("—").length).toBeGreaterThanOrEqual(6);
+    expect(within(metricsRow).getAllByText("$0.00")).toHaveLength(2);
+    expect(within(card).getAllByText("0")).toHaveLength(2);
+    // Bonding curve progress remains unchanged (— when missing)
+    expect(within(metricsRow).getByText("—")).toBeInTheDocument();
     expect(
       within(card).queryByText(/MintMissingMetrics111/),
     ).not.toBeInTheDocument();

@@ -1,16 +1,42 @@
 export function formatCompactUsd(v: number | null | undefined): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
-  if (v >= 1_000_000_000) return `$${(v / 1_000_000_000).toFixed(2)}B`;
-  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
-  if (v >= 1_000) return `$${(v / 1_000).toFixed(1)}K`;
-  if (v >= 1) return `$${v.toFixed(2)}`;
-  if (v >= 0.01) return `$${v.toFixed(4)}`;
-  return `$${v.toFixed(6)}`;
+  const safe = v === null || v === undefined || !Number.isFinite(v) ? 0 : v;
+  if (safe === 0) return "$0.00";
+  const sign = safe < 0 ? "-" : "";
+  const abs = Math.abs(safe);
+  if (abs >= 1_000_000_000) return `${sign}$${(abs / 1_000_000_000).toFixed(2)}B`;
+  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
+  if (abs >= 1_000) return `${sign}$${(abs / 1_000).toFixed(1)}K`;
+  if (abs >= 1) return `${sign}$${abs.toFixed(2)}`;
+  if (abs >= 0.01) return `${sign}$${abs.toFixed(4)}`;
+  return `${sign}$${abs.toFixed(6)}`;
+}
+
+export function formatDetailUsd(
+  v: number | null | undefined,
+  maxFrac = 4,
+): string {
+  const safe = v === null || v === undefined || !Number.isFinite(v) ? 0 : v;
+  if (safe === 0) return "$0.00";
+  const sign = safe < 0 ? "-" : "";
+  const abs = Math.abs(safe);
+  if (abs >= 1_000_000) return `${sign}$${(abs / 1_000_000).toFixed(2)}M`;
+  if (abs >= 1_000) {
+    return `${sign}$${abs.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
+  }
+  return `${sign}$${abs.toLocaleString("en-US", {
+    minimumFractionDigits: abs < 1 ? 4 : 2,
+    maximumFractionDigits: abs < 0.01 ? 6 : maxFrac,
+  })}`;
 }
 
 export function formatSignedPct(v: number | null | undefined): string {
-  if (v === null || v === undefined || !Number.isFinite(v)) return "—";
-  return `${v >= 0 ? "+" : ""}${v.toFixed(1)}%`;
+  const safe = v === null || v === undefined || !Number.isFinite(v) ? 0 : v;
+  return `${safe >= 0 ? "+" : ""}${safe.toFixed(1)}%`;
+}
+
+export function formatCount(v: number | null | undefined): string {
+  const safe = v === null || v === undefined || !Number.isFinite(v) ? 0 : v;
+  return safe.toLocaleString("en-US");
 }
 
 export function formatDiscoveryAge(

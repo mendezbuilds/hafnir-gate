@@ -23,6 +23,7 @@ import type {
   SpotTokenMetadata,
 } from "@/lib/market-engine";
 import type { PriorityPreset, TradeDirection } from "@/lib/services/trading/types";
+import { formatDetailUsd as formatUsd } from "../lib/trenches-card-format";
 import {
   getMobileTrenchesCategory,
   getTrenchesLifecycleInfo,
@@ -57,18 +58,6 @@ interface MobileTokenDetailSheetProps {
   isWatchlisted: boolean;
   onToggleWatchlist: (asset: SpotAsset) => void;
   onClose: () => void;
-}
-
-function formatUsd(v: number | null): string {
-  if (v === null || !Number.isFinite(v)) return "—";
-  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
-  if (v >= 1_000) {
-    return `$${v.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
-  }
-  return `$${v.toLocaleString("en-US", {
-    minimumFractionDigits: v < 1 ? 4 : 2,
-    maximumFractionDigits: v < 0.01 ? 6 : 4,
-  })}`;
 }
 
 export function MobileTokenDetailSheet({
@@ -259,16 +248,21 @@ export function MobileTokenDetailSheet({
               </p>
               <p
                 className={`font-mono text-xs font-medium tabular-nums ${
-                  asset.change24hPct === null
+                  asset.change24hPct === null || !Number.isFinite(asset.change24hPct)
                     ? "text-[#8fa3ae]"
                     : positive
                       ? "text-[#19e6a2]"
                       : "text-[#f25f6b]"
                 }`}
               >
-                {asset.change24hPct !== null
-                  ? `${positive ? "+" : ""}${asset.change24hPct.toFixed(2)}% (24h)`
-                  : "24h —"}
+                {(() => {
+                  const safeChange =
+                    asset.change24hPct !== null &&
+                    Number.isFinite(asset.change24hPct)
+                      ? asset.change24hPct
+                      : 0;
+                  return `${safeChange >= 0 ? "+" : ""}${safeChange.toFixed(2)}% (24h)`;
+                })()}
               </p>
             </div>
           </div>
