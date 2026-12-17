@@ -373,16 +373,17 @@ describe("TrenchesSection automatic discovery refresh", () => {
       await vi.advanceTimersByTimeAsync(100);
     });
 
-    // 1. Bonding board (External Bonding Curve): Snipe/Dump disabled, Details opens in-place panel
+    // 1. Bonding board (Pump.fun Bonding Curve): Snipe/Dump enabled, Details opens in-place terminal
     const bondingBoard = screen.getByTestId("trenches-board-bonding");
     const graduatedBoard = screen.getByTestId("trenches-board-graduated");
     const newCurveCard = within(bondingBoard).getByTestId("trenches-card-NEWCRV");
-    expect(within(newCurveCard).getByRole("button", { name: /Snipe/i })).toBeDisabled();
-    expect(within(newCurveCard).getByRole("button", { name: /Dump/i })).toBeDisabled();
+    expect(within(newCurveCard).getByRole("button", { name: /Snipe/i })).toBeEnabled();
+    expect(within(newCurveCard).getByRole("button", { name: /Dump/i })).toBeEnabled();
 
     fireEvent.click(within(newCurveCard).getByRole("button", { name: /Details/i }));
     const panel = screen.getByTestId("trenches-trading-panel");
-    expect(within(panel).getByText("Bonding-Curve Execution Unavailable")).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: "SNIPE" })).toBeInTheDocument();
+    expect(within(panel).getByRole("button", { name: "DUMP" })).toBeInTheDocument();
     expect(within(panel).getByText("Bonding-Curve Liquidity")).toBeInTheDocument();
 
     // 2. Graduated board (simultaneously visible): SNIPE opens Buy mode, DUMP opens Sell mode

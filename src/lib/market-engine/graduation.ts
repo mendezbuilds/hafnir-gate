@@ -158,6 +158,27 @@ export function isConfirmedGraduatedSpotAsset(
  * - All other assets require `isConfirmedGraduatedSpotAsset(asset)` (and, when
  *   verificationSummary is present, `tradabilityStatus === "tradable"`).
  */
+export function isPumpFunBondingAsset(
+  asset: Pick<
+    SpotAsset,
+    "dexId" | "bondingCurve" | "graduated" | "origin"
+  >,
+): boolean {
+  if (asset.graduated === true || asset.origin === "hafnir_instant_pool") {
+    return false;
+  }
+  if (asset.bondingCurve != null && asset.bondingCurve.graduated === true) {
+    return false;
+  }
+  const normDex = normalizeDexId(asset.dexId);
+  return (
+    asset.origin === "pumpfun" ||
+    normDex.includes("pumpfun") ||
+    normDex.includes("pump-fun") ||
+    asset.bondingCurve?.program === "pump-fun"
+  );
+}
+
 export function isExecutionEligibleSpotAsset(
   asset: Pick<
     SpotAsset,
@@ -185,7 +206,11 @@ export function isExecutionEligibleSpotAsset(
     );
   }
 
-  return isConfirmedGraduatedSpotAsset(asset);
+  if (isConfirmedGraduatedSpotAsset(asset)) {
+    return true;
+  }
+
+  return isPumpFunBondingAsset(asset);
 }
 
 /**

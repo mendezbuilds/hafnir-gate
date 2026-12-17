@@ -3,7 +3,7 @@ import { NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth/session";
 import {
   checkTradeRateLimit,
-  prepareJupiterTrade,
+  prepareSolanaTrade,
   prepareTradeRequestSchema,
 } from "@/lib/services/trading";
 import {
@@ -94,7 +94,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const result = await prepareJupiterTrade(session.user.id, parsed.data);
+  const result = await prepareSolanaTrade(session.user.id, parsed.data);
   if (!result.ok) {
     const status = result.error.startsWith("Forbidden") ? 403 : 400;
     return NextResponse.json({ error: result.error }, { status });

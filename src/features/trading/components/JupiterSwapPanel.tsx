@@ -649,7 +649,7 @@ export function JupiterSwapPanel({
         <div className="space-y-1.5 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3 text-xs">
           <div className="mb-1 flex items-center justify-between border-b border-white/[0.06] pb-1.5">
             <span className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#84fbe0]">
-              Jupiter Quote Ready
+              {quote.venue === "pumpfun" ? "Pump.fun Quote Ready" : "Jupiter Quote Ready"}
             </span>
             <button
               type="button"
@@ -685,7 +685,7 @@ export function JupiterSwapPanel({
           <div className="flex items-center justify-between">
             <span className="text-[#8fa3ae]">HAFNIR Platform Fee (1%)</span>
             <span className="font-mono text-[#84fbe0]">
-              {formatBaseUnits(quote.hafnirFeeAmount, 9)} WSOL
+              {formatBaseUnits(quote.hafnirFeeAmount, 9)} {quote.feeAsset}
             </span>
           </div>
           <div className="flex items-center justify-between">

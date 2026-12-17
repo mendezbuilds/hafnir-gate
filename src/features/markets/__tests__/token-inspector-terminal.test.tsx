@@ -438,11 +438,12 @@ describe("TokenInspectorTerminal", () => {
     expect(within(mobileSheet).getByRole("button", { name: "DUMP" })).toBeInTheDocument();
   });
 
-  it("never renders an executable trade button for pre-graduation bonding-curve tokens", async () => {
-    const bondingAsset = makeSpot({
+  it("enables SNIPE and DUMP for active Pump.fun bonding-curve tokens and restricts unsupported launchpad curves", async () => {
+    const pumpFunBondingAsset = makeSpot({
       address: "MintBond11111111111111111111111111111111111",
       symbol: "BONDX",
-      name: "Bonding Token",
+      name: "Pump.fun Bonding Token",
+      origin: "pumpfun",
       dexId: "pump-fun",
       graduated: false,
       bondingCurve: {
@@ -458,19 +459,59 @@ describe("TokenInspectorTerminal", () => {
       },
     });
 
-    vi.spyOn(global, "fetch").mockResolvedValue(
-      new Response(JSON.stringify(emptyTerminalResponse), { status: 200 }),
-    );
+    expect(isExecutionEligibleSpotAsset(pumpFunBondingAsset)).toBe(true);
+    const pumpLifecycle = getTrenchesLifecycleInfo(pumpFunBondingAsset);
+    expect(pumpLifecycle.executionSupported).toBe(true);
+    expect(pumpLifecycle.routeLabel).toBe("Pump.fun Bonding Curve");
+
+    vi.spyOn(global, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/trade/status")) {
+        return new Response(JSON.stringify({ enabled: true, reason: null }), {
+          status: 200,
+        });
+      }
+      if (url.includes("/api/trade/quote")) {
+        return new Response(
+          JSON.stringify({
+            quote: {
+              network: "solana",
+              venue: "pumpfun",
+              direction: "buy",
+              tokenMint: pumpFunBondingAsset.address,
+              inputMint: "So11111111111111111111111111111111111111112",
+              outputMint: pumpFunBondingAsset.address,
+              inputAmount: "500000000",
+              outputAmount: "125000000000",
+              minOutputAmount: "123750000000",
+              grossSolAmount: "500000000",
+              slippageBps: 100,
+              priceImpactPct: 1.4,
+              hafnirFeeBps: 100,
+              hafnirFeeAmount: "5000000",
+              feeAsset: "SOL",
+              feeMint: "So11111111111111111111111111111111111111112",
+              swapMode: "ExactIn",
+              estimatedNetworkFeeLamports: 205000,
+              routeLabels: ["Pump.fun Bonding Curve"],
+              quotedAt: Date.now(),
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify(emptyTerminalResponse), { status: 200 });
+    });
 
     const qc = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
 
-    render(
+    const { unmount } = render(
       <QueryClientProvider client={qc}>
         <TokenInspectorTerminal
-          asset={bondingAsset}
-          lifecycle={getTrenchesLifecycleInfo(bondingAsset)}
+          asset={pumpFunBondingAsset}
+          lifecycle={pumpLifecycle}
           mintDetail={null}
           isAuthenticated={true}
           isWatchlisted={false}
@@ -484,9 +525,45 @@ describe("TokenInspectorTerminal", () => {
     );
 
     const terminal = screen.getByTestId("token-inspector-terminal");
-    expect(within(terminal).getByText(/Bonding-Curve Execution Unavailable/i)).toBeInTheDocument();
     expect(within(terminal).getAllByText("64.5%").length).toBeGreaterThan(0);
-    expect(within(terminal).queryByRole("button", { name: /Get Live Quote/i })).not.toBeInTheDocument();
-    expect(within(terminal).queryByRole("button", { name: /SNIPE BONDX/i })).not.toBeInTheDocument();
+    expect(within(terminal).getByRole("button", { name: "SNIPE" })).toBeInTheDocument();
+    expect(within(terminal).getByRole("button", { name: "DUMP" })).toBeInTheDocument();
+
+    fireEvent.click(within(terminal).getByRole("button", { name: /Get Live Quote/i }));
+    await waitFor(() => {
+      expect(within(terminal).getByText(/Pump\.fun Quote Ready/i)).toBeInTheDocument();
+    });
+
+    unmount();
+
+    // Unsupported Meteora DBC curve remains restricted
+    const unsupportedCurve = makeSpot({
+      address: "MintMeteora11111111111111111111111111111111",
+      symbol: "MDBC",
+      name: "Unsupported Curve",
+      origin: "hafnir_bonding",
+      dexId: "meteora_dbc",
+      graduated: false,
+    });
+    expect(isExecutionEligibleSpotAsset(unsupportedCurve)).toBe(false);
+
+    render(
+      <QueryClientProvider client={qc}>
+        <TokenInspectorTerminal
+          asset={unsupportedCurve}
+          lifecycle={getTrenchesLifecycleInfo(unsupportedCurve)}
+          mintDetail={null}
+          isAuthenticated={true}
+          isWatchlisted={false}
+          tradeDirection="buy"
+          priority="fast"
+          slippagePct="1"
+          buyAmountSol="0.5"
+          onToggleWatchlist={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    expect(screen.getByText(/Bonding-Curve Execution Unavailable/i)).toBeInTheDocument();
   });
 });

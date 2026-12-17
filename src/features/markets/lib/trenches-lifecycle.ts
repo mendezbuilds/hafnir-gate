@@ -172,13 +172,15 @@ export function getTrenchesLifecycleInfo(
   return {
     stage: "bonding",
     label: "Bonding Curve",
-    badgeVariant: "silver",
+    badgeVariant: executionSupported ? "emerald" : "silver",
     venueLabel: asset.bondingCurve?.program
       ? `${asset.bondingCurve.program} Curve`
       : (asset.dexId ?? "Pump.fun Bonding Curve"),
     liquidityLabel: "Bonding-Curve Liquidity",
-    routeLabel: "Bonding Curve (Execution Unsupported)",
-    executionSupported: false,
+    routeLabel: executionSupported
+      ? "Pump.fun Bonding Curve"
+      : "Bonding Curve (Execution Unsupported)",
+    executionSupported,
   };
 }
 

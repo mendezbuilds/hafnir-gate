@@ -4,7 +4,7 @@ import { requireNotSuspended } from "@/lib/auth/authorization";
 import { getServerSession } from "@/lib/auth/session";
 import {
   checkTradeRateLimit,
-  fetchJupiterTradeQuote,
+  fetchSolanaTradeQuote,
   stripRawQuote,
   tradeQuoteRequestSchema,
 } from "@/lib/services/trading";
@@ -100,7 +100,7 @@ export async function POST(request: NextRequest) {
     );
   }
 
-  const result = await fetchJupiterTradeQuote(parsed.data);
+  const result = await fetchSolanaTradeQuote(parsed.data);
   if (!result.ok) {
     return NextResponse.json({ error: result.error }, { status: 400 });
   }

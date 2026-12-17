@@ -83,7 +83,7 @@ export interface JupiterQuoteResponsePayload {
 
 export interface SolanaTradeQuoteResult {
   network: "solana";
-  venue: "jupiter";
+  venue: "jupiter" | "pumpfun";
   direction: TradeDirection;
   tokenMint: string;
   inputMint: string;
@@ -101,7 +101,7 @@ export interface SolanaTradeQuoteResult {
   swapMode: "ExactIn";
   estimatedNetworkFeeLamports: number;
   routeLabels: string[];
-  rawQuote: JupiterQuoteResponsePayload;
+  rawQuote?: JupiterQuoteResponsePayload | null;
   quotedAt: number;
 }
 

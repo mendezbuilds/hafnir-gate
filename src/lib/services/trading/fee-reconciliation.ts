@@ -54,6 +54,7 @@ const COMPUTE_BUDGET_PROGRAM_ID =
   "ComputeBudget111111111111111111111111111111";
 const MEMO_PROGRAM_ID = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
 const MEMO_V1_PROGRAM_ID = "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo";
+const PUMP_FUN_PROGRAM_ID_STR = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P";
 const ALLOWED_NON_JUPITER_TOP_LEVEL_PROGRAMS = new Set<string>([
   SYSTEM_PROGRAM_ID,
   SPL_TOKEN_PROGRAM_ID,
@@ -1418,6 +1419,79 @@ export function verifyJupiterExecutionInstruction(params: {
   return resolveSingleJupiterInvocation(params.onChainTx, params.accountKeys).ok;
 }
 
+export function verifyPumpFunExecutionInstruction(params: {
+  onChainTx: OnChainTxResult;
+  accountKeys: string[];
+}): boolean {
+  const { onChainTx, accountKeys } = params;
+  const topLevel = getTopLevelInstructions(onChainTx);
+  if (topLevel.length === 0) return false;
+
+  let pumpCount = 0;
+  for (const ix of topLevel) {
+    const programId = resolveAccountKey(accountKeys, ix.programIdIndex);
+    if (!programId) return false;
+    if (programId === PUMP_FUN_PROGRAM_ID_STR) {
+      pumpCount += 1;
+    } else if (!ALLOWED_NON_JUPITER_TOP_LEVEL_PROGRAMS.has(programId)) {
+      return false;
+    }
+  }
+  return pumpCount === 1;
+}
+
+export function reconcilePumpFunSolFeeFlow(params: {
+  onChainTx: OnChainTxResult;
+  accountKeys: string[];
+  feeRecipient: string;
+  expectedFeeAmount: bigint;
+}): FeeAccountReconciliationResult {
+  const idx = params.accountKeys.indexOf(params.feeRecipient);
+  const pre = params.onChainTx.meta?.preBalances;
+  const post = params.onChainTx.meta?.postBalances;
+  if (
+    idx < 0 ||
+    !Array.isArray(pre) ||
+    !Array.isArray(post) ||
+    idx >= pre.length ||
+    idx >= post.length
+  ) {
+    return {
+      reconciled: false,
+      feeDelta: BigInt(0),
+      hasBalanceEvidence: false,
+      reason: "On-chain balance evidence is missing for feeRecipient.",
+    };
+  }
+
+  const feeDelta = BigInt(post[idx]!) - BigInt(pre[idx]!);
+  if (feeDelta <= BigInt(0)) {
+    return {
+      reconciled: false,
+      feeDelta,
+      hasBalanceEvidence: true,
+      reason: `On-chain SOL fee delta (${feeDelta.toString()}) is not positive.`,
+    };
+  }
+
+  const tolerance = BigInt(1);
+  if (feeDelta + tolerance < params.expectedFeeAmount) {
+    return {
+      reconciled: false,
+      feeDelta,
+      hasBalanceEvidence: true,
+      reason: `On-chain SOL fee delta (${feeDelta.toString()}) is below expected (${params.expectedFeeAmount.toString()}).`,
+    };
+  }
+
+  return {
+    reconciled: true,
+    feeDelta,
+    hasBalanceEvidence: true,
+    reason: null,
+  };
+}
+
 interface TokenBalanceLike {
   accountIndex: number;
   mint: string;
@@ -2506,27 +2580,39 @@ export async function confirmAndReconcileSolanaTrade(
               "Confirmed trade failed on-chain identity verification during ledger recovery.",
           };
         }
-        if (
-          !verifyJupiterExecutionInstruction({
-            onChainTx,
-            accountKeys: identity.accountKeys,
-          })
-        ) {
+        const isPumpFunRecovery = trade.venue === "pumpfun";
+        const recoveryIxOk = isPumpFunRecovery
+          ? verifyPumpFunExecutionInstruction({
+              onChainTx,
+              accountKeys: identity.accountKeys,
+            })
+          : verifyJupiterExecutionInstruction({
+              onChainTx,
+              accountKeys: identity.accountKeys,
+            });
+        if (!recoveryIxOk) {
           return {
             ok: false,
             error:
-              "Confirmed trade failed Jupiter instruction verification during ledger recovery.",
+              "Confirmed trade failed execution instruction verification during ledger recovery.",
           };
         }
         const recoveredFeeMint = trade.feeMint ?? WSOL_MINT;
-        const recoveryFlow = reconcileSolanaFeeAccountFlow({
-          onChainTx,
-          accountKeys: identity.accountKeys,
-          feeAccount: trade.feeAccount,
-          feeRecipient: trade.feeRecipient,
-          feeMint: recoveredFeeMint,
-          expectedFeeAmount: BigInt(trade.hafnirFeeAmount),
-        });
+        const recoveryFlow = isPumpFunRecovery
+          ? reconcilePumpFunSolFeeFlow({
+              onChainTx,
+              accountKeys: identity.accountKeys,
+              feeRecipient: trade.feeRecipient,
+              expectedFeeAmount: BigInt(trade.hafnirFeeAmount),
+            })
+          : reconcileSolanaFeeAccountFlow({
+              onChainTx,
+              accountKeys: identity.accountKeys,
+              feeAccount: trade.feeAccount,
+              feeRecipient: trade.feeRecipient,
+              feeMint: recoveredFeeMint,
+              expectedFeeAmount: BigInt(trade.hafnirFeeAmount),
+            });
         if (!recoveryFlow.reconciled) {
           return {
             ok: false,
@@ -2755,12 +2841,17 @@ export async function confirmAndReconcileSolanaTrade(
   }
 
   const { txBlockTimeMs, accountKeys } = identity;
+  const isPumpFun = trade.venue === "pumpfun";
 
-  if (!verifyJupiterExecutionInstruction({ onChainTx, accountKeys })) {
+  const ixVerified = isPumpFun
+    ? verifyPumpFunExecutionInstruction({ onChainTx, accountKeys })
+    : verifyJupiterExecutionInstruction({ onChainTx, accountKeys });
+  if (!ixVerified) {
     return {
       ok: false,
-      error:
-        "On-chain transaction does not contain a verified Jupiter swap instruction.",
+      error: isPumpFun
+        ? "On-chain transaction does not contain a verified Pump.fun bonding-curve instruction."
+        : "On-chain transaction does not contain a verified Jupiter swap instruction.",
     };
   }
 
@@ -2768,14 +2859,21 @@ export async function confirmAndReconcileSolanaTrade(
   const postBalances = onChainTx.meta?.postTokenBalances ?? [];
 
   const expectedFee = BigInt(trade.hafnirFeeAmount);
-  const feeFlow = reconcileSolanaFeeAccountFlow({
-    onChainTx,
-    accountKeys,
-    feeAccount: trade.feeAccount,
-    feeRecipient: trade.feeRecipient,
-    feeMint: trade.feeMint,
-    expectedFeeAmount: expectedFee,
-  });
+  const feeFlow = isPumpFun
+    ? reconcilePumpFunSolFeeFlow({
+        onChainTx,
+        accountKeys,
+        feeRecipient: trade.feeRecipient,
+        expectedFeeAmount: expectedFee,
+      })
+    : reconcileSolanaFeeAccountFlow({
+        onChainTx,
+        accountKeys,
+        feeAccount: trade.feeAccount,
+        feeRecipient: trade.feeRecipient,
+        feeMint: trade.feeMint,
+        expectedFeeAmount: expectedFee,
+      });
   const feeDelta = feeFlow.feeDelta;
   const reconciliationStatus = feeFlow.reconciled ? "reconciled" : "mismatch";
 
@@ -2861,12 +2959,12 @@ export async function confirmAndReconcileSolanaTrade(
   const ledgerValues = buildVerifiedFeeLedgerValues({
     network: "solana",
     chainId: null,
-    productCategory: "spot",
-    venue: "jupiter",
+    productCategory: isPumpFun ? "trench" : "spot",
+    venue: isPumpFun ? "pumpfun" : "jupiter",
     solanaExecutionId: trade.id,
     evmExecutionId: null,
     txReference: input.txSignature,
-    eventName: "JupiterPlatformFee",
+    eventName: isPumpFun ? "PumpFunPlatformFee" : "JupiterPlatformFee",
     eventLogIndex: null,
     tokenAddress: trade.tokenMint,
     direction: trade.direction as "buy" | "sell",

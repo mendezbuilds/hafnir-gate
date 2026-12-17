@@ -333,7 +333,10 @@ describe("Mobile Trenches Redesign", () => {
     const detailSheet = screen.getByTestId("mobile-token-detail-sheet");
     expect(detailSheet).toBeInTheDocument();
     expect(
-      within(detailSheet).getByText("Bonding-Curve Execution Unavailable"),
+      within(detailSheet).getByRole("button", { name: "SNIPE" }),
+    ).toBeInTheDocument();
+    expect(
+      within(detailSheet).getByRole("button", { name: "DUMP" }),
     ).toBeInTheDocument();
     expect(within(detailSheet).getByTestId("mock-ohlc-chart")).toBeInTheDocument();
 
@@ -688,7 +691,7 @@ describe("Mobile Trenches Redesign", () => {
     const curveCard = await screen.findByTestId("trenches-card-CURVE");
     expect(
       within(curveCard).getByRole("button", { name: "SNIPE CURVE" }),
-    ).toBeDisabled();
+    ).toBeEnabled();
 
     // Switch to Graduated tab to verify owned DUMP vs unowned SNIPE
     fireEvent.click(screen.getByTestId("trenches-tab-graduated"));

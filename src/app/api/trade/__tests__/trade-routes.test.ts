@@ -36,7 +36,11 @@ vi.mock("@/lib/services/trading", async (importOriginal) => {
     getTradingFeatureStatus: () => mockGetTradingFeatureStatus(),
     fetchJupiterTradeQuote: (...args: unknown[]) =>
       mockFetchJupiterTradeQuote(...args),
+    fetchSolanaTradeQuote: (...args: unknown[]) =>
+      mockFetchJupiterTradeQuote(...args),
     prepareJupiterTrade: (...args: unknown[]) =>
+      mockPrepareJupiterTrade(...args),
+    prepareSolanaTrade: (...args: unknown[]) =>
       mockPrepareJupiterTrade(...args),
     confirmAndReconcileSolanaTrade: (...args: unknown[]) =>
       mockConfirmAndReconcileSolanaTrade(...args),
