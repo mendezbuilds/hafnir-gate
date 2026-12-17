@@ -18,7 +18,7 @@ import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, Button, GlassPanel, Input } from "@/components/ui";
 import { useOptionalWalletModal } from "@/features/wallet/components/WalletModalContext";
 import {
-  isConfirmedGraduatedSpotAsset,
+  isExecutionEligibleSpotAsset,
   type SpotAsset,
 } from "@/lib/market-engine";
 import type {
@@ -166,11 +166,11 @@ export function JupiterSwapPanel({
   const availableBalance =
     direction === "buy" ? walletBalances?.sol ?? null : walletBalances?.token ?? null;
 
-  const isGraduated =
-    asset.network === "solana" && isConfirmedGraduatedSpotAsset(asset);
+  const isEligible =
+    asset.network === "solana" && isExecutionEligibleSpotAsset(asset);
 
   const executionEnabled =
-    clientFlagEnabled && Boolean(featureStatus?.enabled) && isGraduated;
+    clientFlagEnabled && Boolean(featureStatus?.enabled) && isEligible;
 
   const inputDecimals = direction === "buy" ? 9 : asset.decimals;
   const outputDecimals = direction === "buy" ? asset.decimals : 9;
@@ -207,9 +207,9 @@ export function JupiterSwapPanel({
       return;
     }
 
-    if (!isGraduated) {
+    if (!isEligible) {
       setErrorMsg(
-        "This token is still on a pre-graduation bonding curve. Phase D1 only supports graduated Solana tokens via Jupiter.",
+        "Execution is unavailable for this token's current lifecycle stage.",
       );
       return;
     }
@@ -247,7 +247,17 @@ export function JupiterSwapPanel({
       if (!res.ok || !json.quote) {
         setQuote(null);
         setPhase("failed");
-        setErrorMsg(json.error ?? "Failed to fetch Jupiter quote.");
+        const rawErr = json.error ?? "";
+        const isRouteUnavailable =
+          res.status === 404 ||
+          /no.*route|route.*unavailable|could not find any route|no graduated jupiter swap route/i.test(
+            rawErr,
+          );
+        setErrorMsg(
+          isRouteUnavailable
+            ? "Swap route temporarily unavailable"
+            : rawErr || "Failed to fetch Jupiter quote.",
+        );
         return;
       }
       setQuote(json.quote);
@@ -467,8 +477,8 @@ export function JupiterSwapPanel({
         <div className="flex items-start gap-2 rounded-xl border border-white/[0.08] bg-white/[0.02] px-3 py-2 text-xs text-[#96aab6]">
           <ShieldCheck className="mt-0.5 h-4 w-4 shrink-0 text-[#96aab6]" />
           <span>
-            {!isGraduated
-              ? "Pre-graduation bonding-curve token: Jupiter execution is restricted to graduated Solana tokens in Phase D1."
+            {!isEligible
+              ? "Pre-graduation bonding-curve token: Jupiter execution is restricted to graduated Solana tokens."
               : (featureStatus?.reason ??
                 "Live Solana execution is disabled by feature flag (SOLANA_TRADING_ENABLED=false). Quotes remain available for inspection.")}
           </span>
@@ -634,7 +644,7 @@ export function JupiterSwapPanel({
         </div>
       </div>
 
-      {/* Quote Breakdown */}
+      {/* Quote & Fee Summary */}
       {quote ? (
         <div className="space-y-1.5 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3 text-xs">
           <div className="mb-1 flex items-center justify-between border-b border-white/[0.06] pb-1.5">
@@ -692,6 +702,21 @@ export function JupiterSwapPanel({
               </span>
             </div>
           ) : null}
+        </div>
+      ) : mode === "terminal" ? (
+        <div className="space-y-1 rounded-xl border border-white/[0.06] bg-white/[0.015] px-3 py-2 text-[11px]">
+          <div className="flex items-center justify-between">
+            <span className="text-[#8fa3ae]">Est. {outputSymbol} Output</span>
+            <span className="font-mono text-[#96aab6]">Get quote to preview</span>
+          </div>
+          <div className="flex items-center justify-between">
+            <span className="text-[#8fa3ae]">HAFNIR Fee (1.00%)</span>
+            <span className="font-mono text-[#84fbe0]">
+              {direction === "buy" && Number.isFinite(parsedInputAmount) && parsedInputAmount > 0
+                ? `${(parsedInputAmount * 0.01).toFixed(4)} SOL`
+                : "1.00%"}
+            </span>
+          </div>
         </div>
       ) : null}
 
@@ -772,9 +797,9 @@ export function JupiterSwapPanel({
         ) : (
           <Button
             type="button"
-            variant="primary"
+            variant={mode === "terminal" && direction === "sell" ? "danger" : "primary"}
             size="md"
-            className="w-full"
+            className="w-full font-semibold uppercase tracking-wide"
             onClick={handleExecuteTrade}
             disabled={
               !executionEnabled ||
@@ -797,7 +822,7 @@ export function JupiterSwapPanel({
                 </span>
               </>
             ) : mode === "terminal" ? (
-              `${direction === "buy" ? "Snipe" : "Dump"} ${asset.symbol}`
+              `${direction === "buy" ? "SNIPE" : "DUMP"} ${asset.symbol}`
             ) : (
               `Review & ${direction === "buy" ? "Buy" : "Sell"} ${asset.symbol}`
             )}

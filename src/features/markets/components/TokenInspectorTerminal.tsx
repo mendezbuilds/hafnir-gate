@@ -411,19 +411,7 @@ export function TokenInspectorTerminal({
         </div>
       ) : null}
 
-      {/* Interactive Candlestick Chart + Volume */}
-      <OhlcCandlestickChart
-        kind="spot"
-        networkOrVenue="solana"
-        assetOrPool={chartAssetOrPool}
-        pools={availablePools}
-        onSelectPool={(poolAddr) => setSelectedPoolOverride(poolAddr)}
-        label={asset.symbol}
-        height={chartHeight}
-        compact
-      />
-
-      {/* Execution Route + Trading Terminal */}
+      {/* Execution Route + SNIPE / DUMP Trading Terminal (Immediately Visible) */}
       <div className="flex flex-wrap items-center justify-between gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.02] px-2.5 py-1.5 text-[11px]">
         <span className="text-[#8fa3ae]">Execution Route</span>
         <span
@@ -448,6 +436,26 @@ export function TokenInspectorTerminal({
           initialAmount={tradeDirection === "buy" ? buyAmountSol : "0.1"}
           mode="terminal"
         />
+      ) : lifecycle.stage === "graduated" ||
+        asset.origin === "hafnir_instant_pool" ? (
+        <GlassPanel
+          variant="nested"
+          padding="md"
+          className="flex flex-col gap-2 border border-amber-400/20 bg-amber-500/[0.05]"
+        >
+          <div className="flex items-start gap-2">
+            <ShieldAlert className="mt-0.5 h-4 w-4 shrink-0 text-[#f6cb78]" />
+            <div className="space-y-1 text-xs">
+              <p className="font-semibold text-[#f4f8fa]">
+                Pool Verification Pending
+              </p>
+              <p className="text-[#96aab6]">
+                This pool is awaiting independent verification before live
+                Jupiter execution is enabled.
+              </p>
+            </div>
+          </div>
+        </GlassPanel>
       ) : (
         <GlassPanel
           variant="nested"
@@ -471,6 +479,18 @@ export function TokenInspectorTerminal({
           </div>
         </GlassPanel>
       )}
+
+      {/* Interactive Candlestick Chart + Volume */}
+      <OhlcCandlestickChart
+        kind="spot"
+        networkOrVenue="solana"
+        assetOrPool={chartAssetOrPool}
+        pools={availablePools}
+        onSelectPool={(poolAddr) => setSelectedPoolOverride(poolAddr)}
+        label={asset.symbol}
+        height={chartHeight}
+        compact
+      />
 
       {/* Activity & Position Tabs */}
       <div className="rounded-xl border border-white/[0.07] bg-white/[0.02] p-2.5">

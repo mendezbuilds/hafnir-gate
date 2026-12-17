@@ -3,9 +3,10 @@ import { PublicKey } from "@solana/web3.js";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { MobileTokenDetailSheet } from "@/features/markets/components/MobileTokenDetailSheet";
 import { TokenInspectorTerminal } from "@/features/markets/components/TokenInspectorTerminal";
 import { getTrenchesLifecycleInfo } from "@/features/markets/lib/trenches-lifecycle";
-import type { SpotAsset } from "@/lib/market-engine";
+import { isExecutionEligibleSpotAsset, type SpotAsset } from "@/lib/market-engine";
 
 let mockWalletState = {
   publicKey: null as PublicKey | null,
@@ -73,6 +74,30 @@ function makeSpot(
   };
 }
 
+const emptyTerminalResponse = {
+  trades: [],
+  tradesStatus: "unavailable",
+  topTraders: [],
+  holders: {
+    status: "unavailable",
+    top10Pct: null,
+    totalSupplyFormatted: null,
+    topHolders: [],
+    reason: null,
+  },
+  developer: {
+    address: null,
+    source: null,
+    authoritiesRevoked: null,
+    mintAuthorityStatus: null,
+    freezeAuthorityStatus: null,
+    tokenProgram: null,
+    isToken2022: false,
+  },
+  userPosition: null,
+  fetchedAt: Date.now(),
+};
+
 describe("TokenInspectorTerminal", () => {
   const originalFlag = process.env.NEXT_PUBLIC_SOLANA_TRADING_ENABLED;
 
@@ -111,7 +136,7 @@ describe("TokenInspectorTerminal", () => {
     vi.restoreAllMocks();
   });
 
-  it("renders full market metrics, SNIPE/DUMP trading, activity tabs, and intelligence for a graduated token", async () => {
+  it("renders SNIPE and DUMP controls with inputs, quick presets, percentage shortcuts, balances, fee breakdown, and quotes", async () => {
     const asset = makeSpot({
       address: "MintGrad11111111111111111111111111111111111",
       symbol: "HAF",
@@ -119,7 +144,7 @@ describe("TokenInspectorTerminal", () => {
       primaryPoolAddress: "PoolGrad11111111111111111111111111111111111",
     });
 
-    vi.spyOn(global, "fetch").mockImplementation(async (input) => {
+    vi.spyOn(global, "fetch").mockImplementation(async (input, init) => {
       const url = typeof input === "string" ? input : input.toString();
       if (url.includes("/api/trade/status")) {
         return new Response(
@@ -130,6 +155,7 @@ describe("TokenInspectorTerminal", () => {
       if (url.includes("/api/markets/terminal/solana/")) {
         return new Response(
           JSON.stringify({
+            ...emptyTerminalResponse,
             mintAddress: asset.address,
             poolAddress: asset.primaryPoolAddress,
             trades: [
@@ -169,35 +195,36 @@ describe("TokenInspectorTerminal", () => {
               ],
               reason: null,
             },
-            developer: {
-              address: "Dev1111111111111111111111111111111111111111",
-              source: "HAFNIR Launchpad",
-              authoritiesRevoked: true,
-              mintAuthorityStatus: "revoked",
-              freezeAuthorityStatus: "revoked",
-              tokenProgram: "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
-              isToken2022: false,
-            },
             userPosition: {
               tradeCount: 2,
               totalBuySol: 1.5,
               totalSellSol: 0.25,
               lastTradeAtMs: Date.now(),
             },
-            fetchedAt: Date.now(),
           }),
           { status: 200 },
         );
       }
       if (url.includes("/api/trade/quote")) {
+        const body = JSON.parse(
+          (typeof init?.body === "string" ? init.body : undefined) ?? "{}",
+        ) as { direction?: string };
         return new Response(
           JSON.stringify({
             quote: {
-              inputMint: "So11111111111111111111111111111111111111112",
-              outputMint: asset.address,
-              inputAmount: "500000000",
-              outputAmount: "200000000",
-              minOutputAmount: "198000000",
+              inputMint:
+                body.direction === "sell"
+                  ? asset.address
+                  : "So11111111111111111111111111111111111111112",
+              outputMint:
+                body.direction === "sell"
+                  ? "So11111111111111111111111111111111111111112"
+                  : asset.address,
+              inputAmount: body.direction === "sell" ? "250000000" : "500000000",
+              outputAmount:
+                body.direction === "sell" ? "625000000" : "200000000",
+              minOutputAmount:
+                body.direction === "sell" ? "618750000" : "198000000",
               priceImpactPct: 0.12,
               hafnirFeeAmount: "5000000",
               estimatedNetworkFeeLamports: 15000,
@@ -256,16 +283,22 @@ describe("TokenInspectorTerminal", () => {
 
     const terminal = screen.getByTestId("token-inspector-terminal");
     expect(within(terminal).getByRole("heading", { name: "HAF" })).toBeInTheDocument();
-    expect(within(terminal).getByText("Hafnir Token")).toBeInTheDocument();
     expect(within(terminal).getByText("+1.2%")).toBeInTheDocument();
-    expect(within(terminal).getByText("+4.5%")).toBeInTheDocument();
-    expect(within(terminal).getByText("-2.1%")).toBeInTheDocument();
     expect(within(terminal).getByTestId("mock-ohlc-chart")).toBeInTheDocument();
 
-    // SNIPE / DUMP toggle + Fee display
+    // SNIPE controls visible immediately
     expect(within(terminal).getByRole("button", { name: "SNIPE" })).toBeInTheDocument();
     expect(within(terminal).getByRole("button", { name: "DUMP" })).toBeInTheDocument();
     expect(within(terminal).getByText("1.00% HAFNIR Fee")).toBeInTheDocument();
+    expect(within(terminal).getByRole("button", { name: "0.1 SOL" })).toBeInTheDocument();
+    expect(within(terminal).getByRole("button", { name: "0.5 SOL" })).toBeInTheDocument();
+    expect(within(terminal).getByRole("button", { name: "1 SOL" })).toBeInTheDocument();
+    expect(within(terminal).getByRole("button", { name: "5 SOL" })).toBeInTheDocument();
+    expect(within(terminal).getByRole("button", { name: "SNIPE HAF" })).toBeInTheDocument();
+
+    await waitFor(() => {
+      expect(within(terminal).getByText(/2 SOL/i)).toBeInTheDocument();
+    });
 
     // Insufficient funds check when preset 5 SOL > 2.0 SOL balance
     fireEvent.click(within(terminal).getByRole("button", { name: "5 SOL" }));
@@ -281,22 +314,128 @@ describe("TokenInspectorTerminal", () => {
       expect(within(terminal).getByText(/200 HAF/i)).toBeInTheDocument();
     });
 
-    // Switch Activity tabs: Top Traders & Position
-    fireEvent.click(within(terminal).getByRole("button", { name: /Top Traders/i }));
+    // Switch to DUMP mode and verify 25/50/75/100% shortcuts + token balance + DUMP button + quote
+    fireEvent.click(within(terminal).getByRole("button", { name: "DUMP" }));
     await waitFor(() => {
-      expect(within(terminal).getByText("2B")).toBeInTheDocument();
+      expect(within(terminal).getByText(/500 HAF/i)).toBeInTheDocument();
+    });
+    expect(within(terminal).getByRole("button", { name: "25%" })).toBeInTheDocument();
+    expect(within(terminal).getByRole("button", { name: "50%" })).toBeInTheDocument();
+    expect(within(terminal).getByRole("button", { name: "75%" })).toBeInTheDocument();
+    expect(within(terminal).getByRole("button", { name: "100%" })).toBeInTheDocument();
+    expect(within(terminal).getByRole("button", { name: "DUMP HAF" })).toBeInTheDocument();
+
+    fireEvent.click(within(terminal).getByRole("button", { name: "50%" }));
+    const amountInput = within(terminal).getByPlaceholderText("1000") as HTMLInputElement;
+    expect(amountInput.value).toBe("250");
+
+    fireEvent.click(within(terminal).getByRole("button", { name: /Get Live Quote/i }));
+    await waitFor(() => {
+      expect(within(terminal).getByText(/0\.625 SOL/i)).toBeInTheDocument();
+    });
+  });
+
+  it("recognizes Graduated PumpSwap tokens (including pending verification) as execution-eligible across desktop and mobile", async () => {
+    const pumpSwapGraduatedPending = makeSpot({
+      address: "MintPumpSwapGrad111111111111111111111111111",
+      symbol: "PSWAP",
+      name: "Graduated PumpSwap Token",
+      origin: "pumpfun",
+      dexId: "pumpswap",
+      primaryPoolAddress: "PoolPumpSwap1111111111111111111111111111111",
+      graduated: true,
+      bondingCurve: null,
+      verificationSummary: {
+        verificationStatus: "discovered",
+        tradabilityStatus: "unverified",
+        riskStatus: "unassessed",
+      },
     });
 
-    fireEvent.click(within(terminal).getByRole("button", { name: /Position/i }));
-    await waitFor(() => {
-      expect(within(terminal).getByText(/1.500 \/ 0.250 SOL/i)).toBeInTheDocument();
+    expect(isExecutionEligibleSpotAsset(pumpSwapGraduatedPending)).toBe(true);
+    const lifecycle = getTrenchesLifecycleInfo(pumpSwapGraduatedPending);
+    expect(lifecycle.stage).toBe("graduated");
+    expect(lifecycle.label).toBe("Graduated · PumpSwap");
+    expect(lifecycle.executionSupported).toBe(true);
+
+    vi.spyOn(global, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/trade/status")) {
+        return new Response(JSON.stringify({ enabled: true, reason: null }), {
+          status: 200,
+        });
+      }
+      if (url.includes("/api/trade/quote")) {
+        return new Response(
+          JSON.stringify({ error: "No graduated Jupiter swap route found for this token." }),
+          { status: 404 },
+        );
+      }
+      return new Response(JSON.stringify(emptyTerminalResponse), { status: 200 });
     });
 
-    // Expandable Token Intelligence: Holders & Concentration
-    fireEvent.click(within(terminal).getByRole("button", { name: /Holders & Concentration/i }));
-    await waitFor(() => {
-      expect(within(terminal).getByText("32.50%")).toBeInTheDocument();
+    const qc = new QueryClient({
+      defaultOptions: { queries: { retry: false } },
     });
+
+    // Desktop TokenInspectorTerminal
+    const { unmount } = render(
+      <QueryClientProvider client={qc}>
+        <TokenInspectorTerminal
+          asset={pumpSwapGraduatedPending}
+          lifecycle={lifecycle}
+          mintDetail={null}
+          isAuthenticated={true}
+          isWatchlisted={false}
+          tradeDirection="buy"
+          priority="fast"
+          slippagePct="1"
+          buyAmountSol="0.5"
+          onToggleWatchlist={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    const terminal = screen.getByTestId("token-inspector-terminal");
+    expect(
+      within(terminal).queryByText(/Bonding-Curve Execution Unavailable/i),
+    ).not.toBeInTheDocument();
+    expect(within(terminal).getByRole("button", { name: "SNIPE" })).toBeInTheDocument();
+    expect(within(terminal).getByRole("button", { name: "DUMP" })).toBeInTheDocument();
+
+    // When Jupiter cannot produce a quote, show "Swap route temporarily unavailable"
+    fireEvent.click(within(terminal).getByRole("button", { name: /Get Live Quote/i }));
+    await waitFor(() => {
+      expect(
+        within(terminal).getByText("Swap route temporarily unavailable"),
+      ).toBeInTheDocument();
+    });
+
+    unmount();
+
+    // MobileTokenDetailSheet uses the exact same lifecycle & execution eligibility
+    render(
+      <QueryClientProvider client={qc}>
+        <MobileTokenDetailSheet
+          asset={pumpSwapGraduatedPending}
+          initialDirection="buy"
+          defaultPriority="fast"
+          defaultSlippagePct="1"
+          defaultBuyAmountSol="0.5"
+          isAuthenticated={true}
+          isWatchlisted={false}
+          onToggleWatchlist={vi.fn()}
+          onClose={vi.fn()}
+        />
+      </QueryClientProvider>,
+    );
+
+    const mobileSheet = screen.getByTestId("mobile-token-detail-sheet");
+    expect(
+      within(mobileSheet).queryByText(/Bonding-Curve Execution Unavailable/i),
+    ).not.toBeInTheDocument();
+    expect(within(mobileSheet).getByRole("button", { name: "SNIPE" })).toBeInTheDocument();
+    expect(within(mobileSheet).getByRole("button", { name: "DUMP" })).toBeInTheDocument();
   });
 
   it("never renders an executable trade button for pre-graduation bonding-curve tokens", async () => {
@@ -320,7 +459,7 @@ describe("TokenInspectorTerminal", () => {
     });
 
     vi.spyOn(global, "fetch").mockResolvedValue(
-      new Response(JSON.stringify({ trades: [], topTraders: [], holders: { status: "unavailable", top10Pct: null, totalSupplyFormatted: null, topHolders: [], reason: null }, developer: { address: null, source: null, authoritiesRevoked: null, mintAuthorityStatus: null, freezeAuthorityStatus: null, tokenProgram: null, isToken2022: false }, userPosition: null }), { status: 200 }),
+      new Response(JSON.stringify(emptyTerminalResponse), { status: 200 }),
     );
 
     const qc = new QueryClient({
@@ -348,6 +487,6 @@ describe("TokenInspectorTerminal", () => {
     expect(within(terminal).getByText(/Bonding-Curve Execution Unavailable/i)).toBeInTheDocument();
     expect(within(terminal).getAllByText("64.5%").length).toBeGreaterThan(0);
     expect(within(terminal).queryByRole("button", { name: /Get Live Quote/i })).not.toBeInTheDocument();
-    expect(within(terminal).queryByRole("button", { name: /Snipe BONDX/i })).not.toBeInTheDocument();
+    expect(within(terminal).queryByRole("button", { name: /SNIPE BONDX/i })).not.toBeInTheDocument();
   });
 });

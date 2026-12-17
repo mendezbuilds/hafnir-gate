@@ -169,16 +169,14 @@ export function isExecutionEligibleSpotAsset(
     | "verificationSummary"
   >,
 ): boolean {
-  if (asset.verificationSummary) {
+  if (asset.origin === "hafnir_instant_pool") {
     if (
+      !asset.verificationSummary ||
       asset.verificationSummary.verificationStatus !== "verified" ||
       asset.verificationSummary.tradabilityStatus !== "tradable"
     ) {
       return false;
     }
-  }
-
-  if (asset.origin === "hafnir_instant_pool") {
     const normDex = normalizeDexId(asset.dexId);
     return (
       Boolean(asset.primaryPoolAddress?.trim()) &&
