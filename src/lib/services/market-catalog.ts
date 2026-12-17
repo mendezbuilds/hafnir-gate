@@ -216,9 +216,9 @@ export function mapCatalogAssetToSpotAsset(row: MarketAssetRow): SpotAsset {
       row.liquidityUsd === null
         ? null
         : !row.graduated &&
-            (row.origin === "pumpfun" ||
-              row.origin === "hafnir_bonding" ||
-              isBondingCurveDexId(resolvedDexId))
+          (row.origin === "pumpfun" ||
+            row.origin === "hafnir_bonding" ||
+            isBondingCurveDexId(resolvedDexId))
           ? "bonding_curve"
           : "amm_pool",
     volume24hUsd: row.volume24hUsd,
@@ -226,18 +226,18 @@ export function mapCatalogAssetToSpotAsset(row: MarketAssetRow): SpotAsset {
     graduated: row.graduated,
     bondingCurve:
       row.bondingCurveProgressPct !== null &&
-      Number.isFinite(row.bondingCurveProgressPct)
+        Number.isFinite(row.bondingCurveProgressPct)
         ? {
-            program: "pump-fun",
-            progressPct: row.bondingCurveProgressPct,
-            virtualSolReserves: "0",
-            virtualTokenReserves: "0",
-            realSolReserves: null,
-            realTokenReserves: null,
-            graduated: row.graduated,
-            pumpSwapPoolAddress: row.graduated ? row.primaryPoolAddress : null,
-            updatedAt: row.updatedAt.getTime(),
-          }
+          program: "pump-fun",
+          progressPct: row.bondingCurveProgressPct,
+          virtualSolReserves: "0",
+          virtualTokenReserves: "0",
+          realSolReserves: null,
+          realTokenReserves: null,
+          graduated: row.graduated,
+          pumpSwapPoolAddress: row.graduated ? row.primaryPoolAddress : null,
+          updatedAt: row.updatedAt.getTime(),
+        }
         : null,
     provider: row.providerSource ?? "HAFNIR Catalog",
     verificationSummary: {
@@ -427,11 +427,17 @@ export async function upsertMarketAsset(
     return existing?.graduated ?? false;
   })();
 
+  const incomingIsListedDex = isListedSpotDexId(parsed.launchPlatform);
+  const existingIsCurveDex = isBondingCurveDexId(existing?.launchPlatform);
   const lockedLaunchPlatform = isFirstPartyHafnirOrigin(resolvedOrigin)
     ? "hafnir"
-    : canOverwriteMarketMetrics
-      ? (parsed.launchPlatform ?? existing?.launchPlatform ?? null)
-      : (existing?.launchPlatform ?? parsed.launchPlatform ?? null);
+    : resolvedGraduated && incomingIsListedDex
+      ? parsed.launchPlatform!
+      : canOverwriteMarketMetrics
+        ? (parsed.launchPlatform ?? existing?.launchPlatform ?? null)
+        : existingIsCurveDex && incomingIsListedDex
+          ? parsed.launchPlatform!
+          : (existing?.launchPlatform ?? parsed.launchPlatform ?? null);
 
   const [updated] = await db
     .update(marketAsset)
@@ -481,8 +487,8 @@ export async function upsertMarketAsset(
         canOverwriteMarketMetrics && parsed.bondingCurveProgressPct != null
           ? parsed.bondingCurveProgressPct
           : existing?.bondingCurveProgressPct ??
-            parsed.bondingCurveProgressPct ??
-            null,
+          parsed.bondingCurveProgressPct ??
+          null,
       graduated: resolvedGraduated,
       primaryPoolAddress: canOverwriteMarketMetrics
         ? (parsed.primaryPoolAddress ?? existing?.primaryPoolAddress ?? null)
@@ -624,12 +630,21 @@ export async function upsertMarketPool(
         !isBondingCurveDexId(parsed.dexId) &&
         isListedSpotDexId(parsed.dexId) &&
         parentAsset.origin !== "hafnir_instant_pool";
+      const shouldPromoteLaunchPlatform =
+        poolConfirmsGraduation &&
+        !isFirstPartyHafnirOrigin(parentAsset.origin) &&
+        (parentAsset.launchPlatform == null ||
+          isBondingCurveDexId(parentAsset.launchPlatform) ||
+          canPromoteMetrics);
       await db
         .update(marketAsset)
         .set({
           primaryPoolAddress: canPromoteMetrics
             ? poolAddress
             : (parentAsset.primaryPoolAddress ?? poolAddress),
+          launchPlatform: shouldPromoteLaunchPlatform
+            ? parsed.dexId
+            : parentAsset.launchPlatform,
           priceUsd: canPromoteMetrics
             ? (parsed.priceUsd ?? parentAsset.priceUsd)
             : parentAsset.priceUsd,
@@ -640,7 +655,8 @@ export async function upsertMarketPool(
             ? (parsed.volume24hUsd ?? parentAsset.volume24hUsd)
             : parentAsset.volume24hUsd,
           graduated:
-            canPromoteMetrics && poolConfirmsGraduation
+            poolConfirmsGraduation &&
+            (canPromoteMetrics || !parentAsset.primaryPoolAddress)
               ? true
               : parentAsset.graduated,
           lastMarketDataUpdatedAt: canPromoteMetrics
@@ -724,7 +740,15 @@ export async function listCatalogAssets(
           : query.sort === "stalest"
             ? sql`${marketAsset.lastMarketDataUpdatedAt} ASC NULLS FIRST`
             : query.graduated === true
-              ? sql`CASE WHEN ${marketAsset.primaryPoolAddress} IS NOT NULL THEN 0 ELSE 1 END ASC, COALESCE((SELECT ie.event_timestamp FROM ingestion_event ie WHERE ie.event_key = 'graduation:' || ${marketAsset.addressNormalized} LIMIT 1), ${marketAsset.firstDiscoveredAt}) DESC`
+              ? sql`CASE
+                  WHEN ${marketAsset.primaryPoolAddress} IS NOT NULL AND EXISTS (
+                    SELECT 1 FROM ingestion_event ie
+                    WHERE ie.event_key = 'graduation:' || ${marketAsset.addressNormalized}
+                  ) THEN 0
+                  WHEN ${marketAsset.primaryPoolAddress} IS NOT NULL THEN 1
+                  ELSE 2
+                END ASC,
+                COALESCE((SELECT ie.event_timestamp FROM ingestion_event ie WHERE ie.event_key = 'graduation:' || ${marketAsset.addressNormalized} LIMIT 1), ${marketAsset.firstDiscoveredAt}) DESC`
               : desc(marketAsset.firstDiscoveredAt);
 
   const secondaryOrder =
@@ -734,40 +758,83 @@ export async function listCatalogAssets(
 
   const [rows, countRows] = query.firstPartyOnly
     ? await Promise.all([
-        db
-          .select({ asset: marketAsset })
-          .from(marketAsset)
-          .innerJoin(
-            nativeTokenLaunch,
-            eq(nativeTokenLaunch.assetId, marketAsset.id),
-          )
-          .where(whereClause)
-          .orderBy(orderBy, secondaryOrder)
-          .limit(limit)
-          .offset(offset)
-          .then((res) => res.map((r) => r.asset)),
-        db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(marketAsset)
-          .innerJoin(
-            nativeTokenLaunch,
-            eq(nativeTokenLaunch.assetId, marketAsset.id),
-          )
-          .where(whereClause),
-      ])
+      db
+        .select({ asset: marketAsset })
+        .from(marketAsset)
+        .innerJoin(
+          nativeTokenLaunch,
+          eq(nativeTokenLaunch.assetId, marketAsset.id),
+        )
+        .where(whereClause)
+        .orderBy(orderBy, secondaryOrder)
+        .limit(limit)
+        .offset(offset)
+        .then((res) => res.map((r) => r.asset)),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(marketAsset)
+        .innerJoin(
+          nativeTokenLaunch,
+          eq(nativeTokenLaunch.assetId, marketAsset.id),
+        )
+        .where(whereClause),
+    ])
     : await Promise.all([
-        db
-          .select()
-          .from(marketAsset)
-          .where(whereClause)
-          .orderBy(orderBy, secondaryOrder)
-          .limit(limit)
-          .offset(offset),
-        db
-          .select({ count: sql<number>`count(*)::int` })
-          .from(marketAsset)
-          .where(whereClause),
-      ]);
+      db
+        .select()
+        .from(marketAsset)
+        .where(whereClause)
+        .orderBy(orderBy, secondaryOrder)
+        .limit(limit)
+        .offset(offset),
+      db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(marketAsset)
+        .where(whereClause),
+    ]);
+
+  const stalePlatformRows = rows.filter(
+    (r) =>
+      r.graduated &&
+      Boolean(r.primaryPoolAddress?.trim()) &&
+      isBondingCurveDexId(r.launchPlatform),
+  );
+  if (stalePlatformRows.length > 0) {
+    const staleIds = stalePlatformRows.map((r) => r.id);
+    const poolRows = await db
+      .select({
+        baseAssetId: marketPool.baseAssetId,
+        dexId: marketPool.dexId,
+        liquidityUsd: marketPool.liquidityUsd,
+      })
+      .from(marketPool)
+      .where(
+        and(
+          inArray(marketPool.baseAssetId, staleIds),
+          eq(marketPool.isActive, true),
+        ),
+      )
+      .orderBy(desc(sql`COALESCE(${marketPool.liquidityUsd}, -1)`));
+
+    const bestDexByAssetId = new Map<string, string>();
+    for (const p of poolRows) {
+      if (
+        !bestDexByAssetId.has(p.baseAssetId) &&
+        !isBondingCurveDexId(p.dexId) &&
+        isListedSpotDexId(p.dexId)
+      ) {
+        bestDexByAssetId.set(p.baseAssetId, p.dexId);
+      }
+    }
+    if (bestDexByAssetId.size > 0) {
+      for (const r of rows) {
+        const resolvedDex = bestDexByAssetId.get(r.id);
+        if (resolvedDex) {
+          r.launchPlatform = resolvedDex;
+        }
+      }
+    }
+  }
 
   return {
     items: rows,
@@ -862,6 +929,11 @@ export async function listPumpFunCurveEnrichmentCandidates(options?: {
         ),
       )
       .orderBy(
+        sql`CASE
+          WHEN COALESCE(${marketAsset.bondingCurveProgressPct}, 0) >= 50 THEN 0
+          WHEN ${marketAsset.lastMarketDataUpdatedAt} >= NOW() - INTERVAL '24 hours' THEN 1
+          ELSE 2
+        END ASC`,
         sql`${marketAsset.lastMarketDataUpdatedAt} ASC`,
         desc(marketAsset.firstDiscoveredAt),
       )
@@ -1012,8 +1084,8 @@ export async function recordPersistentTradeMetrics(params: {
   const db = getDb();
   const volDelta =
     params.volumeUsd !== null &&
-    Number.isFinite(params.volumeUsd) &&
-    params.volumeUsd > 0
+      Number.isFinite(params.volumeUsd) &&
+      params.volumeUsd > 0
       ? params.volumeUsd
       : 0;
 
@@ -1081,7 +1153,10 @@ export async function listLiveMarketAssetUpdatesSince(params: {
         )!,
       ),
     )
-    .orderBy(desc(marketAsset.updatedAt))
+    .orderBy(
+      sql`${marketAsset.lastCurveAttemptAt} ASC NULLS FIRST`,
+      desc(marketAsset.firstDiscoveredAt),
+    )
     .limit(limit);
 
   if (rows.length === 0) return [];
@@ -1138,7 +1213,10 @@ export async function listGraduatedMissingPoolCandidates(options?: {
         isNull(marketAsset.primaryPoolAddress),
       ),
     )
-    .orderBy(desc(marketAsset.updatedAt))
+    .orderBy(
+      sql`${marketAsset.lastCurveAttemptAt} ASC NULLS FIRST`,
+      desc(marketAsset.firstDiscoveredAt),
+    )
     .limit(limit);
 }
 

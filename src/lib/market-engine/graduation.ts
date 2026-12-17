@@ -125,12 +125,23 @@ export function isConfirmedGraduatedSpotAsset(
   }
 
   if (isBondingCurveDexId(normDex)) {
-    return false;
+    // Allow confirmed-graduated tokens whose launch_platform still says "pumpfun"
+    // ONLY when graduated === true, a non-empty primaryPoolAddress is present,
+    // and any attached bondingCurve state confirms 100% completion.
+    const hasCompletedCurve =
+      asset.bondingCurve == null ||
+      (asset.bondingCurve.graduated === true &&
+        asset.bondingCurve.progressPct >= 100);
+    return (
+      asset.graduated === true &&
+      Boolean(asset.primaryPoolAddress?.trim()) &&
+      hasCompletedCurve
+    );
   }
 
-  // Confirmed graduated in catalog/metadata on a non-bonding-curve DEX
+  // Confirmed graduated in catalog/metadata on a non-bonding-curve DEX with a verified pool
   if (asset.graduated === true) {
-    return true;
+    return Boolean(asset.primaryPoolAddress?.trim());
   }
 
   // Live DEX pool from a recognized listed AMM with a valid pool address

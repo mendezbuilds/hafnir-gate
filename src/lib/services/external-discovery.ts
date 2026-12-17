@@ -658,10 +658,10 @@ export async function resolveGraduatedPumpFunDexPoolsBatch(options?: {
       fetchImpl: options?.fetchImpl,
       preferGraduatedDex: true,
     });
-    if (dexActivity.size === 0) return 0;
 
     const observedAt = new Date(effectiveNowMs);
     let resolvedCount = 0;
+    const resolvedMints = new Set<string>();
 
     for (const [address, snap] of dexActivity.entries()) {
       if (
@@ -720,7 +720,19 @@ export async function resolveGraduatedPumpFunDexPoolsBatch(options?: {
           },
         ]);
       }
+      resolvedMints.add(address);
       resolvedCount += 1;
+    }
+
+    const unresolvedMints = targetMints.filter((m) => !resolvedMints.has(m));
+    if (
+      unresolvedMints.length > 0 &&
+      typeof recordPumpFunCurveAttemptFailures === "function"
+    ) {
+      await recordPumpFunCurveAttemptFailures({
+        addresses: unresolvedMints,
+        attemptedAt: observedAt,
+      }).catch(() => undefined);
     }
 
     return resolvedCount;
@@ -1651,8 +1663,18 @@ export async function ingestNormalizedEvent(
     network: event.network,
     source: "webhook",
     txSignature: event.txSignature,
-    eventTimestamp: new Date(event.timestamp * 1000),
+    eventTimestamp: observedAt,
   });
+
+  if (graduated) {
+    await recordIngestionEvent({
+      eventKey: `graduation:${assetRow.addressNormalized}`,
+      network: event.network,
+      source: `graduation:${assetRow.addressNormalized}`,
+      txSignature: event.txSignature,
+      eventTimestamp: observedAt,
+    }).catch(() => undefined);
+  }
 
   if (!dedup.accepted) {
     return {

@@ -1166,8 +1166,9 @@ describe("Trenches Dynamic Refresh Improvements", () => {
     const enSql = enrichedQuery.sql.toLowerCase();
     expect(enSql).toContain('"price_usd" is not null and');
     expect(enSql).toContain('"last_market_data_updated_at" is not null');
+    expect(enSql).toContain('coalesce("market_asset"."bonding_curve_progress_pct", 0) >= 50');
     expect(enSql).toContain(
-      'order by "market_asset"."last_market_data_updated_at" asc, "market_asset"."first_discovered_at" desc',
+      '"market_asset"."last_market_data_updated_at" asc, "market_asset"."first_discovered_at" desc',
     );
     expect(enSql).toContain("limit $");
     expect(enrichedQuery.params[enrichedQuery.params.length - 1]).toBe(60);

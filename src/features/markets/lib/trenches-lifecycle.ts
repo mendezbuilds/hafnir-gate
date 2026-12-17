@@ -193,6 +193,7 @@ export interface PartitionTrenchesParams {
   catalogNewAssets?: SpotAsset[];
   catalogGraduatedAssets?: SpotAsset[];
   catalogDiscoveredAtByCanonical?: ReadonlyMap<string, number>;
+  catalogGraduatedAtByCanonical?: ReadonlyMap<string, number>;
   watchlistByCanonical?: ReadonlyMap<string, string>;
   onlyWatchlist?: boolean;
 }
@@ -288,6 +289,7 @@ export function partitionTrenchesStageBuckets({
   catalogNewAssets = [],
   catalogGraduatedAssets = [],
   catalogDiscoveredAtByCanonical,
+  catalogGraduatedAtByCanonical,
   watchlistByCanonical,
   onlyWatchlist = false,
 }: PartitionTrenchesParams): TrenchesStageBuckets {
@@ -332,6 +334,14 @@ export function partitionTrenchesStageBuckets({
     }
   }
 
+  const getGraduatedRecencyMs = (asset: SpotAsset): number => {
+    const gradTs = catalogGraduatedAtByCanonical?.get(asset.canonicalId);
+    if (gradTs !== undefined && Number.isFinite(gradTs)) {
+      return gradTs;
+    }
+    return getRecencyMs(asset);
+  };
+
   newest.sort((a, b) => getRecencyMs(b) - getRecencyMs(a));
   bonding.sort((a, b) => {
     const recencyDiff = getRecencyMs(b) - getRecencyMs(a);
@@ -341,7 +351,14 @@ export function partitionTrenchesStageBuckets({
     );
   });
   graduated.sort((a, b) => {
-    const recencyDiff = getRecencyMs(b) - getRecencyMs(a);
+    const aHasVerifiedGrad =
+      catalogGraduatedAtByCanonical?.has(a.canonicalId) ?? false;
+    const bHasVerifiedGrad =
+      catalogGraduatedAtByCanonical?.has(b.canonicalId) ?? false;
+    if (aHasVerifiedGrad !== bHasVerifiedGrad) {
+      return bHasVerifiedGrad ? 1 : -1;
+    }
+    const recencyDiff = getGraduatedRecencyMs(b) - getGraduatedRecencyMs(a);
     if (recencyDiff !== 0) return recencyDiff;
     return (b.volume24hUsd ?? 0) - (a.volume24hUsd ?? 0);
   });

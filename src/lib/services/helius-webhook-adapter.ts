@@ -12,6 +12,8 @@ import {
 } from "./external-discovery";
 
 const PUMP_FUN_PROGRAM_ADDRESS = PUMP_FUN_PROGRAM_ID.toBase58();
+const PUMP_SWAP_PROGRAM_ADDRESS = "pAMMBay6oceH9fJKBRHGP5D4bD4sWpmSwMn52FMfXEA";
+const RAYDIUM_AMM_PROGRAM_ADDRESS = "675kPX9MHTjS2zt1qfr1NYHuzeLXfQM9H24wFSUt1Mp8";
 const WSOL_MINT = "So11111111111111111111111111111111111111112";
 
 /** Anchor discriminator for Pump.fun `global:create` instruction: sha256("global:create")[0..8] */
@@ -32,6 +34,21 @@ export const PUMP_FUN_BUY_DISCRIMINATOR = Uint8Array.from([
 /** Anchor discriminator for Pump.fun `global:sell` instruction: sha256("global:sell")[0..8] */
 export const PUMP_FUN_SELL_DISCRIMINATOR = Uint8Array.from([
   0x33, 0xe6, 0x85, 0xa4, 0x01, 0x7f, 0x83, 0xad,
+]);
+
+/** Anchor discriminator for Pump.fun `global:migrate` instruction: sha256("global:migrate")[0..8] */
+export const PUMP_FUN_MIGRATE_DISCRIMINATOR = Uint8Array.from([
+  0x9b, 0xea, 0xe7, 0x92, 0xec, 0x9e, 0xa2, 0x1e,
+]);
+
+/** Anchor discriminator for Pump.fun `global:withdraw` instruction: sha256("global:withdraw")[0..8] */
+export const PUMP_FUN_WITHDRAW_DISCRIMINATOR = Uint8Array.from([
+  0xb7, 0x12, 0x46, 0x9c, 0x94, 0x6d, 0xa1, 0x22,
+]);
+
+/** Anchor discriminator for PumpSwap `global:create_pool` instruction: sha256("global:create_pool")[0..8] */
+export const PUMP_SWAP_CREATE_POOL_DISCRIMINATOR = Uint8Array.from([
+  0xe9, 0x92, 0xd1, 0x8e, 0xcf, 0x68, 0x40, 0xbc,
 ]);
 
 const METADATA_FETCH_TIMEOUT_MS = 2_500;
@@ -292,6 +309,85 @@ function getPumpFunCreateInstructionKind(
 
 function hasPumpFunCreateDiscriminator(dataBase58: string | null | undefined): boolean {
   return getPumpFunCreateInstructionKind(dataBase58) !== null;
+}
+
+function matchesBase58Discriminator(
+  dataBase58: string | null | undefined,
+  discriminators: Uint8Array[],
+): boolean {
+  if (!dataBase58) return false;
+  try {
+    const decoded = bs58.decode(dataBase58.trim());
+    return discriminators.some((disc) => matchesDiscriminator(decoded, disc));
+  } catch {
+    return false;
+  }
+}
+
+interface DetectedGraduationInfo {
+  dexId: "pumpswap" | "raydium";
+  poolAddress: string | null;
+}
+
+function detectPumpFunGraduationFromEnhancedTx(
+  tx: HeliusEnhancedTransaction,
+): DetectedGraduationInfo | null {
+  if (tx.transactionError !== undefined && tx.transactionError !== null) {
+    return null;
+  }
+  const allIxs: Array<{ programId: string; data?: string | null; accounts?: string[] | null }> = [];
+  for (const ix of tx.instructions ?? []) {
+    allIxs.push(ix);
+    for (const inner of ix.innerInstructions ?? []) {
+      allIxs.push(inner);
+    }
+  }
+
+  const pumpSwapCreateIx = allIxs.find(
+    (ix) =>
+      ix.programId === PUMP_SWAP_PROGRAM_ADDRESS &&
+      matchesBase58Discriminator(ix.data, [PUMP_SWAP_CREATE_POOL_DISCRIMINATOR]),
+  );
+  const pumpMigrateIx = allIxs.find(
+    (ix) =>
+      ix.programId === PUMP_FUN_PROGRAM_ADDRESS &&
+      matchesBase58Discriminator(ix.data, [
+        PUMP_FUN_MIGRATE_DISCRIMINATOR,
+        PUMP_FUN_WITHDRAW_DISCRIMINATOR,
+      ]),
+  );
+  const raydiumInitIx = allIxs.find(
+    (ix) => ix.programId === RAYDIUM_AMM_PROGRAM_ADDRESS,
+  );
+
+  if (!pumpSwapCreateIx && !pumpMigrateIx) {
+    return null;
+  }
+
+  if (pumpSwapCreateIx) {
+    const poolCandidate = pumpSwapCreateIx.accounts?.[0] ?? pumpMigrateIx?.accounts?.[9] ?? null;
+    const poolAddress =
+      isValidSolanaPublicKey(poolCandidate) && poolCandidate !== WSOL_MINT
+        ? new PublicKey(poolCandidate).toBase58()
+        : null;
+    return { dexId: "pumpswap", poolAddress };
+  }
+
+  if (raydiumInitIx) {
+    const poolCandidate = raydiumInitIx.accounts?.[4] ?? null;
+    const poolAddress =
+      isValidSolanaPublicKey(poolCandidate) && poolCandidate !== WSOL_MINT
+        ? new PublicKey(poolCandidate).toBase58()
+        : null;
+    return { dexId: "raydium", poolAddress };
+  }
+
+  const migratePoolCandidate = pumpMigrateIx?.accounts?.[9] ?? null;
+  const poolAddress =
+    isValidSolanaPublicKey(migratePoolCandidate) && migratePoolCandidate !== WSOL_MINT
+      ? new PublicKey(migratePoolCandidate).toBase58()
+      : null;
+  return { dexId: "pumpswap", poolAddress };
 }
 
 const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
@@ -1073,6 +1169,97 @@ async function adaptHeliusRawTransaction(
     innerInstructions.find(isPumpCreateRawIx);
 
   if (!createIx) {
+    const allRawIxs = [...topLevelInstructions, ...innerInstructions];
+    const getIxProgramId = (ix: z.infer<typeof heliusRawInstructionSchema>) =>
+      ix.programId ??
+      (ix.programIdIndex !== undefined && ix.programIdIndex !== null
+        ? accountKeys[ix.programIdIndex]
+        : null);
+    const getIxAccount = (
+      ix: z.infer<typeof heliusRawInstructionSchema>,
+      idx: number,
+    ): string | null => {
+      const acc = ix.accounts?.[idx];
+      return typeof acc === "number"
+        ? (accountKeys[acc] ?? null)
+        : typeof acc === "string"
+          ? acc
+          : null;
+    };
+
+    const pumpSwapCreateRawIx = allRawIxs.find(
+      (ix) =>
+        getIxProgramId(ix) === PUMP_SWAP_PROGRAM_ADDRESS &&
+        matchesBase58Discriminator(ix.data, [PUMP_SWAP_CREATE_POOL_DISCRIMINATOR]),
+    );
+    const pumpMigrateRawIx = allRawIxs.find(
+      (ix) =>
+        getIxProgramId(ix) === PUMP_FUN_PROGRAM_ADDRESS &&
+        matchesBase58Discriminator(ix.data, [
+          PUMP_FUN_MIGRATE_DISCRIMINATOR,
+          PUMP_FUN_WITHDRAW_DISCRIMINATOR,
+        ]),
+    );
+
+    if (pumpSwapCreateRawIx || pumpMigrateRawIx) {
+      const postBalanceGrad = (rawTx.meta?.postTokenBalances ?? []).find(
+        (b) => isValidSolanaPublicKey(b.mint) && b.mint !== WSOL_MINT,
+      );
+      const mintCandidate =
+        postBalanceGrad?.mint ??
+        (pumpSwapCreateRawIx ? getIxAccount(pumpSwapCreateRawIx, 3) : null) ??
+        (pumpMigrateRawIx ? getIxAccount(pumpMigrateRawIx, 2) : null);
+
+      if (
+        isValidSolanaPublicKey(mintCandidate) &&
+        mintCandidate !== WSOL_MINT &&
+        rawTx.blockTime &&
+        rawTx.blockTime > 0
+      ) {
+        const mint = new PublicKey(mintCandidate).toBase58();
+        const decimals = postBalanceGrad?.uiTokenAmount?.decimals ?? null;
+        const poolCandidate =
+          (pumpSwapCreateRawIx ? getIxAccount(pumpSwapCreateRawIx, 0) : null) ??
+          (pumpMigrateRawIx ? getIxAccount(pumpMigrateRawIx, 9) : null);
+        const poolAddress =
+          isValidSolanaPublicKey(poolCandidate) && poolCandidate !== WSOL_MINT
+            ? new PublicKey(poolCandidate).toBase58()
+            : null;
+        const normalized = normalizedWebhookEventSchema.parse({
+          eventId: `helius:${signature}:curve_graduated:${mint}`,
+          network: "solana",
+          eventType: "curve_graduated",
+          txSignature: signature,
+          programOrFactoryAddress: PUMP_FUN_PROGRAM_ADDRESS,
+          timestamp: rawTx.blockTime,
+          token: {
+            address: mint,
+            name: "Unknown Token",
+            symbol: "UNKNOWN",
+            decimals,
+            logoUrl: null,
+            metadataUri: null,
+            bondingCurveProgressPct: 100,
+          },
+          ...(poolAddress
+            ? {
+                pool: {
+                  poolAddress,
+                  dexId: "pumpswap",
+                  quoteSymbol: "SOL",
+                  quoteAddress: WSOL_MINT,
+                },
+              }
+            : {}),
+        });
+        return {
+          kind: "normalized",
+          event: normalized,
+          sourceFormat: "helius_raw",
+        };
+      }
+    }
+
     return {
       kind: "ignored",
       reason: "Raw transaction is not a Pump.fun token creation",
@@ -1279,6 +1466,45 @@ function extractTradeAmountsFromEnhancedTx(
 }
 
     if (!classification.isPumpCreate) {
+      const gradInfo = detectPumpFunGraduationFromEnhancedTx(tx);
+      if (gradInfo) {
+        const { mint, decimals } = extractMintFromEnhancedTx(tx);
+        if (mint) {
+          const normalized = normalizedWebhookEventSchema.parse({
+            eventId: `helius:${tx.signature}:curve_graduated:${mint}`,
+            network: "solana",
+            eventType: "curve_graduated",
+            txSignature: tx.signature,
+            programOrFactoryAddress: PUMP_FUN_PROGRAM_ADDRESS,
+            timestamp: tx.timestamp,
+            token: {
+              address: mint,
+              name: "Unknown Token",
+              symbol: "UNKNOWN",
+              decimals,
+              logoUrl: null,
+              metadataUri: null,
+              bondingCurveProgressPct: 100,
+            },
+            ...(gradInfo.poolAddress
+              ? {
+                  pool: {
+                    poolAddress: gradInfo.poolAddress,
+                    dexId: gradInfo.dexId,
+                    quoteSymbol: "SOL",
+                    quoteAddress: WSOL_MINT,
+                  },
+                }
+              : {}),
+          });
+          return {
+            kind: "normalized",
+            event: normalized,
+            sourceFormat: "helius_enhanced",
+          };
+        }
+      }
+
       const tradeSide = detectPumpFunTradeSide(tx);
       if (tradeSide) {
         const { mint } = extractMintFromEnhancedTx(tx);

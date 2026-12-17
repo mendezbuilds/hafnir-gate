@@ -232,6 +232,18 @@ export function TrenchesSection({
     discoveredAtByCanonical: new Map(),
   }));
 
+  const [graduatedCatalogPage, setGraduatedCatalogPage] = useState(1);
+  const [isLoadingOlderGraduated, setIsLoadingOlderGraduated] = useState(false);
+  const [retainedGraduatedState, setRetainedGraduatedState] = useState<{
+    searchKey: string;
+    byCanonical: Map<string, SpotAsset>;
+    graduatedAtByCanonical: Map<string, number>;
+  }>(() => ({
+    searchKey: "",
+    byCanonical: new Map(),
+    graduatedAtByCanonical: new Map(),
+  }));
+
   const [liveGraduatedOverlay, setLiveGraduatedOverlay] = useState<
     Map<
       string,
@@ -716,12 +728,125 @@ export function TrenchesSection({
     catalogGraduatedData?.records,
   ]);
 
+  useEffect(() => {
+    const normalizedSearch = search.trim();
+    setRetainedGraduatedState((prev) => {
+      const isNewSearch = prev.searchKey !== normalizedSearch;
+      const nextByCanonical = isNewSearch
+        ? new Map<string, SpotAsset>()
+        : new Map(prev.byCanonical);
+      const nextGraduatedAt = isNewSearch
+        ? new Map<string, number>()
+        : new Map(prev.graduatedAtByCanonical);
+
+      for (const item of catalogGraduatedData?.items ?? []) {
+        if (item.graduated) {
+          nextByCanonical.set(item.canonicalId, item);
+        } else {
+          nextByCanonical.delete(item.canonicalId);
+        }
+      }
+      for (const rec of catalogGraduatedData?.records ?? []) {
+        if (!rec.graduatedAt) continue;
+        const ms = Date.parse(rec.graduatedAt);
+        if (Number.isFinite(ms)) {
+          nextGraduatedAt.set(rec.canonicalId, ms);
+        }
+      }
+
+      return {
+        searchKey: normalizedSearch,
+        byCanonical: nextByCanonical,
+        graduatedAtByCanonical: nextGraduatedAt,
+      };
+    });
+    if (retainedGraduatedState.searchKey !== normalizedSearch) {
+      setGraduatedCatalogPage(1);
+    }
+  }, [
+    search,
+    catalogGraduatedData?.items,
+    catalogGraduatedData?.records,
+    retainedGraduatedState.searchKey,
+  ]);
+
+  const hasMoreOlderGraduated =
+    (catalogGraduatedData?.total ?? 0) > retainedGraduatedState.byCanonical.size;
+
+  async function loadMoreOlderGraduated() {
+    if (isLoadingOlderGraduated || !hasMoreOlderGraduated) return;
+    const nextPage = graduatedCatalogPage + 1;
+    setIsLoadingOlderGraduated(true);
+    try {
+      const params = new URLSearchParams({
+        network: "solana",
+        graduated: "true",
+        sort: "newest",
+        page: String(nextPage),
+        limit: "60",
+        sync: "false",
+      });
+      if (search.trim()) params.set("search", search.trim());
+      const res = await fetch(`/api/markets/catalog?${params.toString()}`);
+      if (!res.ok) return;
+      const json = (await res.json()) as TrenchesCatalogNewResponse;
+      setRetainedGraduatedState((prev) => {
+        const nextByCanonical = new Map(prev.byCanonical);
+        const nextGraduatedAt = new Map(prev.graduatedAtByCanonical);
+        for (const item of json.items ?? []) {
+          if (item.graduated) {
+            nextByCanonical.set(item.canonicalId, item);
+          }
+        }
+        for (const rec of json.records ?? []) {
+          if (!rec.graduatedAt) continue;
+          const ms = Date.parse(rec.graduatedAt);
+          if (Number.isFinite(ms)) {
+            nextGraduatedAt.set(rec.canonicalId, ms);
+          }
+        }
+        return {
+          ...prev,
+          byCanonical: nextByCanonical,
+          graduatedAtByCanonical: nextGraduatedAt,
+        };
+      });
+      setGraduatedCatalogPage(nextPage);
+    } finally {
+      setIsLoadingOlderGraduated(false);
+    }
+  }
+
+  const catalogGraduatedAtByCanonical = useMemo(() => {
+    const map = new Map<string, number>(
+      retainedGraduatedState.graduatedAtByCanonical,
+    );
+    for (const rec of catalogGraduatedData?.records ?? []) {
+      if (!rec.graduatedAt) continue;
+      const ms = Date.parse(rec.graduatedAt);
+      if (Number.isFinite(ms)) {
+        map.set(rec.canonicalId, ms);
+      }
+    }
+    return map;
+  }, [
+    retainedGraduatedState.graduatedAtByCanonical,
+    catalogGraduatedData?.records,
+  ]);
+
   const retainedCatalogNewAssets = useMemo(() => {
     if (retainedBondingState.byCanonical.size > 0) {
       return Array.from(retainedBondingState.byCanonical.values());
     }
     return catalogNewData?.items ?? [];
   }, [retainedBondingState.byCanonical, catalogNewData?.items]);
+
+  const retainedCatalogGraduatedAssets = useMemo(() => {
+    if (retainedGraduatedState.byCanonical.size > 0) {
+      return Array.from(retainedGraduatedState.byCanonical.values());
+    }
+    return catalogGraduatedData?.items ?? [];
+  }, [retainedGraduatedState.byCanonical, catalogGraduatedData?.items]);
 
   const applyGraduatedLiveOverlay = (assets: SpotAsset[]): SpotAsset[] => {
     if (liveGraduatedOverlay.size === 0) return assets;
@@ -756,18 +881,20 @@ export function TrenchesSection({
         discoverAssets: applyGraduatedLiveOverlay(data?.spotAssets ?? []),
         catalogNewAssets: retainedCatalogNewAssets,
         catalogGraduatedAssets: applyGraduatedLiveOverlay(
-          catalogGraduatedData?.items ?? [],
+          retainedCatalogGraduatedAssets,
         ),
         catalogDiscoveredAtByCanonical,
+        catalogGraduatedAtByCanonical,
         watchlistByCanonical,
         onlyWatchlist: view === "watchlist",
       }),
     [
       data?.spotAssets,
       retainedCatalogNewAssets,
-      catalogGraduatedData?.items,
+      retainedCatalogGraduatedAssets,
       liveGraduatedOverlay,
       catalogDiscoveredAtByCanonical,
+      catalogGraduatedAtByCanonical,
       watchlistByCanonical,
       view,
     ],
@@ -1428,7 +1555,8 @@ export function TrenchesSection({
                   )}
 
                   {board.boardView.totalPages > 1 ||
-                  (board.id === "bonding" && hasMoreOlderBonding) ? (
+                  (board.id === "bonding" && hasMoreOlderBonding) ||
+                  (board.id === "graduated" && hasMoreOlderGraduated) ? (
                     <div
                       className="flex shrink-0 items-center justify-between gap-2 border-t border-white/[0.06] pt-2"
                       data-testid={`mobile-trenches-pagination-${board.id}`}
@@ -1445,6 +1573,16 @@ export function TrenchesSection({
                             className="rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/10 px-2 py-1 text-[11px] font-medium text-[#84fbe0] disabled:opacity-40 cursor-pointer"
                           >
                             {isLoadingOlderBonding ? "Loading..." : "Load older"}
+                          </button>
+                        ) : null}
+                        {board.id === "graduated" && hasMoreOlderGraduated ? (
+                          <button
+                            type="button"
+                            disabled={isLoadingOlderGraduated}
+                            onClick={() => void loadMoreOlderGraduated()}
+                            className="rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/10 px-2 py-1 text-[11px] font-medium text-[#84fbe0] disabled:opacity-40 cursor-pointer"
+                          >
+                            {isLoadingOlderGraduated ? "Loading..." : "Load older"}
                           </button>
                         ) : null}
                         <button
@@ -1774,7 +1912,8 @@ export function TrenchesSection({
             </div>
                   )}
                   {board.boardView.totalPages > 1 ||
-                  (board.id === "bonding" && hasMoreOlderBonding) ? (
+                  (board.id === "bonding" && hasMoreOlderBonding) ||
+                  (board.id === "graduated" && hasMoreOlderGraduated) ? (
                     <div
                       className="flex shrink-0 items-center justify-between gap-3 border-t border-white/[0.06] pt-2"
                       data-testid={`trenches-pagination-${board.id}`}
@@ -1791,6 +1930,16 @@ export function TrenchesSection({
                             className="rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/10 px-2.5 py-1 text-xs font-medium text-[#84fbe0] disabled:opacity-40 cursor-pointer"
                           >
                             {isLoadingOlderBonding ? "Loading..." : "Load older"}
+                          </button>
+                        ) : null}
+                        {board.id === "graduated" && hasMoreOlderGraduated ? (
+                          <button
+                            type="button"
+                            disabled={isLoadingOlderGraduated}
+                            onClick={() => void loadMoreOlderGraduated()}
+                            className="rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/10 px-2.5 py-1 text-xs font-medium text-[#84fbe0] disabled:opacity-40 cursor-pointer"
+                          >
+                            {isLoadingOlderGraduated ? "Loading..." : "Load older"}
                           </button>
                         ) : null}
                         <button
