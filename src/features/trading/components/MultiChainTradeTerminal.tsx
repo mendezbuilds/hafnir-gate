@@ -12,13 +12,27 @@ import { OhlcCandlestickChart } from "@/features/markets/components/OhlcCandlest
 import { useGlobalNetwork } from "@/features/network/NetworkContext";
 import { requestEvmChainSwitch } from "@/features/wallet/lib/switch-evm-chain";
 import type {
+  DexPool,
   EcosystemId,
   MarketInstrument,
   SpotAsset,
 } from "@/lib/market-engine";
 import { ROBINHOOD_CHAIN_ID } from "@/lib/market-engine/providers/robinhood-rpc";
+import type { SolanaTokenTerminalData } from "@/lib/services/token-terminal";
 import { JupiterSwapPanel } from "./JupiterSwapPanel";
 import { RobinhoodSwapPanel } from "./RobinhoodSwapPanel";
+import { SpotRecentTrades } from "./SpotRecentTrades";
+
+const USDC_MINT = "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
+
+interface AssetDetailResponse {
+  primaryPool: DexPool | null;
+  pools: DexPool[];
+  rpcDetails?: {
+    totalSupplyFormatted?: string;
+  } | null;
+  fetchedAt?: number;
+}
 
 interface DiscoverResponse {
   spotAssets: SpotAsset[];
@@ -30,7 +44,6 @@ interface MultiChainTradeTerminalProps {
   isAuthenticated: boolean;
 }
 
-type MobilePane = "trade" | "chart" | "markets" | "info";
 
 function formatUsd(v: number | null): string {
   if (v === null) return "—";
@@ -66,7 +79,9 @@ export function MultiChainTradeTerminal({
   } | null>(null);
   const [pairSearch, setPairSearch] = useState("");
   const [rightTab, setRightTab] = useState<"trade" | "info">("trade");
-  const [mobilePane, setMobilePane] = useState<MobilePane>("trade");
+  const [selectedPoolOverride, setSelectedPoolOverride] = useState<string | null>(
+    null,
+  );
   const [mobilePairPickerOpen, setMobilePairPickerOpen] = useState(false);
   const [chainSwitchError, setChainSwitchError] = useState<string | null>(null);
   const [isSwitchingChain, setIsSwitchingChain] = useState(false);
@@ -85,7 +100,8 @@ export function MultiChainTradeTerminal({
       return (await res.json()) as DiscoverResponse;
     },
     enabled: swapSupported,
-    staleTime: 60_000,
+    staleTime: 25_000,
+    refetchInterval: 30_000,
     refetchOnWindowFocus: false,
   });
 
@@ -148,9 +164,84 @@ export function MultiChainTradeTerminal({
     spotList[0] ??
     null;
 
+  const activeSpot = activeInstrument?.kind === "spot" ? activeInstrument : null;
+
+  const { data: assetDetail } = useQuery<AssetDetailResponse>({
+    queryKey: ["trade-asset-detail", activeSpot?.network, activeSpot?.address],
+    queryFn: async () => {
+      const res = await fetch(
+        `/api/markets/assets/${encodeURIComponent(activeSpot!.network)}/${encodeURIComponent(activeSpot!.address)}`,
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json()) as AssetDetailResponse;
+    },
+    enabled: Boolean(activeSpot),
+    staleTime: 15_000,
+    refetchInterval: 20_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const availablePools = assetDetail?.pools ?? [];
+  const activePool =
+    availablePools.find((p) => p.poolAddress === selectedPoolOverride) ??
+    assetDetail?.primaryPool ??
+    availablePools[0] ??
+    null;
+  const activePoolAddress =
+    activePool?.poolAddress ?? activeSpot?.primaryPoolAddress ?? null;
+
+  const { data: terminalData, isLoading: loadingTerminal } =
+    useQuery<SolanaTokenTerminalData>({
+      queryKey: [
+        "trade-solana-terminal",
+        activeSpot?.address,
+        activePoolAddress,
+      ],
+      queryFn: async () => {
+        const params = new URLSearchParams();
+        if (activePoolAddress) params.set("poolAddress", activePoolAddress);
+        const qs = params.toString();
+        const res = await fetch(
+          `/api/markets/terminal/solana/${encodeURIComponent(activeSpot!.address)}${qs ? `?${qs}` : ""}`,
+        );
+        if (!res.ok) throw new Error(`HTTP ${res.status}`);
+        return (await res.json()) as SolanaTokenTerminalData;
+      },
+      enabled: Boolean(activeSpot && activeSpot.network === "solana"),
+      staleTime: 15_000,
+      refetchInterval: 20_000,
+      refetchOnWindowFocus: false,
+    });
+
+  const displayPriceUsd =
+    activePool?.priceUsd ?? activeSpot?.priceUsd ?? null;
+  const displayChange24hPct = activeSpot?.change24hPct ?? null;
+  const displayMarketCapUsd = activeSpot?.marketCapUsd ?? null;
+  const displayVolume24hUsd =
+    activePool?.volume24hUsd ?? activeSpot?.volume24hUsd ?? null;
+  const displayLiquidityUsd =
+    activePool?.liquidityUsd ?? activeSpot?.liquidityUsd ?? null;
+  const displayTotalSupply =
+    terminalData?.holders?.totalSupplyFormatted ??
+    assetDetail?.rpcDetails?.totalSupplyFormatted ??
+    null;
+
+  const supportedQuoteAssets = useMemo<Array<"SOL" | "USDC">>(() => {
+    const hasUsdcPool =
+      activeSpot?.address !== USDC_MINT &&
+      availablePools.some(
+        (p) =>
+          p.quoteAsset.address === USDC_MINT ||
+          p.baseAsset.address === USDC_MINT ||
+          p.quoteAsset.symbol.toUpperCase() === "USDC",
+      );
+    return hasUsdcPool ? ["SOL", "USDC"] : ["SOL"];
+  }, [activeSpot?.address, availablePools]);
+
   const handleEcosystemChange = (next: EcosystemId) => {
     setActiveNetwork(next);
     setSelected(null);
+    setSelectedPoolOverride(null);
     setChainSwitchError(null);
   };
 
@@ -200,6 +291,7 @@ export function MultiChainTradeTerminal({
                 type="button"
                 onClick={() => {
                   setSelected({ ecosystem, instrument: item });
+                  setSelectedPoolOverride(null);
                   setMobilePairPickerOpen(false);
                 }}
                 className={`flex w-full items-center justify-between rounded-xl px-2.5 py-2 text-left text-xs transition-all cursor-pointer ${
@@ -245,6 +337,7 @@ export function MultiChainTradeTerminal({
           <JupiterSwapPanel
             asset={activeInstrument}
             isAuthenticated={isAuthenticated}
+            supportedQuoteAssets={supportedQuoteAssets}
           />
         );
       }
@@ -261,15 +354,18 @@ export function MultiChainTradeTerminal({
     return null;
   };
 
-  const renderChart = () => {
+  const renderChart = (chartHeight = 400) => {
     if (!activeInstrument) return null;
     if (activeInstrument.kind === "spot") {
-      return activeInstrument.primaryPoolAddress ? (
+      return activePoolAddress ? (
         <OhlcCandlestickChart
           kind="spot"
           networkOrVenue={activeInstrument.network}
-          assetOrPool={activeInstrument.primaryPoolAddress}
+          assetOrPool={activePoolAddress}
+          pools={availablePools}
+          onSelectPool={(poolAddr) => setSelectedPoolOverride(poolAddr)}
           label={activeInstrument.symbol}
+          height={chartHeight}
         />
       ) : (
         <GlassPanel variant="nested" padding="md">
@@ -285,12 +381,100 @@ export function MultiChainTradeTerminal({
         networkOrVenue="hyperliquid"
         assetOrPool={activeInstrument.symbol}
         label={`${activeInstrument.symbol}-PERP`}
+        height={chartHeight}
+      />
+    );
+  };
+
+  const renderRecentTrades = () => {
+    if (!activeSpot) return null;
+    return (
+      <SpotRecentTrades
+        symbol={activeSpot.symbol}
+        network={activeSpot.network}
+        trades={terminalData?.trades ?? []}
+        tradesStatus={
+          activeSpot.network === "solana"
+            ? (terminalData?.tradesStatus ?? "unavailable")
+            : "unavailable"
+        }
+        isLoading={activeSpot.network === "solana" && loadingTerminal}
       />
     );
   };
 
   const renderMarketStats = () => {
     if (!activeInstrument) return null;
+    if (activeSpot) {
+      return (
+        <GlassPanel
+          padding="sm"
+          className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6"
+        >
+          <div>
+            <p className="font-mono text-[10px] uppercase tracking-wider text-[#5e727e]">
+              Price
+            </p>
+            <p className="mt-1 font-mono text-sm font-semibold text-[#f4f8fa] tabular-nums">
+              {formatUsd(displayPriceUsd)}
+            </p>
+          </div>
+          <div>
+            <p className="font-mono text-[10px] uppercase tracking-wider text-[#5e727e]">
+              24h Change
+            </p>
+            <p
+              className={`mt-1 font-mono text-sm font-semibold tabular-nums ${
+                displayChange24hPct === null
+                  ? "text-[#8fa3ae]"
+                  : displayChange24hPct >= 0
+                    ? "text-[#3ef58a]"
+                    : "text-[#f25f6b]"
+              }`}
+            >
+              {displayChange24hPct !== null
+                ? `${displayChange24hPct >= 0 ? "+" : ""}${displayChange24hPct.toFixed(2)}%`
+                : "—"}
+            </p>
+          </div>
+          <div>
+            <p className="font-mono text-[10px] uppercase tracking-wider text-[#5e727e]">
+              Market Cap
+            </p>
+            <p className="mt-1 font-mono text-sm font-semibold text-[#f4f8fa] tabular-nums">
+              {formatCompactUsd(displayMarketCapUsd)}
+            </p>
+          </div>
+          <div>
+            <p className="font-mono text-[10px] uppercase tracking-wider text-[#5e727e]">
+              24h Volume
+            </p>
+            <p className="mt-1 font-mono text-sm font-semibold text-[#f4f8fa] tabular-nums">
+              {formatCompactUsd(displayVolume24hUsd)}
+            </p>
+          </div>
+          <div>
+            <p className="font-mono text-[10px] uppercase tracking-wider text-[#5e727e]">
+              Liquidity
+            </p>
+            <p className="mt-1 font-mono text-sm font-semibold text-[#f4f8fa] tabular-nums">
+              {formatCompactUsd(displayLiquidityUsd)}
+            </p>
+          </div>
+          <div>
+            <p className="font-mono text-[10px] uppercase tracking-wider text-[#5e727e]">
+              Total Supply
+            </p>
+            <p className="mt-1 truncate font-mono text-sm font-semibold text-[#d2e2eb] tabular-nums">
+              {displayTotalSupply ?? "—"}
+            </p>
+          </div>
+        </GlassPanel>
+      );
+    }
+    const activePerp =
+      activeInstrument.kind === "perp" ? activeInstrument : null;
+    if (!activePerp) return null;
     return (
       <GlassPanel
         padding="sm"
@@ -301,29 +485,25 @@ export function MultiChainTradeTerminal({
             24h Volume
           </p>
           <p className="mt-1 font-mono text-sm font-semibold text-[#f4f8fa] tabular-nums">
-            {formatCompactUsd(activeInstrument.volume24hUsd)}
+            {formatCompactUsd(activePerp.volume24hUsd)}
           </p>
         </div>
         <div>
           <p className="font-mono text-[10px] uppercase tracking-wider text-[#5e727e]">
-            {activeInstrument.kind === "spot" ? "Liquidity" : "Open Interest"}
+            Open Interest
           </p>
           <p className="mt-1 font-mono text-sm font-semibold text-[#f4f8fa] tabular-nums">
-            {activeInstrument.kind === "spot"
-              ? formatCompactUsd(activeInstrument.liquidityUsd)
-              : formatCompactUsd(activeInstrument.openInterestUsd)}
+            {formatCompactUsd(activePerp.openInterestUsd)}
           </p>
         </div>
         <div>
           <p className="font-mono text-[10px] uppercase tracking-wider text-[#5e727e]">
-            {activeInstrument.kind === "spot" ? "Network" : "Funding"}
+            Funding
           </p>
           <p className="mt-1 font-mono text-sm font-semibold capitalize text-[#f4f8fa] tabular-nums">
-            {activeInstrument.kind === "spot"
-              ? activeInstrument.network
-              : activeInstrument.fundingRate !== null
-                ? `${(activeInstrument.fundingRate * 100).toFixed(4)}%`
-                : "—"}
+            {activePerp.fundingRate !== null
+              ? `${(activePerp.fundingRate * 100).toFixed(4)}%`
+              : "—"}
           </p>
         </div>
         <div>
@@ -331,7 +511,7 @@ export function MultiChainTradeTerminal({
             Execution
           </p>
           <p className="mt-1 font-mono text-sm font-semibold text-[#19e6a2]">
-            {activeInstrument.kind === "spot" ? "Non-Custodial" : "Read-Only"}
+            Read-Only
           </p>
         </div>
       </GlassPanel>
@@ -459,20 +639,20 @@ export function MultiChainTradeTerminal({
                 <div className="text-right font-mono">
                   <p className="text-base font-bold text-[#f4f8fa] tabular-nums">
                     {activeInstrument.kind === "spot"
-                      ? formatUsd(activeInstrument.priceUsd)
+                      ? formatUsd(displayPriceUsd)
                       : formatUsd(activeInstrument.markPrice)}
                   </p>
                   {activeInstrument.kind === "spot" &&
-                  activeInstrument.change24hPct !== null ? (
+                  displayChange24hPct !== null ? (
                     <p
                       className={`text-[10px] tabular-nums ${
-                        activeInstrument.change24hPct >= 0
+                        displayChange24hPct >= 0
                           ? "text-[#3ef58a]"
                           : "text-[#f25f6b]"
                       }`}
                     >
-                      {activeInstrument.change24hPct >= 0 ? "+" : ""}
-                      {activeInstrument.change24hPct.toFixed(2)}%
+                      {displayChange24hPct >= 0 ? "+" : ""}
+                      {displayChange24hPct.toFixed(2)}%
                     </p>
                   ) : null}
                 </div>
@@ -485,156 +665,115 @@ export function MultiChainTradeTerminal({
               </GlassPanel>
             ) : null}
 
-            {/* Mobile Mode Segmented Bar */}
-            <div className="grid grid-cols-4 gap-1 rounded-xl border border-white/[0.08] bg-[#04070a]/85 p-1">
-              {(
-                [
-                  {
-                    id: "trade",
-                    label:
-                      activeInstrument?.kind === "perp" ? "Order Book" : "Trade",
-                  },
-                  { id: "chart", label: "Chart" },
-                  { id: "markets", label: "Markets" },
-                  { id: "info", label: "Stats" },
-                ] as const
-              ).map((tab) => (
-                <button
-                  key={tab.id}
-                  type="button"
-                  onClick={() => setMobilePane(tab.id)}
-                  className={`rounded-lg py-2 text-xs font-semibold transition-colors cursor-pointer ${
-                    mobilePane === tab.id
-                      ? "bg-[#19e6a2]/20 text-[#84fbe0] border border-[#19e6a2]/35"
-                      : "text-[#96aab6] border border-transparent hover:text-[#f4f8fa]"
-                  }`}
-                >
-                  {tab.label}
-                </button>
-              ))}
-            </div>
-
-            {mobilePane === "trade" ? renderExecutionPanel() : null}
-            {mobilePane === "chart" ? renderChart() : null}
-            {mobilePane === "markets" ? (
-              <GlassPanel padding="sm">
-                {renderPairPickerList("max-h-80")}
-              </GlassPanel>
-            ) : null}
-            {mobilePane === "info" ? (
-              <div className="flex flex-col gap-3">
-                {renderMarketStats()}
-                <GlassPanel padding="md" className="flex flex-col gap-2">
-                  <div className="flex items-center gap-2 text-xs font-semibold text-[#f4f8fa]">
-                    <ShieldCheck className="h-4 w-4 text-[#19e6a2]" />
-                    <span>Execution Architecture</span>
-                  </div>
-                  <p className="text-xs leading-relaxed text-[#96aab6]">
-                    Spot trades on Solana (Jupiter) and Robinhood Chain are
-                    signed directly in your connected non-custodial wallet.
-                  </p>
-                </GlassPanel>
-              </div>
-            ) : null}
+            {renderMarketStats()}
+            {renderChart(280)}
+            {renderExecutionPanel()}
+            {renderRecentTrades()}
           </div>
 
           {/* DESKTOP (xl+) 3-PANE PRO TERMINAL */}
-          <div className="hidden xl:grid xl:grid-cols-[270px_1fr_360px] xl:gap-4">
-            {/* Pane 1: Pair Watchlist & Picker */}
-            <GlassPanel
-              padding="sm"
-              className="flex flex-col gap-3"
-            >
-              <div className="flex items-center justify-between px-1">
-                <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#84fbe0]">
-                  HAFNIR MARKETS
-                </span>
-                <span className="font-mono text-[10px] text-[#5e727e]">
-                  {spotList.length}
-                </span>
-              </div>
-              {renderPairPickerList("max-h-[480px]")}
-            </GlassPanel>
-
-            {/* Pane 2: Active Pair Header, Candlestick Chart & Market Stats */}
-            <div className="flex min-w-0 flex-col gap-4">
-              {activeInstrument ? (
-                <>
-                  <GlassPanel
-                    padding="md"
-                    className="flex flex-wrap items-center justify-between gap-4"
-                  >
-                    <div className="flex items-center gap-3">
-                      <TokenImage
-                        src={
-                          activeInstrument.kind === "spot"
-                            ? activeInstrument.metadata?.logoUrl
-                            : null
-                        }
-                        alt={activeInstrument.symbol}
-                        size="md"
-                      />
-                      <div>
-                        <div className="flex items-center gap-2">
-                          <h2 className="text-lg font-bold tracking-tight text-[#f4f8fa]">
-                            {activeInstrument.kind === "spot"
-                              ? `${activeInstrument.symbol} / USD`
-                              : `${activeInstrument.symbol}-PERP`}
-                          </h2>
-                          <Badge
-                            variant={
-                              activeInstrument.kind === "spot"
-                                ? "emerald"
-                                : "silver"
-                            }
-                          >
-                            {activeInstrument.kind === "spot"
-                              ? `${activeInstrument.network} · ${activeInstrument.dexId ?? "DEX"}`
-                              : "Hyperliquid"}
-                          </Badge>
-                        </div>
-                        <p className="text-xs text-[#96aab6]">
+          <div className="hidden xl:flex xl:flex-col xl:gap-4">
+            {activeInstrument ? (
+              <GlassPanel
+                padding="md"
+                className="flex flex-col gap-3 border border-[#19e6a2]/20"
+              >
+                <div className="flex flex-wrap items-center justify-between gap-4">
+                  <div className="flex items-center gap-3">
+                    <TokenImage
+                      src={
+                        activeInstrument.kind === "spot"
+                          ? activeInstrument.metadata?.logoUrl
+                          : null
+                      }
+                      alt={activeInstrument.symbol}
+                      size="md"
+                    />
+                    <div>
+                      <div className="flex items-center gap-2">
+                        <h2 className="text-lg font-bold tracking-tight text-[#f4f8fa]">
                           {activeInstrument.kind === "spot"
-                            ? activeInstrument.name
-                            : `Up to ${activeInstrument.maxLeverage}x leverage`}
-                        </p>
-                      </div>
-                    </div>
-
-                    <div className="text-right font-mono">
-                      <p className="text-2xl font-bold text-[#f4f8fa] tabular-nums">
-                        {activeInstrument.kind === "spot"
-                          ? formatUsd(activeInstrument.priceUsd)
-                          : formatUsd(activeInstrument.markPrice)}
-                      </p>
-                      {activeInstrument.kind === "spot" &&
-                      activeInstrument.change24hPct !== null ? (
-                        <p
-                          className={`text-xs font-medium tabular-nums ${
-                            activeInstrument.change24hPct >= 0
-                              ? "text-[#3ef58a]"
-                              : "text-[#f25f6b]"
-                          }`}
+                            ? `${activeInstrument.symbol} / USD`
+                            : `${activeInstrument.symbol}-PERP`}
+                        </h2>
+                        <Badge
+                          variant={
+                            activeInstrument.kind === "spot"
+                              ? "emerald"
+                              : "silver"
+                          }
                         >
-                          {activeInstrument.change24hPct >= 0 ? "+" : ""}
-                          {activeInstrument.change24hPct.toFixed(2)}% (24h)
-                        </p>
-                      ) : null}
+                          {activeInstrument.kind === "spot"
+                            ? `${activeInstrument.network} · ${activePool?.dexId ?? activeInstrument.dexId ?? "DEX"}`
+                            : "Hyperliquid"}
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-[#96aab6]">
+                        {activeInstrument.kind === "spot"
+                          ? activeInstrument.name
+                          : `Up to ${activeInstrument.maxLeverage}x leverage`}
+                      </p>
                     </div>
-                  </GlassPanel>
+                  </div>
 
-                  {renderChart()}
-                  {renderMarketStats()}
-                </>
-              ) : (
-                <GlassPanel variant="nested" padding="lg">
-                  <p className="text-xs text-[#96aab6]">
-                    Select a spot asset or perpetual contract to inspect live
-                    OHLCV candles.
-                  </p>
-                </GlassPanel>
-              )}
-            </div>
+                  <div className="text-right font-mono">
+                    <p className="text-2xl font-bold text-[#f4f8fa] tabular-nums">
+                      {activeInstrument.kind === "spot"
+                        ? formatUsd(displayPriceUsd)
+                        : formatUsd(activeInstrument.markPrice)}
+                    </p>
+                    {activeInstrument.kind === "spot" &&
+                    displayChange24hPct !== null ? (
+                      <p
+                        className={`text-xs font-medium tabular-nums ${
+                          displayChange24hPct >= 0
+                            ? "text-[#3ef58a]"
+                            : "text-[#f25f6b]"
+                        }`}
+                      >
+                        {displayChange24hPct >= 0 ? "+" : ""}
+                        {displayChange24hPct.toFixed(2)}% (24h)
+                      </p>
+                    ) : null}
+                  </div>
+                </div>
+                {renderMarketStats()}
+              </GlassPanel>
+            ) : null}
+
+            <div className="grid grid-cols-[260px_1fr_360px] gap-4">
+              {/* Pane 1: Pair Watchlist & Picker */}
+              <GlassPanel
+                padding="sm"
+                className="flex flex-col gap-3"
+              >
+                <div className="flex items-center justify-between px-1">
+                  <span className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#84fbe0]">
+                    HAFNIR MARKETS
+                  </span>
+                  <span className="font-mono text-[10px] text-[#5e727e]">
+                    {spotList.length}
+                  </span>
+                </div>
+                {renderPairPickerList("max-h-[560px]")}
+              </GlassPanel>
+
+              {/* Pane 2: Candlestick Chart & Recent Trades */}
+              <div className="flex min-w-0 flex-col gap-4">
+                {activeInstrument ? (
+                  <>
+                    {renderChart(400)}
+                    {renderRecentTrades()}
+                  </>
+                ) : (
+                  <GlassPanel variant="nested" padding="lg">
+                    <p className="text-xs text-[#96aab6]">
+                      Select a spot asset or perpetual contract to inspect live
+                      OHLCV candles.
+                    </p>
+                  </GlassPanel>
+                )}
+              </div>
 
             {/* Pane 3: Execution & Order Book Dock */}
             <div className="flex flex-col gap-4">
@@ -684,6 +823,7 @@ export function MultiChainTradeTerminal({
                   </p>
                 </GlassPanel>
               )}
+            </div>
             </div>
           </div>
         </>

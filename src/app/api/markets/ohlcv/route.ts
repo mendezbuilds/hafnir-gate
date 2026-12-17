@@ -10,6 +10,7 @@ const TIMEFRAMES: readonly EngineTimeframe[] = [
   "1h",
   "4h",
   "1d",
+  "1w",
   "24H",
   "7D",
   "30D",

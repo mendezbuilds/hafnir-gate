@@ -29,7 +29,18 @@ const INTRADAY_TIMEFRAMES: readonly EngineTimeframe[] = [
   "1h",
   "4h",
   "1d",
+  "1w",
 ] as const;
+
+const TIMEFRAME_LABELS: Partial<Record<EngineTimeframe, string>> = {
+  "1m": "1m",
+  "5m": "5m",
+  "15m": "15m",
+  "1h": "1H",
+  "4h": "4H",
+  "1d": "1D",
+  "1w": "1W",
+};
 
 interface OhlcApiResponse {
   status: "live" | "unavailable";
@@ -117,7 +128,8 @@ export function OhlcCandlestickChart({
       return (await res.json()) as OhlcApiResponse;
     },
     enabled: Boolean(assetOrPool),
-    staleTime: 60_000,
+    staleTime: 25_000,
+    refetchInterval: 30_000,
     refetchOnWindowFocus: false,
   });
 
@@ -316,7 +328,7 @@ export function OhlcCandlestickChart({
                   : "border border-white/[0.08] bg-white/[0.03] text-[#96aab6] hover:text-[#f4f8fa]"
               }`}
             >
-              {tf}
+              {TIMEFRAME_LABELS[tf] ?? tf}
             </button>
           ))}
         </div>

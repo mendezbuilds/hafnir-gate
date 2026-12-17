@@ -39,6 +39,7 @@ interface JupiterSwapPanelProps {
   initialDirection?: TradeDirection;
   initialAmount?: string;
   mode?: "default" | "terminal";
+  supportedQuoteAssets?: Array<"SOL" | "USDC">;
 }
 
 interface PendingTradeState {
@@ -99,6 +100,7 @@ export function JupiterSwapPanel({
   initialDirection = "buy",
   initialAmount = "0.1",
   mode = "default",
+  supportedQuoteAssets = ["SOL"],
 }: JupiterSwapPanelProps) {
   const queryClient = useQueryClient();
   const { connection } = useConnection();
@@ -768,9 +770,16 @@ export function JupiterSwapPanel({
             {executionEnabled ? "Execution Ready" : "Execution Disabled"}
           </Badge>
         </div>
-        <span className="font-mono text-[11px] text-[#8fa3ae]">
-          1.00% HAFNIR Fee
-        </span>
+        <div className="flex items-center gap-2">
+          {supportedQuoteAssets.length > 0 ? (
+            <span className="rounded-md border border-white/[0.1] bg-white/[0.03] px-1.5 py-0.5 font-mono text-[10px] text-[#cfdce3]">
+              Quote: {supportedQuoteAssets.join(" / ")}
+            </span>
+          ) : null}
+          <span className="font-mono text-[11px] text-[#8fa3ae]">
+            1.00% HAFNIR Fee
+          </span>
+        </div>
       </div>
 
       {!executionEnabled ? (

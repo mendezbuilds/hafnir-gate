@@ -64,6 +64,7 @@ const HYPERLIQUID_INTERVAL_MAP: Partial<
   "1h": { interval: "1h", lookbackMs: 7 * 24 * 3600_000 },
   "4h": { interval: "4h", lookbackMs: 30 * 24 * 3600_000 },
   "1d": { interval: "1d", lookbackMs: 180 * 24 * 3600_000 },
+  "1w": { interval: "1w", lookbackMs: 365 * 24 * 3600_000 },
   "24H": { interval: "30m", lookbackMs: 24 * 3600_000 },
   "7D": { interval: "4h", lookbackMs: 7 * 24 * 3600_000 },
   "30D": { interval: "4h", lookbackMs: 30 * 24 * 3600_000 },

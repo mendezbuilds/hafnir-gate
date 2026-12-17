@@ -65,6 +65,7 @@ const ONCHAIN_OHLCV_MAP: Partial<
   "1h": { path: "hour", aggregate: 1, limit: 168 },
   "4h": { path: "hour", aggregate: 4, limit: 180 },
   "1d": { path: "day", aggregate: 1, limit: 180 },
+  "1w": { path: "day", aggregate: 1, limit: 365 },
   "24H": { path: "minute", aggregate: 15, limit: 96 },
   "7D": { path: "hour", aggregate: 1, limit: 168 },
   "30D": { path: "hour", aggregate: 4, limit: 180 },
