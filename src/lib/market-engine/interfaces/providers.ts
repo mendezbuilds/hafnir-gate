@@ -21,6 +21,7 @@ export interface TokenDiscoveryQuery {
   network?: ChainNetworkId;
   query?: string;
   limit?: number;
+  mode?: "trending" | "new";
 }
 
 export interface TokenDiscoveryProvider extends ProviderDescriptor {

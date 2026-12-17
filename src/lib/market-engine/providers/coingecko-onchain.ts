@@ -23,6 +23,7 @@ const COINGECKO_ONCHAIN_BASE_URL = "https://api.coingecko.com/api/v3/onchain";
 const GECKOTERMINAL_BASE_URL = "https://api.geckoterminal.com/api/v2";
 const REQUEST_TIMEOUT_MS = 8_000;
 const RETRY_DELAY_MS = 350;
+export const MAX_POOLS_MULTI_BATCH_SIZE = 30;
 
 const SUPPORTED_ONCHAIN_NETWORKS: Partial<Record<ChainNetworkId, string>> = {
   robinhood: "robinhood",
@@ -490,9 +491,10 @@ export class CoinGeckoOnchainAdapter
     const search = query.query?.trim();
     const limit = Math.max(1, Math.min(query.limit ?? 20, 40));
     const page = 1;
+    const poolEndpoint = query.mode === "new" ? "new_pools" : "trending_pools";
     const path = search
       ? `/search/pools?query=${encodeURIComponent(search)}&network=${encodeURIComponent(networkSlug)}&include=base_token,quote_token,dex&page=${page}`
-      : `/networks/${encodeURIComponent(networkSlug)}/trending_pools?include=base_token,quote_token,dex&page=${page}`;
+      : `/networks/${encodeURIComponent(networkSlug)}/${poolEndpoint}?include=base_token,quote_token,dex&page=${page}`;
 
     const res = await this.fetchOnchainWithFallback<OnchainResource[]>(
       path,
@@ -538,6 +540,83 @@ export class CoinGeckoOnchainAdapter
     const assets = Array.from(byCanonical.values());
     if (assets.length === 0) {
       return unavailable(`No ${network} tokens discovered.`, res.providerName);
+    }
+
+    return {
+      status: "live",
+      data: assets,
+      providerName: res.providerName,
+      unavailableReason: null,
+      cached: false,
+      fetchedAt: now,
+    };
+  }
+
+  /**
+   * Batch-refreshes market metrics (price, verified market cap, 24h volume, liquidity,
+   * 24h change) for up to 30 pool addresses in a single CoinGecko Onchain / GeckoTerminal request.
+   */
+  async refreshPoolsBatch(
+    network: ChainNetworkId,
+    poolAddresses: string[],
+  ): Promise<MarketResult<SpotAsset[]>> {
+    const networkSlug = SUPPORTED_ONCHAIN_NETWORKS[network];
+    if (!networkSlug) {
+      return unavailable(
+        `CoinGecko Onchain does not support network: ${network}`,
+      );
+    }
+
+    const deduped: string[] = [];
+    const seen = new Set<string>();
+    for (const raw of poolAddresses) {
+      const normalized = normalizeProviderAddress(network, raw);
+      if (!normalized) continue;
+      const key = network === "solana" ? normalized : normalized.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      deduped.push(normalized);
+      if (deduped.length >= MAX_POOLS_MULTI_BATCH_SIZE) break;
+    }
+
+    if (deduped.length === 0) {
+      return unavailable("No valid pool addresses provided for batch refresh.");
+    }
+
+    const encodedAddresses = deduped.map((a) => encodeURIComponent(a)).join(",");
+    const path = `/networks/${encodeURIComponent(networkSlug)}/pools/multi/${encodedAddresses}?include=base_token,quote_token,dex`;
+
+    const res = await this.fetchOnchainWithFallback<OnchainResource[]>(
+      path,
+      (payload) => Array.isArray(payload.data),
+    );
+    if (!res.ok) {
+      return unavailable(res.reason, res.providerName);
+    }
+
+    const rows = Array.isArray(res.data.data) ? res.data.data : [];
+    const includedMap = this.buildIncludedMap(res.data.included);
+    const now = Date.now();
+
+    const assets: SpotAsset[] = [];
+    for (const row of rows) {
+      const spot = this.normalizeSpotFromPool(
+        network,
+        networkSlug,
+        row,
+        includedMap,
+        now,
+        res.providerName,
+      );
+      if (!spot) continue;
+      assets.push(spot);
+    }
+
+    if (assets.length === 0) {
+      return unavailable(
+        `No pool metrics returned for ${network} batch refresh.`,
+        res.providerName,
+      );
     }
 
     return {

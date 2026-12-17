@@ -11,6 +11,7 @@ import {
   isConfirmedGraduatedSpotAsset,
   isListedSpotDexId,
   marketDataEngine,
+  MAX_POOLS_MULTI_BATCH_SIZE,
   MAX_PUMPFUN_CURVE_BATCH_SIZE,
   PUMP_FUN_PROGRAM_ID,
   ROBINHOOD_WETH9_ADDRESS,
@@ -24,10 +25,12 @@ import {
   type RateLimitExecutor,
 } from "@/lib/services/rate-limit/distributed";
 import {
+  batchUpdateGraduatedMarketMetrics,
   batchUpdatePumpFunCurveEnrichment,
   classifyOriginFromDexOrProgram,
   hasIngestionEvent,
   listCatalogAssets,
+  listGraduatedRefreshCandidates,
   listPumpFunCurveEnrichmentCandidates,
   recordIngestionEvent,
   recordPumpFunCurveAttemptFailures,
@@ -35,6 +38,7 @@ import {
   upsertMarketPool,
   type AssetOrigin,
   type CatalogNetwork,
+  type GraduatedMarketMetricsUpdate,
   type PumpFunCurveEnrichmentUpdate,
 } from "./market-catalog";
 
@@ -63,6 +67,7 @@ export const ROBINHOOD_DEX_FACTORY_EVENTS = parseAbi([
 
 const SYNC_COOLDOWN_MS = 60_000;
 const CURVE_ENRICHMENT_COOLDOWN_MS = 15_000;
+const GRADUATED_REFRESH_COOLDOWN_MS = 30_000;
 const RPC_FALLBACK_COOLDOWN_MS = 60_000;
 const SOL_USD_MAX_AGE_MS = 5 * 60 * 1000; // 5 minutes
 const NEW_DISCOVERY_PRIORITY_WINDOW_MS = 15 * 60 * 1000;
@@ -257,12 +262,259 @@ export function selectPumpFunCurveBatch<T extends PumpFunCurveCandidate>(
 let cachedSolUsd: { price: number; fetchedAt: number } | null = null;
 let inFlightCurveEnrichment: Promise<number> | null = null;
 let lastCurveEnrichmentAttemptMs: number | null = null;
+let inFlightGraduatedRefresh: Promise<number> | null = null;
+let lastGraduatedRefreshAttemptMs: number | null = null;
+const graduatedPoolBackoff = new Map<
+  string,
+  { failures: number; lastAttemptMs: number }
+>();
 
 export function resetDiscoverySyncCooldownForTests(): void {
   resetDistributedRateLimitsForTests();
   cachedSolUsd = null;
   inFlightCurveEnrichment = null;
   lastCurveEnrichmentAttemptMs = null;
+  inFlightGraduatedRefresh = null;
+  lastGraduatedRefreshAttemptMs = null;
+  graduatedPoolBackoff.clear();
+}
+
+export interface GraduatedRefreshCandidate {
+  address: string;
+  addressNormalized?: string;
+  primaryPoolAddress: string | null;
+  launchPlatform?: string | null;
+  firstDiscoveredAt: Date | string | number;
+  lastMarketDataUpdatedAt: Date | string | number | null;
+}
+
+/**
+ * Selects a fair, deterministic batch (<= 30) of graduated assets for
+ * CoinGecko/GeckoTerminal `pools/multi` market-data refresh.
+ * Orders by never-refreshed (`lastMarketDataUpdatedAt === null`) first, then
+ * stalest `lastMarketDataUpdatedAt` ascending so every graduated token outside
+ * the trending-pools top-40 receives fair rotating refresh coverage.
+ */
+export function selectGraduatedRefreshBatch<
+  T extends GraduatedRefreshCandidate,
+>(
+  candidates: readonly T[],
+  options?: {
+    maxBatchSize?: number;
+    nowMs?: number;
+    failureBackoffByPool?: ReadonlyMap<
+      string,
+      { failures: number; lastAttemptMs: number }
+    >;
+  },
+): T[] {
+  const maxBatchSize = Math.max(
+    1,
+    Math.min(
+      options?.maxBatchSize ?? MAX_POOLS_MULTI_BATCH_SIZE,
+      MAX_POOLS_MULTI_BATCH_SIZE,
+    ),
+  );
+  const nowMs = options?.nowMs ?? Date.now();
+  const backoffMap = options?.failureBackoffByPool;
+
+  const eligible: T[] = [];
+  const seenAddresses = new Set<string>();
+  const seenPools = new Set<string>();
+
+  for (const item of candidates) {
+    const poolAddr = item?.primaryPoolAddress?.trim();
+    if (!item?.address || !poolAddr) continue;
+    if (isBondingCurveDexId(item.launchPlatform)) continue;
+    if (seenAddresses.has(item.address) || seenPools.has(poolAddr)) continue;
+
+    const backoff = backoffMap?.get(poolAddr);
+    if (
+      backoff &&
+      backoff.failures > 0 &&
+      nowMs - backoff.lastAttemptMs <
+        computePumpFunCurveBackoffMs(backoff.failures)
+    ) {
+      continue;
+    }
+
+    seenAddresses.add(item.address);
+    seenPools.add(poolAddr);
+    eligible.push(item);
+  }
+
+  eligible.sort((a, b) => {
+    const aUpdated = toTimestampMs(a.lastMarketDataUpdatedAt);
+    const bUpdated = toTimestampMs(b.lastMarketDataUpdatedAt);
+    if (aUpdated === null && bUpdated !== null) return -1;
+    if (aUpdated !== null && bUpdated === null) return 1;
+    if (aUpdated !== null && bUpdated !== null && aUpdated !== bUpdated) {
+      return aUpdated - bUpdated;
+    }
+    const discDiff =
+      (toTimestampMs(b.firstDiscoveredAt) ?? 0) -
+      (toTimestampMs(a.firstDiscoveredAt) ?? 0);
+    if (discDiff !== 0) return discDiff;
+    return a.address.localeCompare(b.address);
+  });
+
+  return eligible.slice(0, maxBatchSize);
+}
+
+/**
+ * Independently refreshes market metrics (price, verified market cap, 24H volume,
+ * liquidity, 24H change) for the stalest batch of graduated catalog assets (<= 30 pools)
+ * using 1 CoinGecko Onchain / GeckoTerminal `pools/multi` call and 1 batched DB update.
+ */
+export async function refreshGraduatedMarketsBatch(options?: {
+  network?: CatalogNetwork;
+  nowMs?: number;
+  force?: boolean;
+  dbOverride?: RateLimitExecutor;
+}): Promise<number> {
+  const network = options?.network ?? "solana";
+  if (inFlightGraduatedRefresh && !options?.force) {
+    return inFlightGraduatedRefresh;
+  }
+
+  const effectiveNowMs = options?.nowMs ?? Date.now();
+  if (!options?.force) {
+    if (
+      lastGraduatedRefreshAttemptMs !== null &&
+      effectiveNowMs - lastGraduatedRefreshAttemptMs >= 0 &&
+      effectiveNowMs - lastGraduatedRefreshAttemptMs <
+        GRADUATED_REFRESH_COOLDOWN_MS
+    ) {
+      return 0;
+    }
+    lastGraduatedRefreshAttemptMs = effectiveNowMs;
+  }
+
+  const run = async (): Promise<number> => {
+    try {
+      if (!options?.force) {
+        const refreshGate = await checkDistributedRateLimit({
+          scope: "graduated_market_refresh",
+          identifier: network,
+          maxRequests: 1,
+          windowMs: GRADUATED_REFRESH_COOLDOWN_MS,
+          nowMs: options?.nowMs,
+          dbOverride: options?.dbOverride,
+          allowTestFallback: true,
+        });
+        if (!refreshGate.allowed) {
+          return 0;
+        }
+      }
+
+      if (typeof listGraduatedRefreshCandidates !== "function") {
+        return 0;
+      }
+
+      const candidates = await listGraduatedRefreshCandidates({
+        network,
+        limit: 120,
+      });
+      if (!candidates || candidates.length === 0) {
+        return 0;
+      }
+
+      const batch = selectGraduatedRefreshBatch(candidates, {
+        maxBatchSize: MAX_POOLS_MULTI_BATCH_SIZE,
+        nowMs: effectiveNowMs,
+        failureBackoffByPool: graduatedPoolBackoff,
+      });
+      if (batch.length === 0) {
+        return 0;
+      }
+
+      const poolAddresses = batch
+        .map((c) => c.primaryPoolAddress?.trim())
+        .filter((p): p is string => Boolean(p));
+      if (poolAddresses.length === 0) {
+        return 0;
+      }
+
+      const refreshed = await coinGeckoOnchainAdapter.refreshPoolsBatch(
+        network,
+        poolAddresses,
+      );
+      if (refreshed.status !== "live" || !refreshed.data) {
+        return 0;
+      }
+
+      const byPool = new Map<string, SpotAsset>();
+      const byAddress = new Map<string, SpotAsset>();
+      for (const spot of refreshed.data) {
+        if (spot.primaryPoolAddress) {
+          const poolKey =
+            network === "solana"
+              ? spot.primaryPoolAddress
+              : spot.primaryPoolAddress.toLowerCase();
+          byPool.set(poolKey, spot);
+        }
+        const addrKey =
+          network === "solana"
+            ? spot.addressNormalized
+            : spot.addressNormalized.toLowerCase();
+        byAddress.set(addrKey, spot);
+      }
+
+      const observedAt = new Date(effectiveNowMs);
+      const updates: GraduatedMarketMetricsUpdate[] = [];
+
+      for (const candidate of batch) {
+        const poolAddr = candidate.primaryPoolAddress!.trim();
+        const poolKey =
+          network === "solana" ? poolAddr : poolAddr.toLowerCase();
+        const candAddrKey =
+          network === "solana"
+            ? (candidate.addressNormalized ?? candidate.address)
+            : (candidate.addressNormalized ?? candidate.address).toLowerCase();
+        const match = byPool.get(poolKey) ?? byAddress.get(candAddrKey);
+
+        if (!match) {
+          const prev = graduatedPoolBackoff.get(poolAddr);
+          graduatedPoolBackoff.set(poolAddr, {
+            failures: (prev?.failures ?? 0) + 1,
+            lastAttemptMs: effectiveNowMs,
+          });
+          continue;
+        }
+
+        graduatedPoolBackoff.delete(poolAddr);
+        updates.push({
+          addressNormalized: candidate.addressNormalized ?? candidate.address,
+          priceUsd: match.priceUsd,
+          marketCapUsd: match.marketCapUsd ?? null,
+          volume24hUsd: match.volume24hUsd,
+          liquidityUsd: match.liquidityUsd,
+          change24hPct: match.change24hPct,
+          providerSource: refreshed.providerName ?? match.provider,
+          observedAt,
+        });
+      }
+
+      if (updates.length === 0) return 0;
+      if (typeof batchUpdateGraduatedMarketMetrics !== "function") return 0;
+
+      return await batchUpdateGraduatedMarketMetrics(network, updates);
+    } catch {
+      return 0;
+    }
+  };
+
+  const promise = run().finally(() => {
+    if (inFlightGraduatedRefresh === promise) {
+      inFlightGraduatedRefresh = null;
+    }
+  });
+
+  if (!options?.force) {
+    inFlightGraduatedRefresh = promise;
+  }
+
+  return promise;
 }
 
 /**
@@ -843,6 +1095,81 @@ async function discoverRecentPumpFunMints(limit = 4): Promise<number> {
   return ingestedCount;
 }
 
+async function persistDiscoveredSpotAssets(
+  network: CatalogNetwork,
+  spots: SpotAsset[],
+  providerName: string | null,
+): Promise<{ syncedAssets: number; syncedPools: number }> {
+  let syncedAssets = 0;
+  let syncedPools = 0;
+
+  for (const spot of spots) {
+    let decimals = spot.decimals;
+    let name = spot.name;
+    let symbol = spot.symbol;
+
+    // Enrich missing Robinhood Chain ERC-20 metadata via viem RPC
+    if (network === "robinhood" && (!spot.decimals || spot.symbol === "UNKNOWN")) {
+      const rpc = await robinhoodRpcAdapter.getTokenContractDetails(spot.address);
+      if (rpc.status === "live" && rpc.data) {
+        decimals = rpc.data.decimals;
+        name = rpc.data.name;
+        symbol = rpc.data.symbol;
+      }
+    }
+
+    const origin = classifyOriginFromDexOrProgram(network, spot.dexId);
+    const authoritativeGraduated = isConfirmedGraduatedSpotAsset(spot);
+    const isCurveDex = isBondingCurveDexId(spot.dexId);
+    const spotObservedAt = spot.updatedAt ? new Date(spot.updatedAt) : null;
+    const resolvedProvider = providerName ?? spot.provider;
+
+    const assetRow = await upsertMarketAsset({
+      network,
+      address: spot.address,
+      name,
+      symbol,
+      decimals,
+      logoUrl: spot.metadata.logoUrl,
+      origin,
+      launchPlatform: spot.dexId,
+      priceUsd: spot.priceUsd,
+      marketCapUsd: spot.marketCapUsd ?? null,
+      liquidityUsd: spot.liquidityUsd,
+      volume24hUsd: spot.volume24hUsd,
+      change24hPct: spot.change24hPct,
+      graduated: authoritativeGraduated,
+      authoritativeGraduation: authoritativeGraduated || isCurveDex,
+      primaryPoolAddress: spot.primaryPoolAddress,
+      providerSource: resolvedProvider,
+      observedAt: spotObservedAt,
+    });
+    syncedAssets += 1;
+
+    if (spot.primaryPoolAddress) {
+      const poolQuote = resolveCatalogPoolQuote(network, spot);
+      if (poolQuote) {
+        await upsertMarketPool({
+          network,
+          poolAddress: spot.primaryPoolAddress,
+          baseAssetId: assetRow.id,
+          quoteSymbol: poolQuote.quoteSymbol,
+          quoteAddress: poolQuote.quoteAddress,
+          dexId: spot.dexId ?? "unknown",
+          priceUsd: spot.priceUsd,
+          liquidityUsd: spot.liquidityUsd,
+          volume24hUsd: spot.volume24hUsd,
+          observedAt: spotObservedAt,
+          providerSource: resolvedProvider,
+        });
+        syncedPools += 1;
+      }
+    }
+  }
+
+  return { syncedAssets, syncedPools };
+}
+
 /**
  * Syncs external tokens and pools from CoinGecko Onchain / GeckoTerminal (and optional Solana RPC fallback)
  * into the persistent PostgreSQL `market_asset` + `market_pool` catalog, respecting a shared PostgreSQL cooldown.
@@ -878,81 +1205,67 @@ export async function syncExternalMarketsToCatalog(
 
   // Keep limit=40 aligned with /api/markets/discover so both paths share the same
   // MarketDataEngine cache key and in-flight /trending_pools deduplication.
-  const discovered = await marketDataEngine.discoverTokens({
-    network,
-    limit: 40,
-  });
+  // For Solana, also fetch /new_pools in parallel so newly graduated DEX pools
+  // are discovered continuously without being starved by static trending_pools.
+  const [discovered, discoveredNewPools] = await Promise.all([
+    marketDataEngine.discoverTokens({
+      network,
+      limit: 40,
+    }),
+    network === "solana"
+      ? marketDataEngine.discoverTokens({
+          network,
+          limit: 40,
+          mode: "new",
+        })
+      : Promise.resolve(null),
+  ]);
 
-  if (discovered.status === "live" && discovered.data) {
-    for (const spot of discovered.data) {
-      let decimals = spot.decimals;
-      let name = spot.name;
-      let symbol = spot.symbol;
-
-      // Enrich missing Robinhood Chain ERC-20 metadata via viem RPC
-      if (network === "robinhood" && (!spot.decimals || spot.symbol === "UNKNOWN")) {
-        const rpc = await robinhoodRpcAdapter.getTokenContractDetails(spot.address);
-        if (rpc.status === "live" && rpc.data) {
-          decimals = rpc.data.decimals;
-          name = rpc.data.name;
-          symbol = rpc.data.symbol;
-        }
-      }
-
-      const origin = classifyOriginFromDexOrProgram(network, spot.dexId);
-      const authoritativeGraduated = isConfirmedGraduatedSpotAsset(spot);
-      const isCurveDex = isBondingCurveDexId(spot.dexId);
-      const spotObservedAt = spot.updatedAt ? new Date(spot.updatedAt) : null;
-      const assetRow = await upsertMarketAsset({
-        network,
-        address: spot.address,
-        name,
-        symbol,
-        decimals,
-        logoUrl: spot.metadata.logoUrl,
-        origin,
-        launchPlatform: spot.dexId,
-        priceUsd: spot.priceUsd,
-        marketCapUsd: spot.marketCapUsd ?? null,
-        liquidityUsd: spot.liquidityUsd,
-        volume24hUsd: spot.volume24hUsd,
-        change24hPct: spot.change24hPct,
-        graduated: authoritativeGraduated,
-        authoritativeGraduation: authoritativeGraduated || isCurveDex,
-        primaryPoolAddress: spot.primaryPoolAddress,
-        providerSource: discovered.providerName ?? spot.provider,
-        observedAt: spotObservedAt,
-      });
-      syncedAssets += 1;
-
-      if (spot.primaryPoolAddress) {
-        const poolQuote = resolveCatalogPoolQuote(network, spot);
-        if (poolQuote) {
-          await upsertMarketPool({
-            network,
-            poolAddress: spot.primaryPoolAddress,
-            baseAssetId: assetRow.id,
-            quoteSymbol: poolQuote.quoteSymbol,
-            quoteAddress: poolQuote.quoteAddress,
-            dexId: spot.dexId ?? "unknown",
-            priceUsd: spot.priceUsd,
-            liquidityUsd: spot.liquidityUsd,
-            volume24hUsd: spot.volume24hUsd,
-            observedAt: spotObservedAt,
-            providerSource: discovered.providerName ?? spot.provider,
-          });
-          syncedPools += 1;
-        }
+  const combinedByCanonical = new Map<string, SpotAsset>();
+  const addSpots = (spots: SpotAsset[]) => {
+    for (const spot of spots) {
+      const existing = combinedByCanonical.get(spot.canonicalId);
+      if (
+        !existing ||
+        (spot.liquidityUsd ?? 0) > (existing.liquidityUsd ?? 0)
+      ) {
+        combinedByCanonical.set(spot.canonicalId, spot);
       }
     }
+  };
+
+  if (discovered.status === "live" && discovered.data) {
+    addSpots(discovered.data);
+  }
+  if (discoveredNewPools?.status === "live" && discoveredNewPools.data) {
+    addSpots(discoveredNewPools.data);
+  }
+
+  if (combinedByCanonical.size > 0) {
+    const persisted = await persistDiscoveredSpotAssets(
+      network,
+      Array.from(combinedByCanonical.values()),
+      discovered.providerName ?? discoveredNewPools?.providerName ?? null,
+    );
+    syncedAssets += persisted.syncedAssets;
+    syncedPools += persisted.syncedPools;
   }
 
   if (network === "solana") {
-    syncedAssets += await enrichUngraduatedPumpFunCurves({
-      nowMs: options.nowMs,
-      force: options.force,
-      dbOverride: options.dbOverride,
-    });
+    const [curveEnriched, graduatedRefreshed] = await Promise.all([
+      enrichUngraduatedPumpFunCurves({
+        nowMs: options.nowMs,
+        force: options.force,
+        dbOverride: options.dbOverride,
+      }),
+      refreshGraduatedMarketsBatch({
+        network: "solana",
+        nowMs: options.nowMs,
+        force: options.force,
+        dbOverride: options.dbOverride,
+      }),
+    ]);
+    syncedAssets += curveEnriched + graduatedRefreshed;
   }
 
   if (network === "solana" && includeSolanaRpcFallback) {

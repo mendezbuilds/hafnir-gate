@@ -265,10 +265,15 @@ describe("Trenches Dynamic Refresh Improvements", () => {
 
     expect(results.filter((r) => !r.skippedCooldown)).toHaveLength(1);
     expect(results.filter((r) => r.skippedCooldown)).toHaveLength(2);
-    expect(discoverTokensSpy).toHaveBeenCalledTimes(1);
+    expect(discoverTokensSpy).toHaveBeenCalledTimes(2);
     expect(discoverTokensSpy).toHaveBeenCalledWith({
       network: "solana",
       limit: 40,
+    });
+    expect(discoverTokensSpy).toHaveBeenCalledWith({
+      network: "solana",
+      limit: 40,
+      mode: "new",
     });
     // No RPC fallback calls (no getSignaturesForAddress / Solana RPC fetch)
     expect(fetchMock).not.toHaveBeenCalled();
@@ -1163,5 +1168,305 @@ describe("Trenches Dynamic Refresh Improvements", () => {
     expect(result).toHaveLength(120);
     expect(result.filter((r) => r.priceUsd === null)).toHaveLength(60);
     expect(result.filter((r) => r.priceUsd !== null)).toHaveLength(60);
+  });
+
+  it("selectGraduatedRefreshBatch rotates fairly across >30 graduated tokens without starving tokens outside trending top-40", async () => {
+    const { selectGraduatedRefreshBatch } = await import(
+      "@/lib/services/external-discovery"
+    );
+    const nowMs = 1_750_000_000_000;
+
+    // 75 graduated tokens: 5 never refreshed (null), 70 with staggered lastMarketDataUpdatedAt
+    const candidates = Array.from({ length: 75 }, (_, i) => ({
+      address: `GradMint${String(i).padStart(36, "0")}`,
+      primaryPoolAddress: `GradPool${String(i).padStart(36, "0")}`,
+      launchPlatform: i % 2 === 0 ? "pumpswap" : "raydium",
+      firstDiscoveredAt: nowMs - (i + 1) * 60_000,
+      lastMarketDataUpdatedAt: i < 5 ? null : nowMs - (75 - i) * 60_000,
+    }));
+
+    const batch1 = selectGraduatedRefreshBatch(candidates, {
+      maxBatchSize: 30,
+      nowMs,
+    });
+    expect(batch1).toHaveLength(30);
+    // First 5 must be the never-refreshed (null) tokens, followed by the 25 stalest (indices 5..29)
+    expect(batch1.slice(0, 5).map((c) => c.address)).toEqual(
+      candidates.slice(0, 5).map((c) => c.address),
+    );
+    expect(batch1.slice(5).map((c) => c.address)).toEqual(
+      candidates.slice(5, 30).map((c) => c.address),
+    );
+
+    // Simulate cycle 1 completion: mark batch1 as updated at nowMs
+    const updatedSet1 = new Set(batch1.map((b) => b.address));
+    const afterCycle1 = candidates.map((c) =>
+      updatedSet1.has(c.address) ? { ...c, lastMarketDataUpdatedAt: nowMs } : c,
+    );
+
+    const batch2 = selectGraduatedRefreshBatch(afterCycle1, {
+      maxBatchSize: 30,
+      nowMs: nowMs + 30_000,
+    });
+    expect(batch2).toHaveLength(30);
+    // Next 30 stalest (indices 30..59)
+    expect(batch2.map((c) => c.address)).toEqual(
+      candidates.slice(30, 60).map((c) => c.address),
+    );
+
+    // Simulate cycle 2 completion: mark batch2 as updated at nowMs + 30_000
+    const updatedSet2 = new Set(batch2.map((b) => b.address));
+    const afterCycle2 = afterCycle1.map((c) =>
+      updatedSet2.has(c.address)
+        ? { ...c, lastMarketDataUpdatedAt: nowMs + 30_000 }
+        : c,
+    );
+
+    const batch3 = selectGraduatedRefreshBatch(afterCycle2, {
+      maxBatchSize: 30,
+      nowMs: nowMs + 60_000,
+    });
+    expect(batch3).toHaveLength(30);
+    // Remaining 15 unrefreshed-this-round (indices 60..74) MUST all be included in batch3
+    const batch3Addrs = new Set(batch3.map((c) => c.address));
+    for (const c of candidates.slice(60, 75)) {
+      expect(batch3Addrs.has(c.address)).toBe(true);
+    }
+  });
+
+  it("CoinGeckoOnchainAdapter supports new_pools discovery and pools/multi batch refresh without substituting FDV for marketCapUsd", async () => {
+    const fetchMock = vi.fn(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/networks/solana/new_pools")) {
+        return {
+          ok: true,
+          json: async () => ({
+            data: [
+              {
+                id: "solana_PoolNew1",
+                type: "pool",
+                attributes: {
+                  address: "PoolNew111111111111111111111111111111111111",
+                  base_token_price_usd: "0.025",
+                  reserve_in_usd: "85000",
+                  fdv_usd: "2500000",
+                  market_cap_usd: null,
+                  volume_usd: { h24: "120000" },
+                  price_change_percentage: { h24: "42.5" },
+                },
+                relationships: {
+                  base_token: { data: { id: "solana_MintNew1" } },
+                  quote_token: { data: { id: "solana_So111" } },
+                  dex: { data: { id: "pumpswap" } },
+                },
+              },
+            ],
+            included: [
+              {
+                id: "solana_MintNew1",
+                type: "token",
+                attributes: {
+                  address: "MintNew111111111111111111111111111111111111",
+                  name: "New Grad",
+                  symbol: "NEWG",
+                  decimals: 6,
+                },
+              },
+              {
+                id: "solana_So111",
+                type: "token",
+                attributes: {
+                  address: "So11111111111111111111111111111111111111112",
+                  symbol: "SOL",
+                  name: "Wrapped SOL",
+                },
+              },
+            ],
+          }),
+        };
+      }
+      if (url.includes("/networks/solana/pools/multi/")) {
+        return {
+          ok: true,
+          json: async () => ({
+            data: [
+              {
+                id: "solana_PoolBatch1",
+                type: "pool",
+                attributes: {
+                  address: "PoolBatch1111111111111111111111111111111111",
+                  base_token_price_usd: "0.031",
+                  reserve_in_usd: "92000",
+                  fdv_usd: "3100000",
+                  market_cap_usd: null, // Must NOT fall back to fdv_usd
+                  volume_usd: { h24: "155000" },
+                  price_change_percentage: { h24: "-5.2" },
+                },
+                relationships: {
+                  base_token: { data: { id: "solana_MintBatch1" } },
+                  quote_token: { data: { id: "solana_So111" } },
+                  dex: { data: { id: "raydium-cpmm" } },
+                },
+              },
+            ],
+            included: [
+              {
+                id: "solana_MintBatch1",
+                type: "token",
+                attributes: {
+                  address: "MintBatch1111111111111111111111111111111111",
+                  name: "Batch Grad",
+                  symbol: "BGRAD",
+                  decimals: 6,
+                },
+              },
+              {
+                id: "solana_So111",
+                type: "token",
+                attributes: {
+                  address: "So11111111111111111111111111111111111111112",
+                  symbol: "SOL",
+                  name: "Wrapped SOL",
+                },
+              },
+            ],
+          }),
+        };
+      }
+      return { ok: false, status: 404 };
+    });
+    vi.stubGlobal("fetch", fetchMock);
+
+    const adapter = new CoinGeckoOnchainAdapter();
+    const newPoolsRes = await adapter.discoverTokens({
+      network: "solana",
+      limit: 40,
+      mode: "new",
+    });
+    expect(newPoolsRes.status).toBe("live");
+    expect(newPoolsRes.data).toHaveLength(1);
+    expect(newPoolsRes.data![0].symbol).toBe("NEWG");
+    expect(newPoolsRes.data![0].marketCapUsd).toBeNull();
+
+    const batchRes = await adapter.refreshPoolsBatch("solana", [
+      "PoolBatch1111111111111111111111111111111111",
+    ]);
+    expect(batchRes.status).toBe("live");
+    expect(batchRes.data).toHaveLength(1);
+    expect(batchRes.data![0].priceUsd).toBe(0.031);
+    expect(batchRes.data![0].marketCapUsd).toBeNull();
+    expect(batchRes.data![0].volume24hUsd).toBe(155000);
+    expect(batchRes.data![0].liquidityUsd).toBe(92000);
+    expect(batchRes.data![0].change24hPct).toBe(-5.2);
+  });
+
+  it("refreshGraduatedMarketsBatch respects independent 30s cooldown and updates batch metrics", async () => {
+    const sharedDb = createSharedPostgresRateLimitMock();
+    const batchUpdateSpy = vi.fn(async () => 2);
+    const listCandidatesSpy = vi.fn(async () => [
+      {
+        address: "MintG11111111111111111111111111111111111111",
+        addressNormalized: "MintG11111111111111111111111111111111111111",
+        primaryPoolAddress: "PoolG11111111111111111111111111111111111111",
+        launchPlatform: "pumpswap",
+        firstDiscoveredAt: new Date(1_750_000_000_000),
+        lastMarketDataUpdatedAt: null,
+      },
+      {
+        address: "MintG22222222222222222222222222222222222222",
+        addressNormalized: "MintG22222222222222222222222222222222222222",
+        primaryPoolAddress: "PoolG22222222222222222222222222222222222222",
+        launchPlatform: "raydium",
+        firstDiscoveredAt: new Date(1_750_000_000_000),
+        lastMarketDataUpdatedAt: new Date(1_749_999_000_000),
+      },
+    ]);
+
+    vi.doMock("@/lib/services/market-catalog", async () => {
+      const actual = await vi.importActual<
+        typeof import("@/lib/services/market-catalog")
+      >("@/lib/services/market-catalog");
+      return {
+        ...actual,
+        listGraduatedRefreshCandidates: listCandidatesSpy,
+        batchUpdateGraduatedMarketMetrics: batchUpdateSpy,
+      };
+    });
+
+    const refreshBatchSpy = vi.fn(async () => ({
+      status: "live" as const,
+      providerName: "GeckoTerminal (Fallback)",
+      unavailableReason: null,
+      cached: false,
+      fetchedAt: 1_750_000_100_000,
+      data: [
+        makeSpotAsset({
+          address: "MintG11111111111111111111111111111111111111",
+          primaryPoolAddress: "PoolG11111111111111111111111111111111111111",
+          dexId: "pumpswap",
+          graduated: true,
+          priceUsd: 0.12,
+          marketCapUsd: 1_200_000,
+          volume24hUsd: 80_000,
+          liquidityUsd: 45_000,
+          change24hPct: 14.2,
+        }),
+        makeSpotAsset({
+          address: "MintG22222222222222222222222222222222222222",
+          primaryPoolAddress: "PoolG22222222222222222222222222222222222222",
+          dexId: "raydium",
+          graduated: true,
+          priceUsd: 0.05,
+          marketCapUsd: null,
+          volume24hUsd: 25_000,
+          liquidityUsd: 19_000,
+          change24hPct: -3.1,
+        }),
+      ],
+    }));
+
+    vi.doMock("@/lib/market-engine", async () => {
+      const actual = await vi.importActual<
+        typeof import("@/lib/market-engine")
+      >("@/lib/market-engine");
+      return {
+        ...actual,
+        coinGeckoOnchainAdapter: {
+          ...actual.coinGeckoOnchainAdapter,
+          refreshPoolsBatch: refreshBatchSpy,
+        },
+      };
+    });
+
+    const { refreshGraduatedMarketsBatch, resetDiscoverySyncCooldownForTests } =
+      await import("@/lib/services/external-discovery");
+    resetDiscoverySyncCooldownForTests();
+
+    const first = await refreshGraduatedMarketsBatch({
+      network: "solana",
+      nowMs: 1_750_000_100_000,
+      dbOverride: sharedDb,
+    });
+    expect(first).toBe(2);
+    expect(refreshBatchSpy).toHaveBeenCalledTimes(1);
+    expect(batchUpdateSpy).toHaveBeenCalledTimes(1);
+
+    // Within 30s cooldown -> skipped without upstream call
+    const second = await refreshGraduatedMarketsBatch({
+      network: "solana",
+      nowMs: 1_750_000_110_000,
+      dbOverride: sharedDb,
+    });
+    expect(second).toBe(0);
+    expect(refreshBatchSpy).toHaveBeenCalledTimes(1);
+
+    // After 30s cooldown -> allowed again
+    const third = await refreshGraduatedMarketsBatch({
+      network: "solana",
+      nowMs: 1_750_000_135_000,
+      dbOverride: sharedDb,
+    });
+    expect(third).toBe(2);
+    expect(refreshBatchSpy).toHaveBeenCalledTimes(2);
   });
 });

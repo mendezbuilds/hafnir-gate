@@ -5,6 +5,7 @@ export {
 export {
   CoinGeckoOnchainAdapter,
   coinGeckoOnchainAdapter,
+  MAX_POOLS_MULTI_BATCH_SIZE,
   rankPoolsForToken,
   ROBINHOOD_WETH9_ADDRESS,
 } from "./coingecko-onchain";

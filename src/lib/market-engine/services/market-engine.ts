@@ -124,7 +124,7 @@ export class MarketDataEngine {
       network: query.network ?? "all",
       asset: query.query ?? "all",
       provider: provider.providerId,
-      scope: `limit:${query.limit ?? "default"}`,
+      scope: `limit:${query.limit ?? "default"}:mode:${query.mode ?? "trending"}`,
     });
 
     return this.cache.getOrLoad(key, () => provider.discoverTokens(query));

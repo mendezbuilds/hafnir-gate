@@ -902,3 +902,143 @@ export async function batchUpdatePumpFunCurveEnrichment(
   const rowCount = (result as { rowCount?: number } | null)?.rowCount;
   return typeof rowCount === "number" ? rowCount : uniqueEntries.length;
 }
+
+/**
+ * Lists active graduated catalog assets with a known primary pool address,
+ * ordered stalest-first (`lastMarketDataUpdatedAt ASC NULLS FIRST`) for fair
+ * round-robin market-data refresh rotation.
+ */
+export async function listGraduatedRefreshCandidates(options?: {
+  network?: CatalogNetwork;
+  limit?: number;
+}): Promise<MarketAssetRow[]> {
+  const db = getDb();
+  const network = options?.network ?? "solana";
+  const limit = Math.max(1, Math.min(options?.limit ?? 120, 200));
+
+  return db
+    .select()
+    .from(marketAsset)
+    .where(
+      and(
+        eq(marketAsset.isActive, true),
+        eq(marketAsset.network, network),
+        eq(marketAsset.graduated, true),
+        isNotNull(marketAsset.primaryPoolAddress),
+      ),
+    )
+    .orderBy(
+      sql`${marketAsset.lastMarketDataUpdatedAt} ASC NULLS FIRST`,
+      desc(marketAsset.firstDiscoveredAt),
+    )
+    .limit(limit);
+}
+
+export interface GraduatedMarketMetricsUpdate {
+  addressNormalized: string;
+  priceUsd: number | null;
+  marketCapUsd: number | null;
+  volume24hUsd: number | null;
+  liquidityUsd: number | null;
+  change24hPct: number | null;
+  providerSource: string;
+  observedAt: Date;
+}
+
+/**
+ * Atomically updates a batch of graduated assets with fresh market metrics
+ * in a single PostgreSQL `UPDATE ... FROM (VALUES ...)` statement.
+ * Preserves freshness ordering (`observedAt >= lastMarketDataUpdatedAt`) and
+ * never substitutes FDV for marketCapUsd.
+ */
+export async function batchUpdateGraduatedMarketMetrics(
+  network: CatalogNetwork,
+  entries: GraduatedMarketMetricsUpdate[],
+): Promise<number> {
+  if (entries.length === 0) return 0;
+
+  const dedupedByAddress = new Map<string, GraduatedMarketMetricsUpdate>();
+  for (const entry of entries) {
+    if (!entry.addressNormalized) continue;
+    dedupedByAddress.set(entry.addressNormalized, entry);
+  }
+  const uniqueEntries = Array.from(dedupedByAddress.values());
+  if (uniqueEntries.length === 0) return 0;
+
+  const db = getDb();
+  const valuesSql = sql.join(
+    uniqueEntries.map(
+      (entry) =>
+        sql`(${entry.addressNormalized}::text, ${entry.priceUsd}::double precision, ${entry.marketCapUsd}::double precision, ${entry.volume24hUsd}::double precision, ${entry.liquidityUsd}::double precision, ${entry.change24hPct}::double precision, ${entry.providerSource}::text, ${entry.observedAt.toISOString()}::timestamp)`,
+    ),
+    sql`, `,
+  );
+
+  const result = await db.execute(sql`
+    UPDATE market_asset AS m
+    SET
+      price_usd = CASE
+        WHEN (m.last_market_data_updated_at IS NULL OR v.observed_at >= m.last_market_data_updated_at)
+          AND v.price_usd IS NOT NULL
+        THEN v.price_usd
+        ELSE m.price_usd
+      END,
+      market_cap_usd = CASE
+        WHEN (m.last_market_data_updated_at IS NULL OR v.observed_at >= m.last_market_data_updated_at)
+          AND v.market_cap_usd IS NOT NULL
+        THEN v.market_cap_usd
+        ELSE m.market_cap_usd
+      END,
+      volume_24h_usd = CASE
+        WHEN (m.last_market_data_updated_at IS NULL OR v.observed_at >= m.last_market_data_updated_at)
+          AND v.volume_24h_usd IS NOT NULL
+        THEN v.volume_24h_usd
+        ELSE m.volume_24h_usd
+      END,
+      liquidity_usd = CASE
+        WHEN (m.last_market_data_updated_at IS NULL OR v.observed_at >= m.last_market_data_updated_at)
+          AND v.liquidity_usd IS NOT NULL
+        THEN v.liquidity_usd
+        ELSE m.liquidity_usd
+      END,
+      change_24h_pct = CASE
+        WHEN (m.last_market_data_updated_at IS NULL OR v.observed_at >= m.last_market_data_updated_at)
+          AND v.change_24h_pct IS NOT NULL
+        THEN v.change_24h_pct
+        ELSE m.change_24h_pct
+      END,
+      provider_source = CASE
+        WHEN (m.last_market_data_updated_at IS NULL OR v.observed_at >= m.last_market_data_updated_at)
+        THEN v.provider_source
+        ELSE m.provider_source
+      END,
+      last_market_data_updated_at = CASE
+        WHEN (m.last_market_data_updated_at IS NULL OR v.observed_at >= m.last_market_data_updated_at)
+          AND (
+            v.price_usd IS NOT NULL
+            OR v.market_cap_usd IS NOT NULL
+            OR v.volume_24h_usd IS NOT NULL
+            OR v.liquidity_usd IS NOT NULL
+            OR v.change_24h_pct IS NOT NULL
+          )
+        THEN v.observed_at
+        ELSE m.last_market_data_updated_at
+      END,
+      updated_at = NOW()
+    FROM (VALUES ${valuesSql}) AS v(
+      address_normalized,
+      price_usd,
+      market_cap_usd,
+      volume_24h_usd,
+      liquidity_usd,
+      change_24h_pct,
+      provider_source,
+      observed_at
+    )
+    WHERE m.network = ${network}
+      AND m.address_normalized = v.address_normalized
+  `);
+
+  const rowCount = (result as { rowCount?: number } | null)?.rowCount;
+  return typeof rowCount === "number" ? rowCount : uniqueEntries.length;
+}
