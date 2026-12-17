@@ -306,6 +306,12 @@ export function TrenchesSection({
     });
 
   const liveCursorMsRef = useRef<number>(0);
+  const retainedGraduatedKeysRef = useRef<Set<string>>(new Set());
+  useEffect(() => {
+    retainedGraduatedKeysRef.current = new Set(
+      retainedGraduatedState.byCanonical.keys(),
+    );
+  }, [retainedGraduatedState.byCanonical]);
 
   // Lightweight 5s incremental live-delta sync for real-time buys/sells, volume, curve progress, and price updates
   useQuery({
@@ -340,11 +346,15 @@ export function TrenchesSection({
         const updates = json.updates ?? [];
         if (updates.length > 0) {
           let sawGraduationOrNewMint = false;
+          let sawNewGraduatedMint = false;
           setRetainedBondingState((prev) => {
             let changed = false;
             const nextByCanonical = new Map(prev.byCanonical);
             for (const u of updates) {
               const cid = `spot:solana:${u.address}`;
+              if (u.graduated === true && !retainedGraduatedKeysRef.current.has(cid)) {
+                sawNewGraduatedMint = true;
+              }
               const existing = nextByCanonical.get(cid);
               if (!existing) {
                 if (!u.graduated) {
@@ -440,12 +450,17 @@ export function TrenchesSection({
             }
             return changed ? next : prev;
           });
-          if (sawGraduationOrNewMint) {
-            void queryClient.invalidateQueries({
-              queryKey: ["assets-trenches-solana-new-catalog"],
-            });
+          if (sawGraduationOrNewMint || sawNewGraduatedMint) {
+            if (sawGraduationOrNewMint) {
+              void queryClient.invalidateQueries({
+                queryKey: ["assets-trenches-solana-new-catalog"],
+              });
+            }
             void queryClient.invalidateQueries({
               queryKey: ["assets-trenches-solana-graduated-catalog"],
+            });
+            void queryClient.invalidateQueries({
+              queryKey: ["assets-trenches-solana-intelligence"],
             });
           }
         }

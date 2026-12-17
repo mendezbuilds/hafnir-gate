@@ -327,6 +327,7 @@ function matchesBase58Discriminator(
 interface DetectedGraduationInfo {
   dexId: "pumpswap" | "raydium";
   poolAddress: string | null;
+  mintHint: string | null;
 }
 
 function detectPumpFunGraduationFromEnhancedTx(
@@ -346,6 +347,7 @@ function detectPumpFunGraduationFromEnhancedTx(
   const pumpSwapCreateIx = allIxs.find(
     (ix) =>
       ix.programId === PUMP_SWAP_PROGRAM_ADDRESS &&
+      (ix.accounts?.length ?? 0) >= 10 &&
       matchesBase58Discriminator(ix.data, [PUMP_SWAP_CREATE_POOL_DISCRIMINATOR]),
   );
   const pumpMigrateIx = allIxs.find(
@@ -359,18 +361,47 @@ function detectPumpFunGraduationFromEnhancedTx(
   const raydiumInitIx = allIxs.find(
     (ix) => ix.programId === RAYDIUM_AMM_PROGRAM_ADDRESS,
   );
+  const pumpSwapAnyIx = allIxs.find(
+    (ix) =>
+      ix.programId === PUMP_SWAP_PROGRAM_ADDRESS &&
+      (ix.accounts?.length ?? 0) >= 10,
+  );
+  const pumpFunAnyIx = allIxs.find(
+    (ix) =>
+      ix.programId === PUMP_FUN_PROGRAM_ADDRESS &&
+      (ix.accounts?.length ?? 0) >= 4 &&
+      !matchesBase58Discriminator(ix.data, [
+        PUMP_FUN_CREATE_DISCRIMINATOR,
+        PUMP_FUN_CREATE_V2_DISCRIMINATOR,
+        PUMP_FUN_BUY_DISCRIMINATOR,
+        PUMP_FUN_SELL_DISCRIMINATOR,
+      ]),
+  );
 
-  if (!pumpSwapCreateIx && !pumpMigrateIx) {
+  if (!pumpSwapCreateIx && !pumpMigrateIx && !(pumpFunAnyIx && pumpSwapAnyIx)) {
     return null;
   }
 
+  const effectiveMigrateIx = pumpMigrateIx ?? pumpFunAnyIx;
+  const rawMintHint =
+    (effectiveMigrateIx?.accounts?.[2] &&
+    isValidSolanaPublicKey(effectiveMigrateIx.accounts[2]) &&
+    effectiveMigrateIx.accounts[2] !== WSOL_MINT
+      ? new PublicKey(effectiveMigrateIx.accounts[2]).toBase58()
+      : null) ??
+    (pumpSwapCreateIx?.accounts?.[3] &&
+    isValidSolanaPublicKey(pumpSwapCreateIx.accounts[3]) &&
+    pumpSwapCreateIx.accounts[3] !== WSOL_MINT
+      ? new PublicKey(pumpSwapCreateIx.accounts[3]).toBase58()
+      : null);
+
   if (pumpSwapCreateIx) {
-    const poolCandidate = pumpSwapCreateIx.accounts?.[0] ?? pumpMigrateIx?.accounts?.[9] ?? null;
+    const poolCandidate = pumpSwapCreateIx.accounts?.[0] ?? null;
     const poolAddress =
       isValidSolanaPublicKey(poolCandidate) && poolCandidate !== WSOL_MINT
         ? new PublicKey(poolCandidate).toBase58()
         : null;
-    return { dexId: "pumpswap", poolAddress };
+    return { dexId: "pumpswap", poolAddress, mintHint: rawMintHint };
   }
 
   if (raydiumInitIx) {
@@ -379,15 +410,19 @@ function detectPumpFunGraduationFromEnhancedTx(
       isValidSolanaPublicKey(poolCandidate) && poolCandidate !== WSOL_MINT
         ? new PublicKey(poolCandidate).toBase58()
         : null;
-    return { dexId: "raydium", poolAddress };
+    return { dexId: "raydium", poolAddress, mintHint: rawMintHint };
   }
 
-  const migratePoolCandidate = pumpMigrateIx?.accounts?.[9] ?? null;
+  // Pump.fun migrate transaction: if a PumpSwap top-level/inner instruction with >=10 accounts
+  // is present, accounts[2] holds the pool in newer layouts; otherwise leave null for immediate DexScreener lookup.
+  const candidatePool = pumpSwapAnyIx?.accounts?.[2] ?? null;
   const poolAddress =
-    isValidSolanaPublicKey(migratePoolCandidate) && migratePoolCandidate !== WSOL_MINT
-      ? new PublicKey(migratePoolCandidate).toBase58()
+    isValidSolanaPublicKey(candidatePool) &&
+    candidatePool !== WSOL_MINT &&
+    candidatePool !== rawMintHint
+      ? new PublicKey(candidatePool).toBase58()
       : null;
-  return { dexId: "pumpswap", poolAddress };
+  return { dexId: "pumpswap", poolAddress, mintHint: rawMintHint };
 }
 
 const STRICT_UTF8_DECODER = new TextDecoder("utf-8", { fatal: true });
@@ -1468,7 +1503,9 @@ function extractTradeAmountsFromEnhancedTx(
     if (!classification.isPumpCreate) {
       const gradInfo = detectPumpFunGraduationFromEnhancedTx(tx);
       if (gradInfo) {
-        const { mint, decimals } = extractMintFromEnhancedTx(tx);
+        const extracted = extractMintFromEnhancedTx(tx);
+        const mint = extracted.mint ?? gradInfo.mintHint;
+        const decimals = extracted.decimals;
         if (mint) {
           const normalized = normalizedWebhookEventSchema.parse({
             eventId: `helius:${tx.signature}:curve_graduated:${mint}`,

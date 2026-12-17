@@ -146,7 +146,18 @@ describe("Graduated Pipeline Audit Fixes", () => {
             {
               programId: PUMP_SWAP_PROGRAM,
               data: bs58.encode(PUMP_SWAP_CREATE_POOL_DISCRIMINATOR),
-              accounts: [SAMPLE_POOL],
+              accounts: [
+                SAMPLE_POOL,
+                "11111111111111111111111111111111",
+                "Creator111111111111111111111111111111111111",
+                SAMPLE_MINT,
+                "So11111111111111111111111111111111111111112",
+                "LpMint1111111111111111111111111111111111111",
+                "PoolBase11111111111111111111111111111111111",
+                "PoolQuote1111111111111111111111111111111111",
+                "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+                "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL",
+              ],
             },
           ],
         },
@@ -162,6 +173,70 @@ describe("Graduated Pipeline Audit Fixes", () => {
       expect(res.event.eventType).toBe("curve_graduated");
       expect(res.event.token.address).toBe(SAMPLE_MINT);
       expect(res.event.token.bondingCurveProgressPct).toBe(100);
+      expect(res.event.pool?.dexId).toBe("pumpswap");
+      expect(res.event.pool?.poolAddress).toBe(SAMPLE_POOL);
+    }
+  });
+
+  it("4. extracts mint from migrate accounts[2] and pool from 12-account PumpSwap top-level ix when tokenTransfers only contains WSOL", async () => {
+    const WSOL = "So11111111111111111111111111111111111111112";
+    const payload = {
+      signature:
+        "8BGEFrk8k7uHzcrXdbtKucpXCtznkKveJTU6otwLjV8C8cMGP934qUxFs2AVibDFotC914rgcTEZx88Nun9grXW",
+      type: "UNKNOWN",
+      source: "PUMP_FUN",
+      timestamp: 1_765_965_200,
+      tokenTransfers: [
+        {
+          mint: WSOL,
+          tokenAmount: 1.2169,
+        },
+      ],
+      instructions: [
+        {
+          programId: PUMP_FUN_PROGRAM,
+          data: bs58.encode(PUMP_FUN_MIGRATE_DISCRIMINATOR),
+          accounts: [
+            "JAmGVx91nwS8MxTEKxmA6MMTgrSkQBs2ktavsKPdi3ug",
+            "4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf",
+            SAMPLE_MINT,
+            WSOL,
+          ],
+          innerInstructions: [
+            {
+              programId: PUMP_SWAP_PROGRAM,
+              data: "A6hvucYmBYpc",
+              accounts: ["GS4CU59F31iL7aR2Q8zVS8DRrcRnXX1yjQ66TqNVQnaR"],
+            },
+          ],
+        },
+        {
+          programId: PUMP_SWAP_PROGRAM,
+          data: bs58.encode(PUMP_SWAP_CREATE_POOL_DISCRIMINATOR),
+          accounts: [
+            SAMPLE_POOL,
+            "4wTV1YmiEkRvAtNtsSGPtUrqRYQMe5SKy2uB4Jjaxnjf",
+            SAMPLE_POOL,
+            SAMPLE_MINT,
+            WSOL,
+            "Acc5111111111111111111111111111111111111111",
+            "Acc6111111111111111111111111111111111111111",
+            "Acc7111111111111111111111111111111111111111",
+            "Acc8111111111111111111111111111111111111111",
+            "Acc9111111111111111111111111111111111111111",
+          ],
+        },
+      ],
+    };
+
+    const res = await adaptWebhookPayloadItem(payload, {
+      skipMetadataFetch: true,
+    });
+
+    expect(res.kind).toBe("normalized");
+    if (res.kind === "normalized") {
+      expect(res.event.eventType).toBe("curve_graduated");
+      expect(res.event.token.address).toBe(SAMPLE_MINT);
       expect(res.event.pool?.dexId).toBe("pumpswap");
       expect(res.event.pool?.poolAddress).toBe(SAMPLE_POOL);
     }

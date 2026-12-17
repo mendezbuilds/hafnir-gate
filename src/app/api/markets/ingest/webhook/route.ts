@@ -5,6 +5,7 @@ import {
   enrichUngraduatedPumpFunCurves,
   getFreshSolUsdPrice,
   ingestNormalizedEvent,
+  resolveGraduatedPumpFunDexPoolsBatch,
   verifyWebhookAuthentication,
 } from "@/lib/services/external-discovery";
 import { recordOnChainTradeEvent } from "@/lib/services/bonding-activity-engine";
@@ -114,6 +115,7 @@ export async function POST(request: NextRequest) {
 
   let hasTradeEvents = false;
   const priorityMints = new Set<string>();
+  const graduatedMints = new Set<string>();
   for (const item of events) {
     const metadataBudgetExceeded =
       metadataFetchAttempts >= MAX_BATCH_METADATA_FETCHES ||
@@ -223,12 +225,15 @@ export async function POST(request: NextRequest) {
           signature: adapted.event.txSignature,
         });
       } else {
-        if (res.origin === "pumpfun") {
+        if (adapted.event.eventType === "curve_graduated") {
+          graduatedMints.add(adapted.event.token.address);
+        } else if (res.origin === "pumpfun") {
           priorityMints.add(adapted.event.token.address);
         }
         logWebhookEvent("info", "webhook_event_ingested", {
           canonicalId: res.canonicalId,
           origin: res.origin,
+          eventType: adapted.event.eventType,
           eventId: adapted.event.eventId,
           signature: adapted.event.txSignature,
         });
@@ -270,23 +275,46 @@ export async function POST(request: NextRequest) {
 
   const shouldEnrichCurves =
     hasTradeEvents ||
-    results.some((res) => !res.duplicate && res.origin === "pumpfun");
-  if (shouldEnrichCurves) {
+    results.some(
+      (res, idx) =>
+        !res.duplicate &&
+        res.origin === "pumpfun",
+    );
+  if (graduatedMints.size > 0 || shouldEnrichCurves) {
     try {
       after(async () => {
-        try {
-          const enrichedCount = await enrichUngraduatedPumpFunCurves({
-            priorityAddresses: Array.from(priorityMints),
-          });
-          logWebhookEvent("info", "webhook_curve_enrichment_completed", {
-            enrichedCount,
-            priorityMints: priorityMints.size,
-          });
-        } catch (err) {
-          logWebhookEvent("warn", "webhook_curve_enrichment_failed", {
-            reason:
-              err instanceof Error ? err.message : "Unknown enrichment error",
-          });
+        if (graduatedMints.size > 0) {
+          try {
+            const resolvedCount = await resolveGraduatedPumpFunDexPoolsBatch({
+              priorityAddresses: Array.from(graduatedMints),
+              force: true,
+            });
+            logWebhookEvent("info", "webhook_graduation_pool_resolution_completed", {
+              resolvedCount,
+              graduatedMints: graduatedMints.size,
+            });
+          } catch (err) {
+            logWebhookEvent("warn", "webhook_graduation_pool_resolution_failed", {
+              reason:
+                err instanceof Error ? err.message : "Unknown pool resolution error",
+            });
+          }
+        }
+        if (shouldEnrichCurves && priorityMints.size > 0) {
+          try {
+            const enrichedCount = await enrichUngraduatedPumpFunCurves({
+              priorityAddresses: Array.from(priorityMints),
+            });
+            logWebhookEvent("info", "webhook_curve_enrichment_completed", {
+              enrichedCount,
+              priorityMints: priorityMints.size,
+            });
+          } catch (err) {
+            logWebhookEvent("warn", "webhook_curve_enrichment_failed", {
+              reason:
+                err instanceof Error ? err.message : "Unknown enrichment error",
+            });
+          }
         }
       });
     } catch {

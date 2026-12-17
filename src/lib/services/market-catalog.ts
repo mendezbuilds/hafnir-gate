@@ -1154,8 +1154,10 @@ export async function listLiveMarketAssetUpdatesSince(params: {
       ),
     )
     .orderBy(
-      sql`${marketAsset.lastCurveAttemptAt} ASC NULLS FIRST`,
-      desc(marketAsset.firstDiscoveredAt),
+      desc(marketAsset.graduated),
+      desc(
+        sql`GREATEST(${marketAsset.updatedAt}, COALESCE(${marketAsset.lastMarketDataUpdatedAt}, ${marketAsset.updatedAt}))`,
+      ),
     )
     .limit(limit);
 
@@ -1214,8 +1216,10 @@ export async function listGraduatedMissingPoolCandidates(options?: {
       ),
     )
     .orderBy(
-      sql`${marketAsset.lastCurveAttemptAt} ASC NULLS FIRST`,
-      desc(marketAsset.firstDiscoveredAt),
+      desc(marketAsset.graduated),
+      desc(
+        sql`GREATEST(${marketAsset.updatedAt}, COALESCE(${marketAsset.lastMarketDataUpdatedAt}, ${marketAsset.updatedAt}))`,
+      ),
     )
     .limit(limit);
 }
