@@ -6,7 +6,19 @@ import type { EcosystemId } from "@/lib/market-engine";
 import { getAssetMarketHistory } from "@/lib/services/market-data";
 import { getUserMarketPreference } from "@/lib/services/market-persistence";
 
-export default async function TradePage() {
+const VALID_ECOSYSTEMS = new Set<EcosystemId>([
+  "all",
+  "solana",
+  "robinhood",
+  "hyperliquid",
+]);
+
+export default async function TradePage({
+  searchParams,
+}: {
+  searchParams?: Promise<{ ecosystem?: string; token?: string }>;
+}) {
+  const sp = searchParams ? await searchParams : {};
   const session = await getServerSession();
   let initialEcosystem: EcosystemId = "all";
 
@@ -17,12 +29,21 @@ export default async function TradePage() {
     }
   }
 
+  const requestedEcosystem = sp.ecosystem?.trim().toLowerCase() as
+    | EcosystemId
+    | undefined;
+  if (requestedEcosystem && VALID_ECOSYSTEMS.has(requestedEcosystem)) {
+    initialEcosystem = requestedEcosystem;
+  }
+
+  const initialTokenAddress = sp.token?.trim() || null;
   const initialHistory = await getAssetMarketHistory("SOL", "24H");
 
   return (
     <PageContainer className="gap-4">
       <MultiChainTradeTerminal
         initialEcosystem={initialEcosystem}
+        initialTokenAddress={initialTokenAddress}
         isAuthenticated={Boolean(session)}
       />
 

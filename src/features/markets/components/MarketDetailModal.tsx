@@ -1,7 +1,8 @@
 "use client";
 
 import { useQuery } from "@tanstack/react-query";
-import { Bookmark, BookmarkCheck, Check, Copy, X } from "lucide-react";
+import { ArrowRight, Bookmark, BookmarkCheck, Check, Copy, X } from "lucide-react";
+import Link from "next/link";
 import { useState } from "react";
 import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, GlassPanel } from "@/components/ui";
@@ -207,6 +208,15 @@ export function MarketDetailModal({
           </div>
 
           <div className="flex shrink-0 items-center gap-2">
+            {spot ? (
+              <Link
+                href={`/trade?ecosystem=${encodeURIComponent(spot.network)}&token=${encodeURIComponent(spot.address)}`}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-[#19e6a2]/45 bg-[#19e6a2]/16 px-3 py-1.5 text-xs font-semibold text-[#84fbe0] transition-colors hover:bg-[#19e6a2]/25"
+              >
+                <span>Trade in Spots</span>
+                <ArrowRight className="h-3.5 w-3.5" />
+              </Link>
+            ) : null}
             {isAuthenticated ? (
               <button
                 type="button"

@@ -117,6 +117,17 @@ export function stripRawQuote(
   };
 }
 
+function classifySolanaSimulationError(err: unknown): string {
+  const raw = JSON.stringify(err);
+  if (raw.includes("6001") || raw.includes("0x1771")) {
+    return "Swap simulation failed: slippage tolerance exceeded. Try increasing slippage or refreshing the quote.";
+  }
+  if (raw.includes("InsufficientFunds") || raw.includes('"Custom":1') || raw.includes("0x1")) {
+    return "Swap simulation failed: insufficient SOL or token balance for swap and fees.";
+  }
+  return `Transaction simulation failed: ${raw}`;
+}
+
 function readU64LE(data: Uint8Array, offset: number): bigint {
   const view = new DataView(data.buffer, data.byteOffset, data.byteLength);
   return view.getBigUint64(offset, true);
@@ -812,7 +823,7 @@ export async function prepareJupiterTrade(
       if (sim.value?.err) {
         return {
           ok: false,
-          error: `Transaction simulation failed: ${JSON.stringify(sim.value.err)}`,
+          error: classifySolanaSimulationError(sim.value.err),
         };
       }
     } catch (err) {

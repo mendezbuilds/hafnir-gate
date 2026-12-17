@@ -7,13 +7,14 @@ import {
   AlertCircle,
   ArrowDownUp,
   CheckCircle2,
+  Clock,
   ExternalLink,
   Loader2,
   RefreshCw,
   ShieldCheck,
   Wallet,
 } from "lucide-react";
-import { useMemo, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, Button, GlassPanel, Input } from "@/components/ui";
 import { useOptionalWalletModal } from "@/features/wallet/components/WalletModalContext";
@@ -21,12 +22,13 @@ import {
   isExecutionEligibleSpotAsset,
   type SpotAsset,
 } from "@/lib/market-engine";
-import type {
-  ConfirmedSolanaTradeResult,
-  PriorityPreset,
-  SolanaTradeQuoteResult,
-  TradeDirection,
-  TradingFeatureStatus,
+import {
+  WSOL_MINT,
+  type ConfirmedSolanaTradeResult,
+  type PriorityPreset,
+  type SolanaTradeQuoteResult,
+  type TradeDirection,
+  type TradingFeatureStatus,
 } from "@/lib/services/trading/types";
 
 interface JupiterSwapPanelProps {
@@ -39,6 +41,12 @@ interface JupiterSwapPanelProps {
   mode?: "default" | "terminal";
 }
 
+interface PendingTradeState {
+  tradeId: string;
+  txSignature: string;
+  message: string;
+}
+
 type SwapPhase =
   | "idle"
   | "quoting"
@@ -46,8 +54,17 @@ type SwapPhase =
   | "preparing"
   | "signing"
   | "confirming"
+  | "pending_confirmation"
   | "confirmed"
   | "failed";
+
+const QUOTE_TTL_MS = 30_000;
+const CONFIRM_MAX_RETRIES = 3;
+const CONFIRM_RETRY_DELAY_MS = 1500;
+
+function sleep(ms: number) {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 function decimalToBaseUnitsStr(amountStr: string, decimals: number): string | null {
   const trimmed = amountStr.trim();
@@ -93,14 +110,32 @@ export function JupiterSwapPanel({
   const [amountInput, setAmountInput] = useState(initialAmount);
   const [slippagePct, setSlippagePct] = useState(defaultSlippagePct);
   const [priority, setPriority] = useState<PriorityPreset>(defaultPriority);
+  const [trackedAssetAddress, setTrackedAssetAddress] = useState(asset.address);
+  const [autoQuoteEnabled, setAutoQuoteEnabled] = useState(false);
   const [phase, setPhase] = useState<SwapPhase>("idle");
   const [quote, setQuote] = useState<Omit<SolanaTradeQuoteResult, "rawQuote"> | null>(
     null,
   );
   const [confirmedTrade, setConfirmedTrade] =
     useState<ConfirmedSolanaTradeResult | null>(null);
+  const [pendingTrade, setPendingTrade] = useState<PendingTradeState | null>(
+    null,
+  );
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
+  const [nowMs, setNowMs] = useState(() => Date.now());
   const submittingRef = useRef(false);
+  const quoteSeqRef = useRef(0);
+  const autoQuoteTimerRef = useRef<ReturnType<typeof setTimeout> | null>(null);
+
+  if (trackedAssetAddress !== asset.address) {
+    setTrackedAssetAddress(asset.address);
+    setAutoQuoteEnabled(false);
+    setQuote(null);
+    setConfirmedTrade(null);
+    setPendingTrade(null);
+    setErrorMsg(null);
+    setPhase("idle");
+  }
 
   const clientFlagEnabled =
     process.env.NEXT_PUBLIC_SOLANA_TRADING_ENABLED?.trim().toLowerCase() ===
@@ -177,11 +212,41 @@ export function JupiterSwapPanel({
   const inputSymbol = direction === "buy" ? "SOL" : asset.symbol;
   const outputSymbol = direction === "buy" ? asset.symbol : "SOL";
 
+  const slippageNum = Number(slippagePct);
+  const isSlippageInvalid =
+    !Number.isFinite(slippageNum) || slippageNum < 0.1 || slippageNum > 50;
+
   const slippageBps = useMemo(() => {
     const pct = Number(slippagePct);
     if (!Number.isFinite(pct) || pct <= 0) return 100;
     return Math.min(5000, Math.max(10, Math.round(pct * 100)));
   }, [slippagePct]);
+
+  const parsedInputBaseUnits = useMemo(
+    () => decimalToBaseUnitsStr(amountInput, inputDecimals),
+    [amountInput, inputDecimals],
+  );
+
+  const isQuoteExpired = Boolean(
+    quote && nowMs - quote.quotedAt > QUOTE_TTL_MS,
+  );
+
+  useEffect(() => {
+    if (
+      !quote ||
+      phase === "preparing" ||
+      phase === "signing" ||
+      phase === "confirming" ||
+      phase === "pending_confirmation" ||
+      phase === "confirmed"
+    ) {
+      return;
+    }
+    const timer = setInterval(() => {
+      setNowMs(Date.now());
+    }, 2000);
+    return () => clearInterval(timer);
+  }, [quote, phase]);
 
   const parsedInputAmount = Number(amountInput);
   const estimatedNetworkFeeSol = quote
@@ -198,36 +263,17 @@ export function JupiterSwapPanel({
     parsedInputAmount > 0 &&
     availableBalance < requiredAmountForBalanceCheck;
 
-  const handleGetQuote = async () => {
+  const fetchQuote = async (
+    amountBaseUnits: string,
+    dir: TradeDirection,
+    slipBps: number,
+  ) => {
+    if (pendingTrade || submittingRef.current) return;
+    const seq = ++quoteSeqRef.current;
     setErrorMsg(null);
     setConfirmedTrade(null);
-
-    if (!isAuthenticated) {
-      setErrorMsg("Sign in to your HAFNIR account to request a trade quote.");
-      return;
-    }
-
-    if (!isEligible) {
-      setErrorMsg(
-        "Execution is unavailable for this token's current lifecycle stage.",
-      );
-      return;
-    }
-
-    const amountBaseUnits = decimalToBaseUnitsStr(amountInput, inputDecimals);
-    if (!amountBaseUnits) {
-      setErrorMsg(`Enter a valid positive ${inputSymbol} amount.`);
-      return;
-    }
-
-    if (isInsufficientBalance) {
-      setErrorMsg(
-        `Insufficient ${inputSymbol} balance (available: ${availableBalance?.toLocaleString("en-US", { maximumFractionDigits: 4 }) ?? "0"} ${inputSymbol}).`,
-      );
-      return;
-    }
-
     setPhase("quoting");
+
     try {
       const res = await fetch("/api/trade/quote", {
         method: "POST",
@@ -235,11 +281,12 @@ export function JupiterSwapPanel({
         body: JSON.stringify({
           network: "solana",
           tokenMint: asset.address,
-          direction,
+          direction: dir,
           amountBaseUnits,
-          slippageBps,
+          slippageBps: slipBps,
         }),
       });
+      if (seq !== quoteSeqRef.current) return;
       const json = (await res.json()) as {
         quote?: Omit<SolanaTradeQuoteResult, "rawQuote">;
         error?: string;
@@ -260,13 +307,110 @@ export function JupiterSwapPanel({
         );
         return;
       }
+      setNowMs(Date.now());
       setQuote(json.quote);
       setPhase("review");
     } catch {
+      if (seq !== quoteSeqRef.current) return;
       setQuote(null);
       setPhase("failed");
       setErrorMsg("Network error while requesting Jupiter quote.");
     }
+  };
+
+  useEffect(() => {
+    if (
+      asset.network !== "solana" ||
+      !autoQuoteEnabled ||
+      !isAuthenticated ||
+      !isEligible ||
+      !parsedInputBaseUnits ||
+      isSlippageInvalid ||
+      isInsufficientBalance ||
+      pendingTrade
+    ) {
+      return;
+    }
+    if (
+      phase === "preparing" ||
+      phase === "signing" ||
+      phase === "confirming" ||
+      phase === "pending_confirmation"
+    ) {
+      return;
+    }
+
+    const timer = setTimeout(() => {
+      if (submittingRef.current) return;
+      void fetchQuote(parsedInputBaseUnits, direction, slippageBps);
+    }, 350);
+    autoQuoteTimerRef.current = timer;
+
+    return () => {
+      clearTimeout(timer);
+      if (autoQuoteTimerRef.current === timer) {
+        autoQuoteTimerRef.current = null;
+      }
+    };
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [
+    asset.address,
+    asset.network,
+    autoQuoteEnabled,
+    isAuthenticated,
+    isEligible,
+    parsedInputBaseUnits,
+    direction,
+    slippageBps,
+    isSlippageInvalid,
+    isInsufficientBalance,
+    pendingTrade,
+  ]);
+
+  const handleGetQuote = async () => {
+    if (autoQuoteTimerRef.current) {
+      clearTimeout(autoQuoteTimerRef.current);
+      autoQuoteTimerRef.current = null;
+    }
+    setErrorMsg(null);
+    setConfirmedTrade(null);
+
+    if (pendingTrade) {
+      return;
+    }
+
+    if (!isAuthenticated) {
+      setErrorMsg("Sign in to your HAFNIR account to request a trade quote.");
+      return;
+    }
+
+    if (!isEligible) {
+      setErrorMsg(
+        "Execution is unavailable for this token's current lifecycle stage.",
+      );
+      return;
+    }
+
+    if (isSlippageInvalid) {
+      setErrorMsg("Slippage must be between 0.1% and 50%.");
+      return;
+    }
+
+    const amountBaseUnits = decimalToBaseUnitsStr(amountInput, inputDecimals);
+    if (!amountBaseUnits) {
+      setErrorMsg(`Enter a valid positive ${inputSymbol} amount.`);
+      return;
+    }
+
+    if (isInsufficientBalance) {
+      setErrorMsg(
+        `Insufficient ${inputSymbol} balance (available: ${availableBalance?.toLocaleString("en-US", { maximumFractionDigits: 4 }) ?? "0"} ${inputSymbol}).`,
+      );
+      return;
+    }
+
+    setAutoQuoteEnabled(true);
+    await fetchQuote(amountBaseUnits, direction, slippageBps);
   };
 
   const reportFailure = async (tradeId: string, reason: string, txSignature?: string) => {
@@ -281,8 +425,138 @@ export function JupiterSwapPanel({
     }
   };
 
+  const invalidatePostTradeQueries = () => {
+    void queryClient.invalidateQueries({ queryKey: ["solana-wallet-balances"] });
+    void queryClient.invalidateQueries({ queryKey: ["trade-markets"] });
+    void queryClient.invalidateQueries({ queryKey: ["assets-trenches-solana"] });
+    void queryClient.invalidateQueries({ queryKey: ["portfolio"] });
+    void queryClient.invalidateQueries({ queryKey: ["trader-overview"] });
+    void queryClient.invalidateQueries({ queryKey: ["trader-history"] });
+  };
+
+  const confirmWithRetry = async (
+    tradeId: string,
+    txSignature: string,
+  ): Promise<
+    | { ok: true; trade: ConfirmedSolanaTradeResult }
+    | { ok: false; pending: boolean; error: string }
+  > => {
+    for (let attempt = 0; attempt < CONFIRM_MAX_RETRIES; attempt++) {
+      try {
+        const confirmRes = await fetch("/api/trade/confirm", {
+          method: "POST",
+          headers: { "content-type": "application/json" },
+          body: JSON.stringify({
+            tradeId,
+            txSignature,
+          }),
+        });
+        const confirmJson = (await confirmRes.json()) as {
+          trade?: ConfirmedSolanaTradeResult;
+          retryable?: boolean;
+          error?: string;
+        };
+
+        if (confirmRes.ok && confirmJson.trade) {
+          return { ok: true, trade: confirmJson.trade };
+        }
+
+        if (confirmRes.status === 409 && confirmJson.retryable) {
+          if (attempt < CONFIRM_MAX_RETRIES - 1) {
+            await sleep(CONFIRM_RETRY_DELAY_MS);
+            continue;
+          }
+          return {
+            ok: false,
+            pending: true,
+            error:
+              confirmJson.error ??
+              "Transaction is still pending confirmation on Solana.",
+          };
+        }
+
+        if (confirmRes.status >= 500) {
+          if (attempt < CONFIRM_MAX_RETRIES - 1) {
+            await sleep(CONFIRM_RETRY_DELAY_MS);
+            continue;
+          }
+          return {
+            ok: false,
+            pending: true,
+            error:
+              "Temporary server error while confirming transaction. Retry confirmation safely without resending.",
+          };
+        }
+
+        return {
+          ok: false,
+          pending: false,
+          error:
+            confirmJson.error ??
+            "Swap submitted, but on-chain confirmation or fee reconciliation failed.",
+        };
+      } catch {
+        if (attempt < CONFIRM_MAX_RETRIES - 1) {
+          await sleep(CONFIRM_RETRY_DELAY_MS);
+          continue;
+        }
+        return {
+          ok: false,
+          pending: true,
+          error:
+            "Network error while confirming transaction. Retry confirmation safely.",
+        };
+      }
+    }
+
+    return {
+      ok: false,
+      pending: true,
+      error: "Transaction is still pending confirmation on Solana.",
+    };
+  };
+
+  const handleRetryConfirmation = async () => {
+    if (!pendingTrade || submittingRef.current) return;
+    submittingRef.current = true;
+    setErrorMsg(null);
+    setPhase("confirming");
+
+    try {
+      const outcome = await confirmWithRetry(
+        pendingTrade.tradeId,
+        pendingTrade.txSignature,
+      );
+      if (outcome.ok) {
+        setPendingTrade(null);
+        setConfirmedTrade(outcome.trade);
+        setPhase("confirmed");
+        invalidatePostTradeQueries();
+        return;
+      }
+      if (outcome.pending) {
+        setPendingTrade({
+          ...pendingTrade,
+          message: outcome.error,
+        });
+        setPhase("pending_confirmation");
+        return;
+      }
+      await reportFailure(
+        pendingTrade.tradeId,
+        outcome.error,
+        pendingTrade.txSignature,
+      );
+      setPendingTrade(null);
+      setPhase("failed");
+      setErrorMsg(outcome.error);
+    } finally {
+      submittingRef.current = false;
+    }
+  };
+
   const handleExecuteTrade = async () => {
-    if (submittingRef.current) return;
+    if (submittingRef.current || pendingTrade) return;
     setErrorMsg(null);
 
     if (!executionEnabled) {
@@ -295,6 +569,16 @@ export function JupiterSwapPanel({
 
     if (!connected || !publicKey) {
       openWalletModal({ mode: "link" });
+      return;
+    }
+
+    if (isSlippageInvalid) {
+      setErrorMsg("Slippage must be between 0.1% and 50%.");
+      return;
+    }
+
+    if (!quote || isQuoteExpired) {
+      setErrorMsg("Quote expired. Refresh quote before executing.");
       return;
     }
 
@@ -361,7 +645,10 @@ export function JupiterSwapPanel({
       }
 
       activeTradeId = prepJson.tradeId;
-      if (prepJson.quote) setQuote(prepJson.quote);
+      if (prepJson.quote) {
+        setNowMs(Date.now());
+        setQuote(prepJson.quote);
+      }
 
       setPhase("signing");
       const rawBytes = Uint8Array.from(
@@ -391,44 +678,57 @@ export function JupiterSwapPanel({
       const txBlockhash = tx.message.recentBlockhash;
       const lastValidHeight = BigInt(prepJson.lastValidBlockHeight);
 
-      await connection.confirmTransaction(
-        {
-          signature,
-          blockhash: txBlockhash,
-          lastValidBlockHeight: lastValidHeight,
-        },
-        "confirmed",
-      );
+      try {
+        await connection.confirmTransaction(
+          {
+            signature,
+            blockhash: txBlockhash,
+            lastValidBlockHeight: lastValidHeight,
+          },
+          "confirmed",
+        );
+      } catch (confirmErr) {
+        // RPC confirmation can time out even when the tx landed or is still pending;
+        // verify with /api/trade/confirm before ever marking as failed.
+        const fallbackOutcome = await confirmWithRetry(activeTradeId, signature);
+        if (fallbackOutcome.ok) {
+          setConfirmedTrade(fallbackOutcome.trade);
+          setPhase("confirmed");
+          invalidatePostTradeQueries();
+          return;
+        }
+        if (fallbackOutcome.pending) {
+          setPendingTrade({
+            tradeId: activeTradeId,
+            txSignature: signature,
+            message: fallbackOutcome.error,
+          });
+          setPhase("pending_confirmation");
+          return;
+        }
+        throw confirmErr;
+      }
 
-      const confirmRes = await fetch("/api/trade/confirm", {
-        method: "POST",
-        headers: { "content-type": "application/json" },
-        body: JSON.stringify({
+      const outcome = await confirmWithRetry(activeTradeId, signature);
+      if (outcome.ok) {
+        setConfirmedTrade(outcome.trade);
+        setPhase("confirmed");
+        invalidatePostTradeQueries();
+        return;
+      }
+      if (outcome.pending) {
+        setPendingTrade({
           tradeId: activeTradeId,
           txSignature: signature,
-        }),
-      });
-      const confirmJson = (await confirmRes.json()) as {
-        trade?: ConfirmedSolanaTradeResult;
-        error?: string;
-      };
-
-      if (!confirmRes.ok || !confirmJson.trade) {
-        setPhase("failed");
-        setErrorMsg(
-          confirmJson.error ??
-            "Swap submitted, but on-chain confirmation or fee reconciliation failed.",
-        );
+          message: outcome.error,
+        });
+        setPhase("pending_confirmation");
         return;
       }
 
-      setConfirmedTrade(confirmJson.trade);
-      setPhase("confirmed");
-
-      // Refresh balances and market data
-      void queryClient.invalidateQueries({ queryKey: ["trade-markets"] });
-      void queryClient.invalidateQueries({ queryKey: ["assets-trenches-solana"] });
-      void queryClient.invalidateQueries({ queryKey: ["portfolio"] });
+      await reportFailure(activeTradeId, outcome.error, signature);
+      setPhase("failed");
+      setErrorMsg(outcome.error);
     } catch (err) {
       const rawMsg =
         err instanceof Error
@@ -548,8 +848,9 @@ export function JupiterSwapPanel({
             className="text-base md:text-xs"
           />
           <div className="mt-1.5 flex flex-wrap items-center gap-1">
-            {direction === "buy"
-              ? ["0.1", "0.5", "1", "5"].map((preset) => (
+            {direction === "buy" ? (
+              <>
+                {["0.1", "0.5", "1", "5"].map((preset) => (
                   <button
                     key={`buy-preset-${preset}`}
                     type="button"
@@ -566,8 +867,30 @@ export function JupiterSwapPanel({
                   >
                     {preset} SOL
                   </button>
-                ))
-              : ([25, 50, 75, 100] as const).map((pct) => {
+                ))}
+                <button
+                  key="buy-preset-max"
+                  type="button"
+                  disabled={
+                    !connected ||
+                    availableBalance === null ||
+                    availableBalance <= 0.002
+                  }
+                  onClick={() => {
+                    if (availableBalance === null || availableBalance <= 0.002) {
+                      return;
+                    }
+                    const maxSol = Math.max(0, availableBalance - 0.002);
+                    setAmountInput(Number(maxSol.toFixed(4)).toString());
+                    setQuote(null);
+                    setPhase("idle");
+                  }}
+                  className="min-h-[28px] rounded-lg border border-white/[0.08] bg-white/[0.02] px-2 py-1 font-mono text-[10px] text-[#8fa3ae] transition-colors hover:border-[#19e6a2]/35 hover:text-[#84fbe0] disabled:opacity-40 cursor-pointer disabled:cursor-not-allowed"
+                >
+                  Max
+                </button>
+              </>
+            ) : ([25, 50, 75, 100] as const).map((pct) => {
                   const canUsePct =
                     connected && availableBalance !== null && availableBalance > 0;
                   return (
@@ -613,19 +936,17 @@ export function JupiterSwapPanel({
                 {s}%
               </button>
             ))}
-            {mode === "terminal" ? (
-              <div className="flex items-center rounded-lg border border-white/[0.08] bg-white/[0.02] px-1.5 py-1">
-                <input
-                  type="text"
-                  inputMode="decimal"
-                  aria-label="Custom slippage percent"
-                  value={slippagePct}
-                  onChange={(e) => setSlippagePct(e.target.value)}
-                  className="w-9 bg-transparent text-right font-mono text-[11px] text-[#f4f8fa] outline-none"
-                />
-                <span className="ml-0.5 font-mono text-[10px] text-[#5e727e]">%</span>
-              </div>
-            ) : null}
+            <div className="flex items-center rounded-lg border border-white/[0.08] bg-white/[0.02] px-1.5 py-1">
+              <input
+                type="text"
+                inputMode="decimal"
+                aria-label="Custom slippage percent"
+                value={slippagePct}
+                onChange={(e) => setSlippagePct(e.target.value)}
+                className="w-9 bg-transparent text-right font-mono text-[11px] text-[#f4f8fa] outline-none"
+              />
+              <span className="ml-0.5 font-mono text-[10px] text-[#5e727e]">%</span>
+            </div>
             {(["standard", "fast", "turbo"] as const).map((p) => (
               <button
                 key={p}
@@ -685,7 +1006,13 @@ export function JupiterSwapPanel({
           <div className="flex items-center justify-between">
             <span className="text-[#8fa3ae]">HAFNIR Platform Fee (1%)</span>
             <span className="font-mono text-[#84fbe0]">
-              {formatBaseUnits(quote.hafnirFeeAmount, 9)} {quote.feeAsset}
+              {formatBaseUnits(
+                quote.hafnirFeeAmount,
+                quote.feeMint && quote.feeMint !== WSOL_MINT
+                  ? asset.decimals
+                  : 9,
+              )}{" "}
+              {quote.feeAsset}
             </span>
           </div>
           <div className="flex items-center justify-between">
@@ -717,6 +1044,68 @@ export function JupiterSwapPanel({
                 : "1.00%"}
             </span>
           </div>
+        </div>
+      ) : null}
+
+      {isSlippageInvalid ? (
+        <div
+          role="status"
+          className="flex items-start gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+        >
+          <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-amber-400" />
+          <span>Slippage must be between 0.1% and 50%.</span>
+        </div>
+      ) : null}
+
+      {isQuoteExpired && !pendingTrade && !confirmedTrade ? (
+        <div
+          role="status"
+          className="flex items-center justify-between gap-2 rounded-xl border border-amber-400/30 bg-amber-500/10 px-3 py-2 text-xs text-amber-200"
+        >
+          <div className="flex items-center gap-2">
+            <Clock className="h-4 w-4 shrink-0 text-amber-400" />
+            <span>Quote expired. Refresh quote before executing.</span>
+          </div>
+          <button
+            type="button"
+            onClick={handleGetQuote}
+            className="rounded-md border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 font-mono text-[10px] font-semibold text-amber-100 hover:bg-amber-500/25 cursor-pointer"
+          >
+            Refresh
+          </button>
+        </div>
+      ) : null}
+
+      {pendingTrade ? (
+        <div
+          role="status"
+          className="flex flex-col gap-2 rounded-xl border border-amber-400/35 bg-amber-500/10 px-3 py-2.5 text-xs text-amber-200"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2 font-semibold">
+              <Clock className="h-4 w-4 shrink-0 text-amber-300" />
+              <span>Transaction Pending Confirmation</span>
+            </div>
+            <Button
+              type="button"
+              variant="glass"
+              size="sm"
+              onClick={handleRetryConfirmation}
+              disabled={phase === "confirming"}
+            >
+              {phase === "confirming" ? "Checking…" : "Retry Confirmation"}
+            </Button>
+          </div>
+          <p className="text-[11px] text-amber-100/90">{pendingTrade.message}</p>
+          <a
+            href={`https://solscan.io/tx/${encodeURIComponent(pendingTrade.txSignature)}`}
+            target="_blank"
+            rel="noreferrer"
+            className="inline-flex items-center gap-1 font-mono text-[11px] underline"
+          >
+            View on Solscan ({pendingTrade.txSignature.slice(0, 12)}…)
+            <ExternalLink className="h-3 w-3" />
+          </a>
         </div>
       ) : null}
 
@@ -771,7 +1160,14 @@ export function JupiterSwapPanel({
           size="md"
           className="w-full"
           onClick={handleGetQuote}
-          disabled={phase === "quoting" || phase === "preparing" || phase === "signing" || phase === "confirming"}
+          disabled={
+            Boolean(pendingTrade) ||
+            isSlippageInvalid ||
+            phase === "quoting" ||
+            phase === "preparing" ||
+            phase === "signing" ||
+            phase === "confirming"
+          }
         >
           {phase === "quoting" ? (
             <>
@@ -804,6 +1200,9 @@ export function JupiterSwapPanel({
             disabled={
               !executionEnabled ||
               !quote ||
+              isQuoteExpired ||
+              isSlippageInvalid ||
+              Boolean(pendingTrade) ||
               isInsufficientBalance ||
               phase === "preparing" ||
               phase === "signing" ||

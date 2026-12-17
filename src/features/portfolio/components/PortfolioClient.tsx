@@ -40,10 +40,14 @@ export function PortfolioClient({
     return true;
   });
 
+  const filteredTokenHoldings =
+    activeNetwork === "robinhood" ? [] : (portfolio.tokenHoldings ?? []);
+
   const scopedUsd =
     activeNetwork === "all"
       ? portfolio.totalUsdValue
-      : filteredWallets.reduce((sum, w) => sum + (w.usdValue ?? 0), 0);
+      : filteredWallets.reduce((sum, w) => sum + (w.usdValue ?? 0), 0) +
+        filteredTokenHoldings.reduce((sum, t) => sum + (t.usdValue ?? 0), 0);
 
   const totalUsdLabel = hideBalances
     ? "••••••"
@@ -315,6 +319,134 @@ export function PortfolioClient({
               </>
             )}
           </GlassPanel>
+
+          {/* Solana Spot Token Holdings */}
+          {filteredTokenHoldings.length > 0 ? (
+            <GlassPanel padding="none" className="overflow-hidden">
+              <div className="flex items-center justify-between gap-3 border-b border-white/[0.07] px-5 py-4">
+                <div className="flex items-center gap-2.5">
+                  <Layers className="h-4 w-4 text-[#19e6a2]" />
+                  <h3 className="text-sm font-semibold text-[#f4f8fa]">
+                    Solana Spot Token Holdings
+                  </h3>
+                </div>
+                <span className="font-mono text-xs text-[#5e727e]">
+                  {filteredTokenHoldings.length} tokens
+                </span>
+              </div>
+
+              {/* Mobile Token Cards (< md) */}
+              <div className="flex flex-col divide-y divide-white/[0.06] md:hidden">
+                {filteredTokenHoldings.map((t) => (
+                  <div
+                    key={`m-tok-${t.walletAddress}-${t.mint}`}
+                    className="flex flex-col gap-2 p-4"
+                  >
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="flex min-w-0 items-center gap-2.5">
+                        <TokenImage src={t.logoUrl} alt={t.symbol} size="sm" />
+                        <div className="min-w-0">
+                          <p className="truncate text-sm font-semibold text-[#f4f8fa]">
+                            {t.symbol}
+                          </p>
+                          <p className="truncate text-[11px] text-[#5e727e]">
+                            {t.name}
+                          </p>
+                        </div>
+                      </div>
+                      <div className="shrink-0 text-right font-mono tabular-nums">
+                        <p className="text-sm font-semibold text-[#f4f8fa]">
+                          {hideBalances ? "••••" : `${t.balanceFormatted} ${t.symbol}`}
+                        </p>
+                        <p className="text-[11px] text-[#96aab6]">
+                          {hideBalances
+                            ? "••••"
+                            : t.usdValue !== null
+                              ? `$${t.usdValue.toLocaleString("en-US", {
+                                  minimumFractionDigits: 2,
+                                  maximumFractionDigits: 2,
+                                })}`
+                              : "—"}
+                        </p>
+                      </div>
+                    </div>
+                    <div className="flex items-center justify-between text-[11px]">
+                      <span className="font-mono text-[#5e727e]">
+                        {shortenAddress(t.walletAddress)}
+                      </span>
+                      <Link
+                        href={`/trade?ecosystem=solana&token=${encodeURIComponent(t.mint)}`}
+                        className="font-semibold text-[#84fbe0] hover:underline"
+                      >
+                        Trade →
+                      </Link>
+                    </div>
+                  </div>
+                ))}
+              </div>
+
+              {/* Desktop Token Table (md+) */}
+              <div className="hidden overflow-x-auto md:block">
+                <table className="w-full text-left text-xs">
+                  <thead>
+                    <tr className="border-b border-white/[0.07] font-mono text-[10px] uppercase tracking-[0.14em] text-[#5e727e]">
+                      <th className="px-5 py-3">Token</th>
+                      <th className="px-5 py-3">Wallet</th>
+                      <th className="px-5 py-3 text-right">Balance</th>
+                      <th className="px-5 py-3 text-right">USD Value</th>
+                      <th className="px-5 py-3 text-right">Action</th>
+                    </tr>
+                  </thead>
+                  <tbody className="divide-y divide-white/[0.05]">
+                    {filteredTokenHoldings.map((t) => (
+                      <tr
+                        key={`d-tok-${t.walletAddress}-${t.mint}`}
+                        className="transition-colors hover:bg-white/[0.025]"
+                      >
+                        <td className="px-5 py-3.5">
+                          <div className="flex items-center gap-3">
+                            <TokenImage src={t.logoUrl} alt={t.symbol} size="sm" />
+                            <div>
+                              <p className="text-sm font-semibold text-[#f4f8fa]">
+                                {t.symbol}
+                              </p>
+                              <p className="text-[11px] text-[#5e727e]">
+                                {t.name}
+                              </p>
+                            </div>
+                          </div>
+                        </td>
+                        <td className="px-5 py-3.5 font-mono text-[#96aab6]">
+                          {shortenAddress(t.walletAddress)}
+                        </td>
+                        <td className="px-5 py-3.5 text-right font-mono font-semibold text-[#f4f8fa] tabular-nums">
+                          {hideBalances ? "••••" : `${t.balanceFormatted} ${t.symbol}`}
+                        </td>
+                        <td className="px-5 py-3.5 text-right font-mono text-[#96aab6] tabular-nums">
+                          {hideBalances
+                            ? "••••"
+                            : t.usdValue !== null
+                              ? `$${t.usdValue.toLocaleString("en-US", {
+                                  minimumFractionDigits: 2,
+                                  maximumFractionDigits: 2,
+                                })}`
+                              : "—"}
+                        </td>
+                        <td className="px-5 py-3.5 text-right">
+                          <Link
+                            href={`/trade?ecosystem=solana&token=${encodeURIComponent(t.mint)}`}
+                            className="inline-flex items-center gap-1 rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/12 px-2.5 py-1 font-semibold text-[#84fbe0] hover:bg-[#19e6a2]/22"
+                          >
+                            Trade
+                          </Link>
+                        </td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </GlassPanel>
+          ) : null}
         </>
       )}
     </PageContainer>

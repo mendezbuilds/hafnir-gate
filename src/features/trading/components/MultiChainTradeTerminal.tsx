@@ -26,6 +26,7 @@ interface DiscoverResponse {
 
 interface MultiChainTradeTerminalProps {
   initialEcosystem: EcosystemId;
+  initialTokenAddress?: string | null;
   isAuthenticated: boolean;
 }
 
@@ -49,6 +50,7 @@ function formatCompactUsd(v: number | null | undefined): string {
 
 export function MultiChainTradeTerminal({
   initialEcosystem,
+  initialTokenAddress = null,
   isAuthenticated,
 }: MultiChainTradeTerminalProps) {
   const {
@@ -97,8 +99,52 @@ export function MultiChainTradeTerminal({
     );
   }, [data?.spotAssets, pairSearch]);
 
+  const normalizedInitialToken = initialTokenAddress?.trim().toLowerCase() ?? null;
+  const matchedInCatalog = useMemo(() => {
+    if (!normalizedInitialToken) return null;
+    return (
+      (data?.spotAssets ?? []).find(
+        (a) =>
+          a.address.toLowerCase() === normalizedInitialToken ||
+          a.addressNormalized.toLowerCase() === normalizedInitialToken,
+      ) ?? null
+    );
+  }, [data?.spotAssets, normalizedInitialToken]);
+
+  const { data: deepLinkedData } = useQuery<DiscoverResponse>({
+    queryKey: ["trade-market-deeplink", ecosystem, initialTokenAddress],
+    queryFn: async () => {
+      const res = await fetch(
+        `/api/markets/discover?ecosystem=${encodeURIComponent(ecosystem)}&kind=spot&q=${encodeURIComponent(initialTokenAddress!)}&limit=10`,
+      );
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return (await res.json()) as DiscoverResponse;
+    },
+    enabled:
+      swapSupported &&
+      Boolean(normalizedInitialToken) &&
+      !isLoading &&
+      !matchedInCatalog &&
+      !selected,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
+
+  const deepLinkedAsset = useMemo(() => {
+    if (!normalizedInitialToken) return null;
+    return (
+      (deepLinkedData?.spotAssets ?? []).find(
+        (a) =>
+          a.address.toLowerCase() === normalizedInitialToken ||
+          a.addressNormalized.toLowerCase() === normalizedInitialToken,
+      ) ?? null
+    );
+  }, [deepLinkedData?.spotAssets, normalizedInitialToken]);
+
   const activeInstrument =
     (selected?.ecosystem === ecosystem ? selected.instrument : null) ??
+    matchedInCatalog ??
+    deepLinkedAsset ??
     spotList[0] ??
     null;
 
