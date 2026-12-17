@@ -1123,7 +1123,7 @@ export async function listGraduatedRefreshCandidates(options?: {
 }): Promise<MarketAssetRow[]> {
   const db = getDb();
   const network = options?.network ?? "solana";
-  const limit = Math.max(1, Math.min(options?.limit ?? 120, 200));
+  const limit = Math.max(1, Math.min(options?.limit ?? 250, 300));
   const recentCutoff = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
 
   return db
@@ -1233,6 +1233,61 @@ export interface GraduatedMarketMetricsUpdate {
  * Preserves freshness ordering (`observedAt >= lastMarketDataUpdatedAt`) and
  * never substitutes FDV for marketCapUsd.
  */
+export async function upsertDexTransactionSnapshots(
+  entries: Array<{
+    addressNormalized: string;
+    buys24h?: number | null;
+    sells24h?: number | null;
+    observedAt: Date;
+  }>,
+): Promise<void> {
+  if (!process.env.DATABASE_URL || entries.length === 0) return;
+  const deduped = new Map<
+    string,
+    { addressNormalized: string; buys: number; sells: number; observedAt: Date }
+  >();
+  for (const e of entries) {
+    if (!e.addressNormalized) continue;
+    const hasBuys =
+      e.buys24h !== null &&
+      e.buys24h !== undefined &&
+      Number.isFinite(e.buys24h);
+    const hasSells =
+      e.sells24h !== null &&
+      e.sells24h !== undefined &&
+      Number.isFinite(e.sells24h);
+    if (!hasBuys && !hasSells) continue;
+    deduped.set(e.addressNormalized, {
+      addressNormalized: e.addressNormalized,
+      buys: Math.max(0, Math.trunc(e.buys24h ?? 0)),
+      sells: Math.max(0, Math.trunc(e.sells24h ?? 0)),
+      observedAt: e.observedAt,
+    });
+  }
+  if (deduped.size === 0) return;
+
+  try {
+    const db = getDb();
+    const snapValues = sql.join(
+      Array.from(deduped.values()).map((e) => {
+        const eventId = `dex_txns_24h:solana:${e.addressNormalized}`;
+        const source = `dex_txns_24h:${e.addressNormalized}:${e.buys}:${e.sells}`;
+        return sql`(${eventId}::text, ${eventId}::text, 'solana'::text, ${source}::text, ${e.observedAt.toISOString()}::timestamp)`;
+      }),
+      sql`, `,
+    );
+    await db.execute(sql`
+      INSERT INTO ingestion_event (id, event_key, network, source, event_timestamp)
+      VALUES ${snapValues}
+      ON CONFLICT (event_key) DO UPDATE SET
+        source = EXCLUDED.source,
+        event_timestamp = EXCLUDED.event_timestamp
+    `);
+  } catch {
+    // Non-fatal: market_asset metrics are preserved
+  }
+}
+
 export async function batchUpdateGraduatedMarketMetrics(
   network: CatalogNetwork,
   entries: GraduatedMarketMetricsUpdate[],
@@ -1324,34 +1379,7 @@ export async function batchUpdateGraduatedMarketMetrics(
   const rowCount = (result as { rowCount?: number } | null)?.rowCount;
 
   if (network === "solana") {
-    const txnSnapshots = uniqueEntries.filter(
-      (e) =>
-        (e.buys24h !== null && e.buys24h !== undefined && Number.isFinite(e.buys24h)) ||
-        (e.sells24h !== null && e.sells24h !== undefined && Number.isFinite(e.sells24h)),
-    );
-    if (txnSnapshots.length > 0) {
-      try {
-        const snapValues = sql.join(
-          txnSnapshots.map((e) => {
-            const buys = Math.max(0, Math.trunc(e.buys24h ?? 0));
-            const sells = Math.max(0, Math.trunc(e.sells24h ?? 0));
-            const eventId = `dex_txns_24h:solana:${e.addressNormalized}`;
-            const source = `dex_txns_24h:${e.addressNormalized}:${buys}:${sells}`;
-            return sql`(${eventId}::text, ${eventId}::text, 'solana'::text, ${source}::text, ${e.observedAt.toISOString()}::timestamp)`;
-          }),
-          sql`, `,
-        );
-        await db.execute(sql`
-          INSERT INTO ingestion_event (id, event_key, network, source, event_timestamp)
-          VALUES ${snapValues}
-          ON CONFLICT (event_key) DO UPDATE SET
-            source = EXCLUDED.source,
-            event_timestamp = EXCLUDED.event_timestamp
-        `);
-      } catch {
-        // Non-fatal: market_asset metrics were already persisted above
-      }
-    }
+    await upsertDexTransactionSnapshots(uniqueEntries);
   }
 
   return typeof rowCount === "number" ? rowCount : uniqueEntries.length;

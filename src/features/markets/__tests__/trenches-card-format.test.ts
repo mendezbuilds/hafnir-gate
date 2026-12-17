@@ -36,11 +36,11 @@ describe("trenches-card-format", () => {
     expect(formatSignedPct(-12.34)).toBe("-12.3%");
   });
 
-  it("formats unavailable buy/sell counts as 0 and preserves valid counts", () => {
-    expect(formatCount(null)).toBe("0");
-    expect(formatCount(undefined)).toBe("0");
-    expect(formatCount(Number.NaN)).toBe("0");
-    expect(formatCount(Number.NEGATIVE_INFINITY)).toBe("0");
+  it("formats unavailable buy/sell counts as — while preserving genuine zero and valid counts", () => {
+    expect(formatCount(null)).toBe("—");
+    expect(formatCount(undefined)).toBe("—");
+    expect(formatCount(Number.NaN)).toBe("—");
+    expect(formatCount(Number.NEGATIVE_INFINITY)).toBe("—");
     expect(formatCount(0)).toBe("0");
     expect(formatCount(1234)).toBe("1,234");
   });

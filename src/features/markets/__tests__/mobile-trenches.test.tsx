@@ -425,9 +425,8 @@ describe("Mobile Trenches Redesign", () => {
     expect(within(metricsRow).getByText("LIQ")).toBeInTheDocument();
     expect(within(metricsRow).getByText("CURVE")).toBeInTheDocument();
     expect(within(metricsRow).getAllByText("$0.00")).toHaveLength(2);
-    expect(within(card).getAllByText("0")).toHaveLength(2);
-    // Bonding curve progress remains unchanged (— when missing)
-    expect(within(metricsRow).getByText("—")).toBeInTheDocument();
+    // Unavailable buys/sells and bonding curve progress render — (never fake 0 counts)
+    expect(within(card).getAllByText("—")).toHaveLength(3);
     expect(
       within(card).queryByText(/MintMissingMetrics111/),
     ).not.toBeInTheDocument();

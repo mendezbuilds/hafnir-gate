@@ -779,7 +779,7 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
     expect(within(firstBondCard).getByText("BUYS")).toBeInTheDocument();
     expect(within(firstBondCard).getByText("SELLS")).toBeInTheDocument();
     expect(within(firstBondCard).getByText("AGE")).toBeInTheDocument();
-    expect(within(firstBondCard).getAllByText("0").length).toBeGreaterThanOrEqual(2);
+    expect(within(firstBondCard).getAllByText("—").length).toBeGreaterThanOrEqual(2);
     expect(within(firstBondCard).queryByText(/Pump\.fun/i)).not.toBeInTheDocument();
     expect(within(firstBondCard).queryByText(/Bonding Curve/i)).not.toBeInTheDocument();
     expect(within(firstBondCard).queryByText(/Discovered/i)).not.toBeInTheDocument();

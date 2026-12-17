@@ -50,6 +50,7 @@ import {
   recordIngestionEvent,
   recordPersistentTradeMetrics,
   recordPumpFunCurveAttemptFailures,
+  upsertDexTransactionSnapshots,
   upsertMarketAsset,
   upsertMarketPool,
   type AssetOrigin,
@@ -112,6 +113,28 @@ export function computePumpFunCurveBackoffMs(failureCount: number): number {
     MAX_FAILURE_BACKOFF_MS,
     BASE_FAILURE_BACKOFF_MS * Math.pow(2, Math.min(failureCount - 1, 6)),
   );
+}
+
+function isGeckoTerminalEpochFloor(ms: number): boolean {
+  return (
+    ms >= Date.UTC(2026, 3, 30, 21, 55, 0) &&
+    ms <= Date.UTC(2026, 4, 1, 1, 0, 0)
+  );
+}
+
+function resolveVerifiedPoolCreatedAt(
+  createdAtMs: number | null | undefined,
+): Date | null {
+  if (
+    createdAtMs === null ||
+    createdAtMs === undefined ||
+    !Number.isFinite(createdAtMs) ||
+    createdAtMs <= 0 ||
+    isGeckoTerminalEpochFloor(createdAtMs)
+  ) {
+    return null;
+  }
+  return new Date(createdAtMs);
 }
 
 function toTimestampMs(value: Date | string | number | null | undefined): number | null {
@@ -545,6 +568,42 @@ async function executePoolsMultiRefresh(params: {
   }
 
   if (updates.length === 0) return 0;
+
+  if (network === "solana" && !allowBondingCurveDex) {
+    const missingMcapAddrs = updates
+      .filter((u) => u.marketCapUsd === null)
+      .map((u) => u.addressNormalized)
+      .slice(0, MAX_POOLS_MULTI_BATCH_SIZE);
+    if (missingMcapAddrs.length > 0 && typeof fetchSolanaTokenActivityBatch === "function") {
+      try {
+        const dsActivity = await fetchSolanaTokenActivityBatch(
+          missingMcapAddrs,
+          { nowMs: effectiveNowMs },
+        );
+        for (const u of updates) {
+          const snap = dsActivity.get(u.addressNormalized);
+          if (!snap) continue;
+          if (
+            u.marketCapUsd === null &&
+            snap.marketCapUsd !== null &&
+            Number.isFinite(snap.marketCapUsd) &&
+            snap.marketCapUsd > 0
+          ) {
+            u.marketCapUsd = snap.marketCapUsd;
+          }
+          if (u.buys24h === null && snap.buys24h !== null) {
+            u.buys24h = snap.buys24h;
+          }
+          if (u.sells24h === null && snap.sells24h !== null) {
+            u.sells24h = snap.sells24h;
+          }
+        }
+      } catch {
+        // Non-fatal: continue with GeckoTerminal metrics
+      }
+    }
+  }
+
   if (typeof batchUpdateGraduatedMarketMetrics !== "function") return 0;
 
   return await batchUpdateGraduatedMarketMetrics(network, updates);
@@ -586,7 +645,7 @@ export async function refreshGraduatedMarketsBatch(options?: {
       }
       const candidates = await listGraduatedRefreshCandidates({
         network,
-        limit: 120,
+        limit: 250,
       });
       return await executePoolsMultiRefresh({
         network,
@@ -1644,12 +1703,23 @@ async function persistDiscoveredSpotAssets(
       authoritativeGraduation: authoritativeGraduated || isCurveDex,
       primaryPoolAddress: spot.primaryPoolAddress,
       providerSource: resolvedProvider,
-      tokenCreatedAt:
-        spot.createdAt && Number.isFinite(spot.createdAt) && spot.createdAt > 0
-          ? new Date(spot.createdAt)
-          : null,
+      tokenCreatedAt: resolveVerifiedPoolCreatedAt(spot.createdAt),
       observedAt: spotObservedAt,
     });
+    if (
+      network === "solana" &&
+      (spot.buys24h != null || spot.sells24h != null) &&
+      typeof upsertDexTransactionSnapshots === "function"
+    ) {
+      await upsertDexTransactionSnapshots([
+        {
+          addressNormalized: spot.address,
+          buys24h: spot.buys24h ?? null,
+          sells24h: spot.sells24h ?? null,
+          observedAt: spotObservedAt ?? new Date(),
+        },
+      ]);
+    }
     syncedAssets += 1;
 
     if (spot.primaryPoolAddress) {
@@ -1835,14 +1905,22 @@ export async function discoverMultiDexGraduatedPoolsBatch(options?: {
           authoritativeGraduation: true,
           primaryPoolAddress: primary.primaryPoolAddress,
           providerSource: providerName,
-          tokenCreatedAt:
-            primary.createdAt &&
-            Number.isFinite(primary.createdAt) &&
-            primary.createdAt > 0
-              ? new Date(primary.createdAt)
-              : null,
+          tokenCreatedAt: resolveVerifiedPoolCreatedAt(primary.createdAt),
           observedAt,
         });
+        if (
+          (primary.buys24h != null || primary.sells24h != null) &&
+          typeof upsertDexTransactionSnapshots === "function"
+        ) {
+          await upsertDexTransactionSnapshots([
+            {
+              addressNormalized: primary.address,
+              buys24h: primary.buys24h ?? null,
+              sells24h: primary.sells24h ?? null,
+              observedAt,
+            },
+          ]);
+        }
         if (
           primary.buys24h != null ||
           primary.sells24h != null ||
