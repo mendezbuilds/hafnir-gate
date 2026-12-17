@@ -24,6 +24,13 @@ const GECKOTERMINAL_BASE_URL = "https://api.geckoterminal.com/api/v2";
 const REQUEST_TIMEOUT_MS = 8_000;
 const RETRY_DELAY_MS = 350;
 export const MAX_POOLS_MULTI_BATCH_SIZE = 30;
+export const SOLANA_GRADUATED_DEX_SLUGS = [
+  "raydium",
+  "raydium-clmm",
+  "meteora",
+  "orca",
+  "pumpswap",
+] as const;
 
 const SUPPORTED_ONCHAIN_NETWORKS: Partial<Record<ChainNetworkId, string>> = {
   robinhood: "robinhood",
@@ -550,6 +557,97 @@ export class CoinGeckoOnchainAdapter
       status: "live",
       data: assets,
       providerName: res.providerName,
+      unavailableReason: null,
+      cached: false,
+      fetchedAt: now,
+    };
+  }
+
+  /**
+   * Discovers active pools across specific DEX venues (e.g. Raydium, Meteora, Orca, PumpSwap)
+   * on GeckoTerminal / CoinGecko Onchain, returning all normalized pool candidates
+   * (including multiple pools per token for multi-venue persistence).
+   */
+  async discoverPoolsByDex(
+    network: ChainNetworkId,
+    dexSlugs: readonly string[] = SOLANA_GRADUATED_DEX_SLUGS,
+    options?: { limitPerDex?: number },
+  ): Promise<MarketResult<SpotAsset[]>> {
+    const networkSlug = SUPPORTED_ONCHAIN_NETWORKS[network];
+    if (!networkSlug) {
+      return unavailable(
+        `CoinGecko Onchain does not support network: ${network}`,
+      );
+    }
+
+    const uniqueDexes = Array.from(
+      new Set(dexSlugs.map((d) => d.trim()).filter(Boolean)),
+    );
+    if (uniqueDexes.length === 0) {
+      return unavailable("No DEX slugs specified.");
+    }
+
+    const limitPerDex = Math.max(1, Math.min(options?.limitPerDex ?? 20, 40));
+    const settled = await Promise.allSettled(
+      uniqueDexes.map((dexSlug) =>
+        this.fetchOnchainWithFallback<OnchainResource[]>(
+          `/networks/${encodeURIComponent(networkSlug)}/dexes/${encodeURIComponent(dexSlug)}/pools?include=base_token,quote_token,dex&page=1`,
+          (payload) => Array.isArray(payload.data),
+        ),
+      ),
+    );
+
+    const now = Date.now();
+    const allPools: SpotAsset[] = [];
+    const seenPoolKeys = new Set<string>();
+    let providerName = "CoinGecko Onchain";
+    let lastErrorReason: string | null = null;
+
+    for (const outcome of settled) {
+      if (outcome.status !== "fulfilled") continue;
+      const res = outcome.value;
+      if (!res.ok) {
+        lastErrorReason = res.reason;
+        continue;
+      }
+      providerName = res.providerName;
+      const rows = Array.isArray(res.data.data) ? res.data.data : [];
+      const includedMap = this.buildIncludedMap(res.data.included);
+
+      let dexCount = 0;
+      for (const row of rows) {
+        const spot = this.normalizeSpotFromPool(
+          network,
+          networkSlug,
+          row,
+          includedMap,
+          now,
+          res.providerName,
+        );
+        if (!spot || !spot.primaryPoolAddress) continue;
+        const poolKey =
+          network === "solana"
+            ? spot.primaryPoolAddress
+            : spot.primaryPoolAddress.toLowerCase();
+        if (seenPoolKeys.has(poolKey)) continue;
+        seenPoolKeys.add(poolKey);
+        allPools.push(spot);
+        dexCount += 1;
+        if (dexCount >= limitPerDex) break;
+      }
+    }
+
+    if (allPools.length === 0) {
+      return unavailable(
+        lastErrorReason ?? `No ${network} multi-DEX pools discovered.`,
+        providerName,
+      );
+    }
+
+    return {
+      status: "live",
+      data: allPools,
+      providerName,
       unavailableReason: null,
       cached: false,
       fetchedAt: now,

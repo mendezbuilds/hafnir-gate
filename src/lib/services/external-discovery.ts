@@ -17,6 +17,7 @@ import {
   PUMP_FUN_PROGRAM_ID,
   ROBINHOOD_WETH9_ADDRESS,
   robinhoodRpcAdapter,
+  SOLANA_GRADUATED_DEX_SLUGS,
   SolanaPumpFunAdapter,
   type SpotAsset,
 } from "@/lib/market-engine";
@@ -75,6 +76,8 @@ export const ROBINHOOD_DEX_FACTORY_EVENTS = parseAbi([
 const SYNC_COOLDOWN_MS = 60_000;
 const CURVE_ENRICHMENT_COOLDOWN_MS = 15_000;
 const GRADUATED_REFRESH_COOLDOWN_MS = 30_000;
+const MULTIDEX_DISCOVERY_COOLDOWN_MS = 120_000;
+const MIN_GRADUATED_POOL_LIQUIDITY_USD = 1_000;
 const RPC_FALLBACK_COOLDOWN_MS = 60_000;
 const SOL_USD_MAX_AGE_MS = 5 * 60 * 1000; // 5 minutes
 const NEW_DISCOVERY_PRIORITY_WINDOW_MS = 15 * 60 * 1000;
@@ -283,6 +286,11 @@ const bondingPoolBackoff = new Map<
 >();
 let inFlightBondingActivityRefresh: Promise<number> | null = null;
 let lastBondingActivityRefreshAttemptMs: number | null = null;
+let inFlightMultiDexDiscovery: Promise<{
+  syncedAssets: number;
+  syncedPools: number;
+}> | null = null;
+let lastMultiDexDiscoveryAttemptMs: number | null = null;
 
 export function resetDiscoverySyncCooldownForTests(): void {
   resetDistributedRateLimitsForTests();
@@ -298,6 +306,8 @@ export function resetDiscoverySyncCooldownForTests(): void {
   bondingPoolBackoff.clear();
   inFlightBondingActivityRefresh = null;
   lastBondingActivityRefreshAttemptMs = null;
+  inFlightMultiDexDiscovery = null;
+  lastMultiDexDiscoveryAttemptMs = null;
 }
 
 export interface GraduatedRefreshCandidate {
@@ -1405,6 +1415,209 @@ async function persistDiscoveredSpotAssets(
 }
 
 /**
+ * Verifies a Solana multi-DEX pool candidate before listing it as Graduated:
+ * - Solana network with valid base58 mint and pool addresses
+ * - Listed non-bonding-curve DEX venue (Raydium, Meteora, Orca, PumpSwap, etc.)
+ * - Active & tradable: positive price, >= $1,000 liquidity, and positive activity or >= $5,000 liquidity
+ */
+export function isVerifiedGraduatedDexPool(spot: SpotAsset): boolean {
+  if (spot.network !== "solana") return false;
+  const poolAddr = spot.primaryPoolAddress?.trim();
+  if (!poolAddr || !spot.address?.trim()) return false;
+
+  try {
+    new PublicKey(spot.address.trim());
+    new PublicKey(poolAddr);
+  } catch {
+    return false;
+  }
+
+  if (isBondingCurveDexId(spot.dexId) || !isListedSpotDexId(spot.dexId)) {
+    return false;
+  }
+
+  if (
+    spot.priceUsd === null ||
+    !Number.isFinite(spot.priceUsd) ||
+    spot.priceUsd <= 0
+  ) {
+    return false;
+  }
+
+  if (
+    spot.liquidityUsd === null ||
+    !Number.isFinite(spot.liquidityUsd) ||
+    spot.liquidityUsd < MIN_GRADUATED_POOL_LIQUIDITY_USD
+  ) {
+    return false;
+  }
+
+  const vol = spot.volume24hUsd ?? 0;
+  return vol > 0 || spot.liquidityUsd >= 5_000;
+}
+
+/**
+ * Selects the single best verified pool for a token's primary `market_asset` display,
+ * scoring by liquidity + 24h trading activity.
+ */
+export function selectPrimaryGraduatedPool(
+  pools: readonly SpotAsset[],
+): SpotAsset | null {
+  let best: SpotAsset | null = null;
+  let bestScore = -1;
+  for (const pool of pools) {
+    if (!isVerifiedGraduatedDexPool(pool)) continue;
+    const score = (pool.liquidityUsd ?? 0) + (pool.volume24hUsd ?? 0) * 0.5;
+    if (!best || score > bestScore) {
+      best = pool;
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+/**
+ * Discovers active Solana pools across Raydium, Meteora, Orca, and PumpSwap via
+ * GeckoTerminal / CoinGecko Onchain, deduplicates assets by canonical mint address,
+ * preserves all verified pools in `market_pool`, and selects the best primary pool.
+ */
+export async function discoverMultiDexGraduatedPoolsBatch(options?: {
+  nowMs?: number;
+  force?: boolean;
+  dbOverride?: RateLimitExecutor;
+}): Promise<{ syncedAssets: number; syncedPools: number }> {
+  if (inFlightMultiDexDiscovery && !options?.force) {
+    return inFlightMultiDexDiscovery;
+  }
+
+  const effectiveNowMs = options?.nowMs ?? Date.now();
+  if (!options?.force) {
+    if (
+      lastMultiDexDiscoveryAttemptMs !== null &&
+      effectiveNowMs - lastMultiDexDiscoveryAttemptMs >= 0 &&
+      effectiveNowMs - lastMultiDexDiscoveryAttemptMs <
+        MULTIDEX_DISCOVERY_COOLDOWN_MS
+    ) {
+      return { syncedAssets: 0, syncedPools: 0 };
+    }
+    lastMultiDexDiscoveryAttemptMs = effectiveNowMs;
+  }
+
+  const run = async (): Promise<{
+    syncedAssets: number;
+    syncedPools: number;
+  }> => {
+    try {
+      if (!options?.force) {
+        const gate = await checkDistributedRateLimit({
+          scope: "multidex_graduated_discovery",
+          identifier: "solana",
+          maxRequests: 1,
+          windowMs: MULTIDEX_DISCOVERY_COOLDOWN_MS,
+          nowMs: effectiveNowMs,
+          dbOverride: options?.dbOverride,
+          allowTestFallback: true,
+        });
+        if (!gate.allowed) {
+          return { syncedAssets: 0, syncedPools: 0 };
+        }
+      }
+
+      if (typeof coinGeckoOnchainAdapter.discoverPoolsByDex !== "function") {
+        return { syncedAssets: 0, syncedPools: 0 };
+      }
+
+      const res = await coinGeckoOnchainAdapter.discoverPoolsByDex(
+        "solana",
+        SOLANA_GRADUATED_DEX_SLUGS,
+        { limitPerDex: 15 },
+      );
+      if (res.status !== "live" || !res.data || res.data.length === 0) {
+        return { syncedAssets: 0, syncedPools: 0 };
+      }
+
+      const poolsByCanonical = new Map<string, SpotAsset[]>();
+      for (const pool of res.data) {
+        if (!isVerifiedGraduatedDexPool(pool)) continue;
+        const list = poolsByCanonical.get(pool.canonicalId) ?? [];
+        list.push(pool);
+        poolsByCanonical.set(pool.canonicalId, list);
+      }
+
+      let syncedAssets = 0;
+      let syncedPools = 0;
+      const providerName = res.providerName ?? "CoinGecko Onchain";
+
+      for (const pools of poolsByCanonical.values()) {
+        const primary = selectPrimaryGraduatedPool(pools);
+        if (!primary) continue;
+
+        const observedAt = primary.updatedAt
+          ? new Date(primary.updatedAt)
+          : new Date(effectiveNowMs);
+        const assetRow = await upsertMarketAsset({
+          network: "solana",
+          address: primary.address,
+          name: primary.name,
+          symbol: primary.symbol,
+          decimals: primary.decimals,
+          logoUrl: primary.metadata.logoUrl,
+          origin: classifyOriginFromDexOrProgram("solana", primary.dexId),
+          launchPlatform: primary.dexId,
+          priceUsd: primary.priceUsd,
+          marketCapUsd: primary.marketCapUsd ?? null,
+          liquidityUsd: primary.liquidityUsd,
+          volume24hUsd: primary.volume24hUsd,
+          change24hPct: primary.change24hPct,
+          graduated: true,
+          authoritativeGraduation: true,
+          primaryPoolAddress: primary.primaryPoolAddress,
+          providerSource: providerName,
+          observedAt,
+        });
+        syncedAssets += 1;
+
+        for (const pool of pools) {
+          if (!pool.primaryPoolAddress) continue;
+          const poolQuote = resolveCatalogPoolQuote("solana", pool);
+          if (!poolQuote) continue;
+          await upsertMarketPool({
+            network: "solana",
+            poolAddress: pool.primaryPoolAddress,
+            baseAssetId: assetRow.id,
+            quoteSymbol: poolQuote.quoteSymbol,
+            quoteAddress: poolQuote.quoteAddress,
+            dexId: pool.dexId ?? "unknown",
+            priceUsd: pool.priceUsd,
+            liquidityUsd: pool.liquidityUsd,
+            volume24hUsd: pool.volume24hUsd,
+            observedAt: pool.updatedAt ? new Date(pool.updatedAt) : observedAt,
+            providerSource: providerName,
+          });
+          syncedPools += 1;
+        }
+      }
+
+      return { syncedAssets, syncedPools };
+    } catch {
+      return { syncedAssets: 0, syncedPools: 0 };
+    }
+  };
+
+  const promise = run().finally(() => {
+    if (inFlightMultiDexDiscovery === promise) {
+      inFlightMultiDexDiscovery = null;
+    }
+  });
+
+  if (!options?.force) {
+    inFlightMultiDexDiscovery = promise;
+  }
+
+  return promise;
+}
+
+/**
  * Syncs external tokens and pools from CoinGecko Onchain / GeckoTerminal (and optional Solana RPC fallback)
  * into the persistent PostgreSQL `market_asset` + `market_pool` catalog, respecting a shared PostgreSQL cooldown.
  */
@@ -1490,6 +1703,7 @@ export async function syncExternalMarketsToCatalog(
       curveEnriched,
       bondingPoolRefreshed,
       bondingActivityRefreshed,
+      multiDexDiscovered,
       graduatedRefreshed,
     ] = await Promise.all([
       enrichUngraduatedPumpFunCurves({
@@ -1508,6 +1722,11 @@ export async function syncExternalMarketsToCatalog(
         force: options.force,
         dbOverride: options.dbOverride,
       }),
+      discoverMultiDexGraduatedPoolsBatch({
+        nowMs: options.nowMs,
+        force: options.force,
+        dbOverride: options.dbOverride,
+      }),
       refreshGraduatedMarketsBatch({
         network: "solana",
         nowMs: options.nowMs,
@@ -1519,7 +1738,9 @@ export async function syncExternalMarketsToCatalog(
       curveEnriched +
       bondingPoolRefreshed +
       bondingActivityRefreshed +
+      multiDexDiscovered.syncedAssets +
       graduatedRefreshed;
+    syncedPools += multiDexDiscovered.syncedPools;
   }
 
   if (network === "solana" && includeSolanaRpcFallback) {

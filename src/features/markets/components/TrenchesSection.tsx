@@ -1282,6 +1282,14 @@ export function TrenchesSection({
                           </div>
                           <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-[10px] text-[#5e727e]">
                             <span>{abbreviateContractAddress(asset.address)} · SOL</span>
+                            {board.id === "graduated" && lifecycle.venueLabel ? (
+                              <span
+                                data-testid={`trenches-venue-${asset.symbol}`}
+                                className="rounded bg-white/[0.05] px-1.5 py-0.5 text-[9px] text-[#96aab6]"
+                              >
+                                {lifecycle.venueLabel}
+                              </span>
+                            ) : null}
                             <span
                               data-testid={`trenches-updated-${asset.symbol}`}
                               className={

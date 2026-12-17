@@ -276,7 +276,15 @@ describe("Trenches Dynamic Refresh Improvements", () => {
       mode: "new",
     });
     // No RPC fallback calls (no getSignaturesForAddress / Solana RPC fetch)
-    expect(fetchMock).not.toHaveBeenCalled();
+    const rpcPostCalls = fetchMock.mock.calls.filter(
+      (call) =>
+        String(call[0]).includes("solana.com") ||
+        (typeof call[1] === "object" &&
+          call[1] !== null &&
+          "method" in call[1] &&
+          call[1].method === "POST"),
+    );
+    expect(rpcPostCalls).toHaveLength(0);
   });
 
   it("TrenchesSection keeps 20s polling read-only (sync=false) while triggering 60s background sync", async () => {
