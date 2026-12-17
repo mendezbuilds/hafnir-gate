@@ -6,6 +6,7 @@ import { syncExternalMarketsToCatalog } from "@/lib/services/external-discovery"
 import {
   ASSET_ORIGINS,
   CATALOG_NETWORKS,
+  enrichCatalogAssetsWithDbTradeCounts,
   listCatalogAssets,
   mapCatalogAssetToSpotAsset,
   VERIFICATION_STATUSES,
@@ -81,13 +82,15 @@ export async function GET(request: NextRequest) {
     limit: q.limit,
   });
 
+  const catalogSpots = await enrichCatalogAssetsWithDbTradeCounts(
+    res.items.map(mapCatalogAssetToSpotAsset),
+  );
+
   return NextResponse.json({
     page: q.page,
     limit: q.limit,
     total: res.total,
-    items: enrichSpotAssetsWithActivityCache(
-      res.items.map(mapCatalogAssetToSpotAsset),
-    ),
+    items: enrichSpotAssetsWithActivityCache(catalogSpots),
     records: res.items.map((r) => ({
       id: r.id,
       canonicalId: r.canonicalId,

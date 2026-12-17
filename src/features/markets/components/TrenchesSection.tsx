@@ -330,7 +330,13 @@ export function TrenchesSection({
                 }
                 continue;
               }
-              if (u.observedAtMs < (existing.updatedAt ?? 0)) {
+              const hasHigherActivity =
+                (u.buys24h ?? 0) > (existing.buys24h ?? 0) ||
+                (u.sells24h ?? 0) > (existing.sells24h ?? 0);
+              if (
+                !hasHigherActivity &&
+                u.observedAtMs < (existing.updatedAt ?? 0)
+              ) {
                 continue;
               }
               if (u.graduated === true && !existing.graduated) {
@@ -395,6 +401,54 @@ export function TrenchesSection({
     },
     staleTime: 4_000,
     refetchInterval: 5_000,
+    refetchIntervalInBackground: false,
+    refetchOnWindowFocus: true,
+    retry: false,
+  });
+
+  const { data: intelligenceData } = useQuery<{
+    events?: Array<{
+      id: string;
+      kind:
+        | "launch"
+        | "buy"
+        | "sell"
+        | "milestone_50"
+        | "milestone_80"
+        | "graduation";
+      mint: string | null;
+      symbol: string | null;
+      name: string | null;
+      txSignature: string | null;
+      timestampMs: number;
+    }>;
+  }>({
+    queryKey: ["assets-trenches-solana-intelligence"],
+    queryFn: async () => {
+      const res = await fetch("/api/markets/intelligence?limit=10", {
+        cache: "no-store",
+      });
+      if (!res.ok) return { events: [] };
+      return (await res.json()) as {
+        events?: Array<{
+          id: string;
+          kind:
+            | "launch"
+            | "buy"
+            | "sell"
+            | "milestone_50"
+            | "milestone_80"
+            | "graduation";
+          mint: string | null;
+          symbol: string | null;
+          name: string | null;
+          txSignature: string | null;
+          timestampMs: number;
+        }>;
+      };
+    },
+    staleTime: 8_000,
+    refetchInterval: 10_000,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     retry: false,
@@ -1083,6 +1137,54 @@ export function TrenchesSection({
             </GlassPanel>
           ) : null}
 
+          {intelligenceData?.events && intelligenceData.events.length > 0 ? (
+            <div
+              data-testid="trenches-intelligence-feed"
+              className="flex items-center gap-2 overflow-x-auto rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-1.5 text-[11px]"
+            >
+              <span className="shrink-0 font-mono text-[10px] font-semibold uppercase tracking-wider text-[#19e6a2]">
+                Live Feed
+              </span>
+              <div className="flex items-center gap-2">
+                {intelligenceData.events.slice(0, 8).map((ev) => {
+                  const label =
+                    ev.kind === "launch"
+                      ? "NEW"
+                      : ev.kind === "buy"
+                        ? "BUY"
+                        : ev.kind === "sell"
+                          ? "SELL"
+                          : ev.kind === "milestone_50"
+                            ? "50% CURVE"
+                            : ev.kind === "milestone_80"
+                              ? "80% CURVE"
+                              : "GRADUATED";
+                  const tone =
+                    ev.kind === "sell"
+                      ? "text-[#f25f6b]"
+                      : ev.kind === "graduation" || ev.kind === "milestone_80"
+                        ? "text-[#84fbe0]"
+                        : "text-[#19e6a2]";
+                  return (
+                    <span
+                      key={ev.id}
+                      className="inline-flex shrink-0 items-center gap-1 rounded-md border border-white/[0.06] bg-black/30 px-2 py-0.5 font-mono text-[10px]"
+                    >
+                      <span className={`font-semibold ${tone}`}>{label}</span>
+                      <span className="text-[#f4f8fa]">
+                        {ev.symbol ?? ev.mint?.slice(0, 6) ?? "SOL"}
+                      </span>
+                      <LiveAgeLabel
+                        timestampMs={ev.timestampMs}
+                        className="text-[#5e727e]"
+                      />
+                    </span>
+                  );
+                })}
+              </div>
+            </div>
+          ) : null}
+
           {isMobileViewport ? (
             <div className="flex w-full flex-col gap-2.5" data-testid="mobile-trenches-terminal">
               {/* Compact horizontal navigation row directly above the mobile token board */}
@@ -1235,7 +1337,9 @@ export function TrenchesSection({
                             discoveredAtMs={
                               catalogDiscoveredAtByCanonical.get(
                                 asset.canonicalId,
-                              ) ?? asset.updatedAt
+                              ) ??
+                              asset.createdAt ??
+                              asset.updatedAt
                             }
                             onInspect={(target) => openTokenInspector(target)}
                             onAction={(target, dir) =>
@@ -1358,6 +1462,7 @@ export function TrenchesSection({
                 const selected = activeAsset?.canonicalId === asset.canonicalId;
                 const discoveredAtMs =
                   catalogDiscoveredAtByCanonical.get(asset.canonicalId) ??
+                  asset.createdAt ??
                   asset.updatedAt;
                 const freshness = formatMarketDataFreshness(asset.updatedAt);
                 const curveProgress =

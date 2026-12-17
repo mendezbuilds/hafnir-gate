@@ -83,6 +83,7 @@ export interface SpotAsset {
     riskStatus: string;
   } | null;
   provider: string;
+  createdAt?: number | null;
   updatedAt: number;
 }
 
@@ -124,6 +125,7 @@ export interface PerpMarket {
   szDecimals: number;
   isActive: boolean;
   provider: string;
+  createdAt?: number | null;
   updatedAt: number;
 }
 

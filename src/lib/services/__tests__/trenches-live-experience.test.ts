@@ -271,4 +271,55 @@ describe("Trenches Live Data & Bonding Experience", () => {
     expect(json.updates[0]?.bondingCurveProgressPct).toBe(64);
     expect(typeof json.serverTimeMs).toBe("number");
   });
+
+  it("normalizes seconds vs milliseconds timestamps and serves persistent market intelligence events", async () => {
+    const { normalizeUnixTimestampMs } = await import(
+      "@/lib/services/market-catalog"
+    );
+    expect(normalizeUnixTimestampMs(1_750_000_000)).toBe(1_750_000_000_000);
+    expect(normalizeUnixTimestampMs(1_750_000_000_123)).toBe(1_750_000_000_123);
+    expect(normalizeUnixTimestampMs("1750000000")).toBe(1_750_000_000_000);
+    expect(normalizeUnixTimestampMs("2026-12-17T09:00:00.000Z")).toBe(
+      Date.parse("2026-12-17T09:00:00.000Z"),
+    );
+    expect(normalizeUnixTimestampMs(0)).toBeNull();
+    expect(normalizeUnixTimestampMs(null)).toBeNull();
+
+    vi.resetModules();
+    vi.doMock("@/lib/services/market-catalog", async () => {
+      const actual = await vi.importActual<
+        typeof import("@/lib/services/market-catalog")
+      >("@/lib/services/market-catalog");
+      return {
+        ...actual,
+        listRecentMarketIntelligenceFeed: vi.fn(async () => [
+          {
+            id: "ev-1",
+            kind: "milestone_80" as const,
+            mint: "MintLive11111111111111111111111111111111111",
+            symbol: "LIVE",
+            name: "Live Token",
+            txSignature: null,
+            source: "bonding_milestone:80:MintLive11111111111111111111111111111111111",
+            timestampMs: 1_750_000_060_000,
+          },
+        ]),
+      };
+    });
+
+    const { NextRequest } = await import("next/server");
+    const { GET } = await import("@/app/api/markets/intelligence/route");
+    const req = new NextRequest(
+      "https://hafnir.app/api/markets/intelligence?limit=10",
+    );
+    const res = await GET(req);
+    expect(res.status).toBe(200);
+    expect(res.headers.get("Cache-Control")).toContain("no-store");
+    const json = (await res.json()) as {
+      events: Array<{ kind: string; symbol: string | null }>;
+    };
+    expect(json.events).toHaveLength(1);
+    expect(json.events[0]?.kind).toBe("milestone_80");
+    expect(json.events[0]?.symbol).toBe("LIVE");
+  });
 });

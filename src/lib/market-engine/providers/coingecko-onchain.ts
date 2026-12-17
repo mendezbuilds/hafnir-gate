@@ -479,6 +479,10 @@ export class CoinGeckoOnchainAdapter
       buys24h: parseFinite(tx24h?.buys),
       sells24h: parseFinite(tx24h?.sells),
       provider: providerName,
+      createdAt:
+        normalizedPool.createdAt !== null
+          ? normalizedPool.createdAt * 1000
+          : null,
       updatedAt:
         (parseIsoTimestamp(attrs.updated_at) ??
           parseIsoTimestamp(attrs.last_updated_at)) !== null

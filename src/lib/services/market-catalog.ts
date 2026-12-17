@@ -160,6 +160,34 @@ export function isFirstPartyHafnirOrigin(
   return origin === "hafnir_bonding" || origin === "hafnir_instant_pool";
 }
 
+/**
+ * Normalizes a Unix timestamp (seconds, milliseconds, ISO string, or Date) into epoch ms.
+ * Handles seconds vs milliseconds consistently; returns null for invalid/non-positive values.
+ */
+export function normalizeUnixTimestampMs(
+  ts: number | string | Date | null | undefined,
+): number | null {
+  if (ts === null || ts === undefined) return null;
+  if (ts instanceof Date) {
+    const ms = ts.getTime();
+    return Number.isFinite(ms) && ms > 0 ? ms : null;
+  }
+  if (typeof ts === "string") {
+    const trimmed = ts.trim();
+    if (!trimmed) return null;
+    const asNum = Number(trimmed);
+    if (Number.isFinite(asNum) && asNum > 0) {
+      return asNum < 100_000_000_000 ? asNum * 1000 : asNum;
+    }
+    const parsed = Date.parse(trimmed);
+    return Number.isFinite(parsed) && parsed > 0 ? parsed : null;
+  }
+  if (typeof ts === "number" && Number.isFinite(ts) && ts > 0) {
+    return ts < 100_000_000_000 ? ts * 1000 : ts;
+  }
+  return null;
+}
+
 export function mapCatalogAssetToSpotAsset(row: MarketAssetRow): SpotAsset {
   const resolvedDexId = isFirstPartyHafnirOrigin(row.origin)
     ? (row.providerSource ?? row.origin)
@@ -217,6 +245,7 @@ export function mapCatalogAssetToSpotAsset(row: MarketAssetRow): SpotAsset {
       tradabilityStatus: row.tradabilityStatus,
       riskStatus: row.riskStatus,
     },
+    createdAt: (row.tokenCreatedAt ?? row.firstDiscoveredAt).getTime(),
     updatedAt: (row.lastMarketDataUpdatedAt ?? row.updatedAt).getTime(),
   };
 }
@@ -1308,4 +1337,155 @@ export async function batchUpdateGraduatedMarketMetrics(
 
   const rowCount = (result as { rowCount?: number } | null)?.rowCount;
   return typeof rowCount === "number" ? rowCount : uniqueEntries.length;
+}
+
+/**
+ * Queries 24-hour buy and sell counts from `ingestion_event` in PostgreSQL
+ * so catalog and discovery endpoints remain accurate across serverless instances.
+ */
+export async function listRecentTradeCounts24h(): Promise<
+  Map<string, { buys: number; sells: number }>
+> {
+  const counts = new Map<string, { buys: number; sells: number }>();
+  if (!process.env.DATABASE_URL) return counts;
+  const db = getDb();
+  const cutoff24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+  try {
+    const aggResult = await db.execute(sql`
+      SELECT
+        split_part(source, ':', 3) AS mint,
+        split_part(source, ':', 2) AS side,
+        COUNT(*)::int AS cnt
+      FROM ingestion_event
+      WHERE network = 'solana'
+        AND source LIKE 'helius_trade:%'
+        AND event_timestamp >= ${cutoff24h.toISOString()}::timestamp
+      GROUP BY 1, 2
+    `);
+    const aggRows =
+      (aggResult as { rows?: Array<{ mint?: string; side?: string; cnt?: number }> })
+        ?.rows ?? [];
+    for (const r of aggRows) {
+      if (!r.mint) continue;
+      const entry = counts.get(r.mint) ?? { buys: 0, sells: 0 };
+      if (r.side === "buy") entry.buys += Number(r.cnt ?? 0);
+      if (r.side === "sell") entry.sells += Number(r.cnt ?? 0);
+      counts.set(r.mint, entry);
+    }
+  } catch {
+    // Non-fatal
+  }
+  return counts;
+}
+
+export async function enrichCatalogAssetsWithDbTradeCounts(
+  assets: SpotAsset[],
+): Promise<SpotAsset[]> {
+  if (assets.length === 0 || !process.env.DATABASE_URL) return assets;
+  const counts = await listRecentTradeCounts24h();
+  if (counts.size === 0) return assets;
+  return assets.map((asset) => {
+    if (asset.network !== "solana") return asset;
+    const c = counts.get(asset.addressNormalized);
+    if (!c) return asset;
+    return {
+      ...asset,
+      buys24h: asset.buys24h ?? c.buys,
+      sells24h: asset.sells24h ?? c.sells,
+    };
+  });
+}
+
+export interface MarketIntelligenceEvent {
+  id: string;
+  kind: "launch" | "buy" | "sell" | "milestone_50" | "milestone_80" | "graduation";
+  mint: string | null;
+  symbol: string | null;
+  name: string | null;
+  txSignature: string | null;
+  source: string;
+  timestampMs: number;
+}
+
+/**
+ * Returns persistent market intelligence events (launches, buys/sells, 50%/80%
+ * bonding milestones, and graduations) from `ingestion_event` + `market_asset`.
+ */
+export async function listRecentMarketIntelligenceFeed(options?: {
+  limit?: number;
+}): Promise<MarketIntelligenceEvent[]> {
+  if (!process.env.DATABASE_URL) return [];
+  const db = getDb();
+  const limit = Math.max(1, Math.min(options?.limit ?? 20, 50));
+
+  try {
+    const res = await db.execute(sql`
+      SELECT
+        e.id,
+        e.event_key,
+        e.source,
+        e.tx_signature,
+        e.event_timestamp,
+        m.address AS mint,
+        m.symbol,
+        m.name
+      FROM ingestion_event e
+      LEFT JOIN market_asset m
+        ON m.network = 'solana'
+        AND m.address_normalized = CASE
+          WHEN e.source LIKE 'helius_trade:%' THEN split_part(e.source, ':', 3)
+          WHEN e.source LIKE 'bonding_milestone:%' THEN split_part(e.source, ':', 3)
+          WHEN e.source LIKE 'graduation:%' THEN split_part(e.source, ':', 2)
+          ELSE split_part(e.event_key, ':', 4)
+        END
+      WHERE e.network = 'solana'
+        AND (
+          e.source LIKE 'helius_trade:%'
+          OR e.source LIKE 'bonding_milestone:%'
+          OR e.source LIKE 'graduation:%'
+          OR e.event_key LIKE '%:token_created:%'
+        )
+      ORDER BY e.event_timestamp DESC, e.processed_at DESC
+      LIMIT ${limit}
+    `);
+
+    const rows =
+      (
+        res as unknown as {
+          rows?: Array<{
+            id: string;
+            event_key: string;
+            source: string;
+            tx_signature: string | null;
+            event_timestamp: Date | string;
+            mint: string | null;
+            symbol: string | null;
+            name: string | null;
+          }>;
+        }
+      )?.rows ?? [];
+
+    return rows.map((r) => {
+      let kind: MarketIntelligenceEvent["kind"] = "launch";
+      if (r.source.startsWith("helius_trade:buy:")) kind = "buy";
+      else if (r.source.startsWith("helius_trade:sell:")) kind = "sell";
+      else if (r.source.startsWith("bonding_milestone:50:")) kind = "milestone_50";
+      else if (r.source.startsWith("bonding_milestone:80:")) kind = "milestone_80";
+      else if (r.source.startsWith("graduation:")) kind = "graduation";
+
+      return {
+        id: r.id,
+        kind,
+        mint: r.mint,
+        symbol: r.symbol,
+        name: r.name,
+        txSignature: r.tx_signature,
+        source: r.source,
+        timestampMs:
+          normalizeUnixTimestampMs(r.event_timestamp) ?? Date.now(),
+      };
+    });
+  } catch {
+    return [];
+  }
 }

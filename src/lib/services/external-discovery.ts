@@ -863,7 +863,50 @@ export async function enrichUngraduatedPumpFunCurves(options?: {
 
       if (updates.length === 0) return 0;
 
-      return await batchUpdatePumpFunCurveEnrichment(updates);
+      const updatedCount = await batchUpdatePumpFunCurveEnrichment(updates);
+
+      // Persist bonding milestones (50%, 80%) and graduation transitions idempotently
+      if (process.env.DATABASE_URL && typeof recordIngestionEvent === "function") {
+        for (const u of updates) {
+          const milestoneTasks: Array<Promise<unknown>> = [];
+          if (u.graduated) {
+            milestoneTasks.push(
+              recordIngestionEvent({
+                eventKey: `graduation:${u.addressNormalized}`,
+                network: "solana",
+                source: `graduation:${u.addressNormalized}`,
+                eventTimestamp: observedAt,
+              }).catch(() => undefined),
+            );
+          } else {
+            if (u.bondingCurveProgressPct >= 80) {
+              milestoneTasks.push(
+                recordIngestionEvent({
+                  eventKey: `milestone:${u.addressNormalized}:80`,
+                  network: "solana",
+                  source: `bonding_milestone:80:${u.addressNormalized}`,
+                  eventTimestamp: observedAt,
+                }).catch(() => undefined),
+              );
+            }
+            if (u.bondingCurveProgressPct >= 50) {
+              milestoneTasks.push(
+                recordIngestionEvent({
+                  eventKey: `milestone:${u.addressNormalized}:50`,
+                  network: "solana",
+                  source: `bonding_milestone:50:${u.addressNormalized}`,
+                  eventTimestamp: observedAt,
+                }).catch(() => undefined),
+              );
+            }
+          }
+          if (milestoneTasks.length > 0) {
+            await Promise.all(milestoneTasks);
+          }
+        }
+      }
+
+      return updatedCount;
     } catch {
       return 0;
     }
@@ -1397,6 +1440,10 @@ async function persistDiscoveredSpotAssets(
       authoritativeGraduation: authoritativeGraduated || isCurveDex,
       primaryPoolAddress: spot.primaryPoolAddress,
       providerSource: resolvedProvider,
+      tokenCreatedAt:
+        spot.createdAt && Number.isFinite(spot.createdAt) && spot.createdAt > 0
+          ? new Date(spot.createdAt)
+          : null,
       observedAt: spotObservedAt,
     });
     syncedAssets += 1;
