@@ -281,33 +281,54 @@ export function ConnectWalletModal({
     setStep("signing");
 
     try {
-      const chainId =
+      const adapterChains = (
+        selectedSolanaWallet?.adapter as unknown as {
+          wallet?: { accounts?: Array<{ chains?: readonly string[] }> };
+        }
+      )?.wallet?.accounts?.[0]?.chains;
+      let chainId =
         activeFamily === "solana"
-          ? "solana:mainnet"
+          ? adapterChains?.includes("solana:devnet") &&
+            !adapterChains?.includes("solana:mainnet")
+            ? "solana:devnet"
+            : "solana:mainnet"
           : String(evmChainId ?? 1);
 
-      const nonceRes = await fetch("/api/auth/wallet/nonce", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          chainFamily: activeFamily,
-          chainId,
-          address: connectedAddress,
-          purpose: mode,
-        }),
-      });
-
-      const nonceData = (await nonceRes.json()) as {
-        nonce?: string;
-        message?: string;
-        error?: string;
+      const requestNonce = async (targetChainId: string) => {
+        const res = await fetch("/api/auth/wallet/nonce", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            chainFamily: activeFamily,
+            chainId: targetChainId,
+            address: connectedAddress,
+            purpose: mode,
+          }),
+        });
+        const data = (await res.json()) as {
+          nonce?: string;
+          message?: string;
+          error?: string;
+        };
+        return { ok: res.ok, data };
       };
 
-      if (!nonceRes.ok || !nonceData.nonce || !nonceData.message) {
-        setError(nonceData.error ?? "Failed to create authentication challenge.");
+      const initialNonce = await requestNonce(chainId);
+
+      if (
+        !initialNonce.ok ||
+        !initialNonce.data.nonce ||
+        !initialNonce.data.message
+      ) {
+        setError(
+          initialNonce.data.error ??
+            "Failed to create authentication challenge.",
+        );
         setStep("connected");
         return;
       }
+      let nonceData = initialNonce.data;
+      let nonceMessage = initialNonce.data.message;
 
       let signature: string;
       if (activeFamily === "solana") {
@@ -316,11 +337,33 @@ export function ConnectWalletModal({
           setStep("connected");
           return;
         }
-        const encoded = new TextEncoder().encode(nonceData.message);
-        const sigBytes = await signSolanaMessage(encoded);
-        signature = bs58.encode(sigBytes);
+        try {
+          const encoded = new TextEncoder().encode(nonceMessage);
+          const sigBytes = await signSolanaMessage(encoded);
+          signature = bs58.encode(sigBytes);
+        } catch (signErr) {
+          const msg = signErr instanceof Error ? signErr.message : "";
+          if (chainId === "solana:mainnet" && /chain id does not match/i.test(msg)) {
+            chainId = "solana:devnet";
+            const retry = await requestNonce(chainId);
+            if (!retry.ok || !retry.data.nonce || !retry.data.message) {
+              setError(
+                retry.data.error ?? "Failed to create authentication challenge.",
+              );
+              setStep("connected");
+              return;
+            }
+            nonceData = retry.data;
+            nonceMessage = retry.data.message;
+            const encoded = new TextEncoder().encode(nonceMessage);
+            const sigBytes = await signSolanaMessage(encoded);
+            signature = bs58.encode(sigBytes);
+          } else {
+            throw signErr;
+          }
+        }
       } else {
-        signature = await signEvmMessage({ message: nonceData.message });
+        signature = await signEvmMessage({ message: nonceMessage });
       }
 
       const verifyEndpoint =

@@ -557,4 +557,81 @@ describe("CreateTokenPanel RPC & blockheight confirmation", () => {
     expect(screen.getByText(/Account Rent \(Recoverable\): 0\.0305 SOL/i)).toBeTruthy();
     expect(screen.getByText(lpMint)).toBeTruthy();
   });
+
+  it("surfaces nested wallet/RPC error details and step label instead of hiding behind generic Unexpected error", async () => {
+    const blockhash = "11111111111111111111111111111111";
+    const txBase64 = await buildDummyLegacyTxBase64(blockhash);
+
+    const wrappedErr = Object.assign(new Error("Unexpected error"), {
+      name: "WalletSendTransactionError",
+      error: new Error("Simulation failed: insufficient funds for rent"),
+    });
+    mockSendSolTx.mockRejectedValueOnce(wrappedErr);
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/launchpad/fee-quote")) {
+        return new Response(
+          JSON.stringify({ amountUsd: "1.00", quoteAvailable: true }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          launchId: "launch_err_surface_1",
+          chainFamily: "solana",
+          network: "solana-devnet",
+          cluster: "devnet",
+          launchMechanism: "instant_pool",
+          launchProvider: "meteora_damm_v2",
+          tokenMintAddress: "Mint111111111111111111111111111111111111111",
+          poolAddress: "Pool111111111111111111111111111111111111111",
+          curveAddress: null,
+          metadataUri: "https://hafnir.app/meta.json",
+          quoteMintAddress: "So11111111111111111111111111111111111111112",
+          quoteSymbol: "SOL",
+          serializedTransactions: [txBase64],
+          transactionLabels: ["Step 1: Create SPL Token"],
+          blockhash,
+          lastValidBlockHeight: 777777,
+          reviewSummary: {
+            tokenName: "Error Surface Token",
+            tokenSymbol: "ERRT",
+            category: "meme",
+            decimals: 9,
+            initialSupply: "1000000000",
+            initialLiquidity: "0.01 SOL + 80% ERRT",
+            initialBuySummary: null,
+            estimatedInitialBuyTokens: null,
+            graduationTarget: null,
+            estimatedNetworkFee: "~0.015 SOL",
+            authorityGuarantee: "Revoked",
+            providerLabel: "Meteora DAMM v2 (Instant Pool)",
+          },
+        }),
+        { status: 201 },
+      );
+    });
+
+    renderPanel();
+
+    fireEvent.change(screen.getByPlaceholderText(/Hafnir Pepe/i), {
+      target: { value: "Error Surface Token" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/HPEPE/i), {
+      target: { value: "ERRT" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: /Review Launch Transaction/i }),
+    );
+
+    const signBtn = await screen.findByRole("button", {
+      name: /Sign & Launch/i,
+    });
+    fireEvent.click(signBtn);
+
+    await screen.findByText(
+      /Step 1: Create SPL Token failed: Unexpected error: Simulation failed: insufficient funds for rent/i,
+    );
+  });
 });

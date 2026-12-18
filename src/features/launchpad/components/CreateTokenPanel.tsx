@@ -70,6 +70,7 @@ export function CreateTokenPanel({
     connected: solConnected,
     connecting: solConnecting,
     wallet: solWallet,
+    signTransaction: signSolTx,
     sendTransaction: sendSolTx,
   } = useWallet();
   const {
@@ -356,9 +357,48 @@ export function CreateTokenPanel({
             );
           }
 
-          const sig = await sendSolTx(tx, connection, {
-            skipPreflight: false,
-          });
+          let sig: string;
+          try {
+            if (signSolTx) {
+              const signed = await signSolTx(tx);
+              setStatusMessage(`Submitting ${label} to Solana...`);
+              sig = await connection.sendRawTransaction(signed.serialize(), {
+                skipPreflight: false,
+                maxRetries: BigInt(2),
+              });
+            } else {
+              sig = await sendSolTx(tx, connection, {
+                skipPreflight: false,
+              });
+            }
+          } catch (txErr) {
+            const nestedMsg =
+              txErr &&
+              typeof txErr === "object" &&
+              "error" in txErr &&
+              txErr.error instanceof Error
+                ? txErr.error.message
+                : null;
+            const simLogs =
+              txErr &&
+              typeof txErr === "object" &&
+              "logs" in txErr &&
+              Array.isArray(txErr.logs) &&
+              txErr.logs.length > 0
+                ? ` (${txErr.logs.slice(-3).join(" | ")})`
+                : "";
+            const baseMsg =
+              txErr instanceof Error ? txErr.message : "Transaction failed";
+            const detail =
+              nestedMsg && nestedMsg !== baseMsg
+                ? `${baseMsg}: ${nestedMsg}`
+                : baseMsg;
+            const wrapped = new Error(`${label} failed: ${detail}${simLogs}`);
+            if (txErr instanceof Error) {
+              wrapped.name = txErr.name;
+            }
+            throw wrapped;
+          }
 
           setStatusMessage(`Confirming on-chain (${sig.slice(0, 10)}...)...`);
           await connection.confirmTransaction(
