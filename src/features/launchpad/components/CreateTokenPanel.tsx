@@ -1,7 +1,11 @@
 "use client";
 
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
-import { type Blockhash, Connection, Transaction } from "@solana/web3.js";
+import {
+  type Blockhash,
+  Connection,
+  VersionedTransaction,
+} from "@solana/web3.js";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
 import {
@@ -342,9 +346,10 @@ export function CreateTokenPanel({
           const rawBytes = base64ToUint8Array(
             prepared.serializedTransactions[i],
           );
-          const tx = Transaction.from(rawBytes);
+          const tx = VersionedTransaction.deserialize(rawBytes);
           const txBlockhash =
-            tx.recentBlockhash ?? (prepared.blockhash as Blockhash | undefined);
+            tx.message.recentBlockhash ??
+            (prepared.blockhash as Blockhash | undefined);
           if (!txBlockhash) {
             throw new Error(
               "Prepared transaction is missing a recent blockhash. Please prepare the launch again.",

@@ -1,5 +1,11 @@
 // @vitest-environment jsdom
-import { Keypair, PublicKey, SystemProgram, Transaction } from "@solana/web3.js";
+import {
+  Keypair,
+  PublicKey,
+  SystemProgram,
+  Transaction,
+  VersionedTransaction,
+} from "@solana/web3.js";
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
@@ -307,5 +313,139 @@ describe("CreateTokenPanel RPC & blockheight confirmation", () => {
     );
     expect(mockConnectionCtor).not.toHaveBeenCalled();
     expect(mockDevnetConfirm).not.toHaveBeenCalled();
+  });
+
+  it("passes a VersionedTransaction with synchronous serialize() to sendTransaction so wallet adapters do not receive an empty buffer", async () => {
+    const blockhash = "11111111111111111111111111111111";
+    const mint = await Keypair.generate();
+    const legacyTx = new Transaction({
+      feePayer: TEST_WALLET,
+      blockhash: blockhash as never,
+      lastValidBlockHeight: 777777,
+    }).add(
+      SystemProgram.createAccount({
+        fromPubkey: TEST_WALLET,
+        newAccountPubkey: mint.publicKey,
+        space: 82,
+        lamports: 1_461_600,
+        programId: new PublicKey("TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA"),
+      }),
+    );
+    await legacyTx.partialSign(mint);
+
+    // Reproduce the root cause: @solana/web3.js v3 Transaction.serialize() is async,
+    // so Wallet Standard's `new Uint8Array(tx.serialize(...))` yields 0 bytes ("Reached end of buffer unexpectedly").
+    const buggySyncBytes = new Uint8Array(
+      legacyTx.serialize({
+        requireAllSignatures: false,
+        verifySignatures: false,
+      }) as unknown as ArrayLike<number>,
+    );
+    expect(buggySyncBytes.byteLength).toBe(0);
+
+    const expectedWireBytes = await legacyTx.serialize({
+      requireAllSignatures: false,
+      verifySignatures: false,
+    });
+    const txBase64 = Buffer.from(expectedWireBytes).toString("base64");
+    const sig = "6".repeat(88);
+
+    mockSendSolTx.mockImplementationOnce(async (tx: unknown) => {
+      // Wallet Standard adapter checks `"version" in tx` and calls `tx.serialize()` synchronously.
+      expect(tx).toBeInstanceOf(VersionedTransaction);
+      expect("version" in (tx as VersionedTransaction)).toBe(true);
+      const wireBytes = (tx as VersionedTransaction).serialize();
+      expect(wireBytes).toBeInstanceOf(Uint8Array);
+      expect(wireBytes.byteLength).toBe(expectedWireBytes.byteLength);
+      expect(Buffer.from(wireBytes).equals(Buffer.from(expectedWireBytes))).toBe(
+        true,
+      );
+      const reparsed = VersionedTransaction.deserialize(wireBytes);
+      expect(reparsed.signatures.length).toBe(2);
+      expect(reparsed.signatures[1].some((b) => b !== 0)).toBe(true);
+      return sig;
+    });
+    mockDevnetConfirm.mockResolvedValueOnce({ value: { err: null } });
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/launchpad/fee-quote")) {
+        return new Response(
+          JSON.stringify({ amountUsd: "1.00", quoteAvailable: true }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/launchpad/prepare")) {
+        return new Response(
+          JSON.stringify({
+            launchId: "launch_devnet_regression",
+            chainFamily: "solana",
+            network: "solana-devnet",
+            cluster: "devnet",
+            launchMechanism: "instant_pool",
+            launchProvider: "raydium_cpmm",
+            tokenMintAddress: mint.publicKey.toBase58(),
+            poolAddress: "Pool111111111111111111111111111111111111111",
+            curveAddress: null,
+            metadataUri: "https://hafnir.app/meta.json",
+            quoteMintAddress: "So11111111111111111111111111111111111111112",
+            quoteSymbol: "SOL",
+            serializedTransactions: [txBase64],
+            transactionLabels: ["Step 1: Create SPL Token (Mint & Freeze Revoked)"],
+            blockhash,
+            lastValidBlockHeight: 777777,
+            reviewSummary: {
+              tokenName: "Regression Token",
+              tokenSymbol: "REG",
+              category: "community_meme",
+              decimals: 9,
+              initialSupply: "1000000000",
+              initialLiquidity: "0.25 SOL + 80% REG",
+              initialBuySummary: null,
+              estimatedInitialBuyTokens: null,
+              graduationTarget: "N/A",
+              estimatedNetworkFee: "~0.02 SOL",
+              authorityGuarantee: "Revoked",
+              providerLabel: "Raydium CPMM (Instant Pool)",
+            },
+          }),
+          { status: 201 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          launch: {
+            id: "launch_devnet_regression",
+            tokenName: "Regression Token",
+            tokenSymbol: "REG",
+            tokenMintAddress: mint.publicKey.toBase58(),
+            network: "solana-devnet",
+          },
+        }),
+        { status: 200 },
+      );
+    });
+
+    renderPanel();
+
+    fireEvent.change(screen.getByPlaceholderText(/Hafnir Pepe/i), {
+      target: { value: "Regression Token" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/HPEPE/i), {
+      target: { value: "REG" },
+    });
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Review Launch Transaction/i }),
+    );
+
+    const signBtn = await screen.findByRole("button", {
+      name: /Sign & Launch/i,
+    });
+    fireEvent.click(signBtn);
+
+    await waitFor(() => {
+      expect(mockSendSolTx).toHaveBeenCalledTimes(1);
+    });
   });
 });
