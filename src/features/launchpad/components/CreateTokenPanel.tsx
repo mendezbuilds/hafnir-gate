@@ -59,6 +59,25 @@ function base64ToUint8Array(base64: string): Uint8Array {
   return bytes;
 }
 
+async function parseJsonResponse(
+  res: Response,
+  fallbackLabel: string,
+): Promise<Record<string, unknown>> {
+  const rawText = await res.text();
+  if (!rawText.trim()) {
+    throw new Error(
+      `${fallbackLabel} failed (HTTP ${res.status}: empty response)`,
+    );
+  }
+  try {
+    return JSON.parse(rawText) as Record<string, unknown>;
+  } catch {
+    throw new Error(
+      `${fallbackLabel} failed (HTTP ${res.status}): ${rawText.slice(0, 140)}`,
+    );
+  }
+}
+
 export function CreateTokenPanel({
   onLaunchConfirmed,
 }: CreateTokenPanelProps) {
@@ -229,11 +248,14 @@ export function CreateTokenPanel({
       }),
     });
 
-    const payload = await res.json();
+    const payload = await parseJsonResponse(res, "Prepare launch");
     if (!res.ok) {
-      throw new Error(payload.error ?? `Prepare failed (${res.status})`);
+      throw new Error(
+        (typeof payload.error === "string" && payload.error) ||
+          `Prepare failed (${res.status})`,
+      );
     }
-    const nextPrepared = payload as PreparedLaunchResponse;
+    const nextPrepared = payload as unknown as PreparedLaunchResponse;
     preparedAtRef.current = Date.now();
     setPrepared(nextPrepared);
     return nextPrepared;
@@ -462,10 +484,14 @@ export function CreateTokenPanel({
         }),
       });
 
-      const confirmPayload = await confirmRes.json();
+      const confirmPayload = await parseJsonResponse(
+        confirmRes,
+        "Launch confirmation",
+      );
       if (!confirmRes.ok) {
         throw new Error(
-          confirmPayload.error ?? `Confirmation failed (${confirmRes.status})`,
+          (typeof confirmPayload.error === "string" && confirmPayload.error) ||
+            `Confirmation failed (${confirmRes.status})`,
         );
       }
 
