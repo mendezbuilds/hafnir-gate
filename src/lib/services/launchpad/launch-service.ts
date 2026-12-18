@@ -1102,6 +1102,17 @@ export async function prepareSolanaTokenLaunch(
     await db
       .update(nativeTokenLaunch)
       .set({
+        ...(existingFeePaid
+          ? {}
+          : {
+              launchMechanism: input.launchMechanism,
+              launchProvider,
+              initialSupply: input.initialSupply,
+              initialLiquidity: input.initialQuoteLiquidity ?? null,
+              initialBuyAmount: hasInitialBuy ? initialBuyAmount : null,
+              graduationThreshold:
+                graduationTarget ?? "Instant Pool (No Curve)",
+            }),
         tokenMintAddress: mintPubkey.toBase58(),
         poolAddress,
         curveAddress,
@@ -1525,6 +1536,39 @@ export async function confirmSolanaTokenLaunch(
         error:
           "On-chain Meteora DBC virtual pool account is missing or not owned by Meteora DBC.",
       };
+    }
+
+    // Verify DBC baseVault exists and holds the curve's initial token reserves
+    // (when the RPC node returns parsed SPL token account data).
+    const baseVaultInfo = await connection
+      .getParsedAccountInfo(expectedDbcAddrs.baseVault, "confirmed")
+      .catch(() => null);
+    const baseVaultParsed = (
+      baseVaultInfo?.value?.data as {
+        parsed?: {
+          info?: {
+            owner?: string;
+            mint?: string;
+            tokenAmount?: { amount?: string };
+          };
+        };
+      } | null
+    )?.parsed?.info;
+    if (baseVaultParsed?.tokenAmount?.amount !== undefined) {
+      if (baseVaultParsed.owner !== expectedMeteoraPoolAuthority) {
+        return {
+          ok: false,
+          error:
+            "Meteora DBC base vault is not owned by the expected Meteora DBC Pool Authority.",
+        };
+      }
+      if (BigInt(baseVaultParsed.tokenAmount.amount) <= BigInt(0)) {
+        return {
+          ok: false,
+          error:
+            "Meteora DBC base vault holds zero tokens; bonding-curve reserves were not initialized.",
+        };
+      }
     }
   }
 

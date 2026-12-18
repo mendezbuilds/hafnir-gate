@@ -2319,4 +2319,182 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
       }
     }
   });
+
+  it("never emits creator mintTo for Meteora DBC launches, keeps Creator Buy ASAP separate, and updates unpaid mechanism switches", async () => {
+    const prevDevnetDbc = process.env.METEORA_DBC_CONFIG_DEVNET;
+    const devnetDbc = await Keypair.generate();
+    process.env.METEORA_DBC_CONFIG_DEVNET = devnetDbc.publicKey.toBase58();
+
+    const validConfig = Buffer.alloc(1048);
+    createHash("sha256")
+      .update("account:PoolConfig")
+      .digest()
+      .copy(validConfig, 0, 0, 8);
+    new PublicKey(SOLANA_WSOL_MINT).toBytes().forEach((b, i) => {
+      validConfig[8 + i] = b;
+    });
+
+    try {
+      mockDb.select.mockImplementation(() => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [],
+          }),
+        }),
+      }));
+      mockDb.insert.mockReturnValue({
+        values: vi.fn().mockReturnValue({
+          onConflictDoNothing: vi.fn().mockResolvedValue(undefined),
+        }),
+      });
+      mockGetAccountInfo.mockResolvedValue({
+        owner: METEORA_DBC_PROGRAM_ID,
+        data: validConfig,
+      });
+
+      // 1. Normal Meteora DBC launch (no Creator Buy): only $1 fee transfer + initialize_virtual_pool_with_spl_token
+      const normalRes = await prepareSolanaTokenLaunch(
+        "user_1",
+        {
+          ...baseDevnetInput(),
+          launchMechanism: "bonding_curve",
+          initialQuoteLiquidity: "0",
+          initialBuyAmount: "",
+          idempotencyKey: "intent_dbc_no_creator_mint",
+        },
+        "https://hafnir.app",
+      );
+      expect(normalRes.ok).toBe(true);
+      if (!normalRes.ok) return;
+
+      expect(normalRes.data.launchProvider).toBe("meteora_dbc");
+      expect(normalRes.data.transactionStepKinds).toEqual(["pool_init"]);
+      expect(normalRes.data.serializedTransactions).toHaveLength(1);
+
+      const tx1 = Transaction.from(
+        Buffer.from(normalRes.data.serializedTransactions[0], "base64"),
+      );
+      const tokenProgramId = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
+      const ataProgramId = "ATokenGPvbdGVxr1b2hvZbsiqW5xWH25efTNsLJA8knL";
+      const programIds = tx1.instructions.map((ix) => ix.programId.toBase58());
+      expect(programIds).toEqual([
+        "11111111111111111111111111111111", // $1 HAFNIR creation fee
+        METEORA_DBC_PROGRAM_ID.toBase58(), // initialize_virtual_pool_with_spl_token
+      ]);
+      expect(programIds).not.toContain(tokenProgramId);
+      expect(programIds).not.toContain(ataProgramId);
+
+      // Verify initialize_virtual_pool_with_spl_token accounts include Pool Authority & Base Vault
+      const dbcIx = tx1.instructions[1];
+      const expectedDbc = await findMeteoraDbcAddresses({
+        config: devnetDbc.publicKey,
+        baseMint: new PublicKey(normalRes.data.tokenMintAddress),
+        quoteMint: new PublicKey(SOLANA_WSOL_MINT),
+      });
+      expect(dbcIx.keys[1]?.pubkey.toBase58()).toBe(
+        "FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM",
+      );
+      expect(dbcIx.keys[6]?.pubkey.toBase58()).toBe(
+        expectedDbc.baseVault.toBase58(),
+      );
+
+      // 2. Optional Creator Buy ASAP on Meteora DBC is a separate swap tx (not mintTo)
+      const buyRes = await prepareSolanaTokenLaunch(
+        "user_1",
+        {
+          ...baseDevnetInput(),
+          launchMechanism: "bonding_curve",
+          initialQuoteLiquidity: "0",
+          initialBuyAmount: "0.05",
+          idempotencyKey: "intent_dbc_with_creator_buy",
+        },
+        "https://hafnir.app",
+      );
+      expect(buyRes.ok).toBe(true);
+      if (!buyRes.ok) return;
+
+      expect(buyRes.data.transactionStepKinds).toEqual([
+        "pool_init",
+        "initial_buy",
+      ]);
+      expect(buyRes.data.serializedTransactions).toHaveLength(2);
+      const buyTx1 = Transaction.from(
+        Buffer.from(buyRes.data.serializedTransactions[0], "base64"),
+      );
+      expect(buyTx1.instructions.map((ix) => ix.programId.toBase58())).toEqual([
+        "11111111111111111111111111111111",
+        METEORA_DBC_PROGRAM_ID.toBase58(),
+      ]);
+      const buyTx2 = Transaction.from(
+        Buffer.from(buyRes.data.serializedTransactions[1], "base64"),
+      );
+      expect(
+        buyTx2.instructions.some(
+          (ix) => ix.programId.toBase58() === METEORA_DBC_PROGRAM_ID.toBase58(),
+        ),
+      ).toBe(true);
+
+      // 3. Unpaid mechanism switch (instant_pool -> bonding_curve) updates DB launchMechanism & launchProvider
+      const unpaidInstantRow = {
+        id: "launch_unpaid_instant",
+        creatorUserId: "user_1",
+        creatorWallet: creator.publicKey.toBase58(),
+        network: "solana-devnet",
+        launchMechanism: "instant_pool",
+        launchPlatform: "hafnir",
+        launchProvider: "meteora_damm_v2",
+        tokenMintAddress: (await Keypair.generate()).publicKey.toBase58(),
+        tokenName: "Hafnir Devnet",
+        tokenSymbol: "HDVN",
+        decimals: 9,
+        metadataUri: "https://hafnir.app/api/launchpad/metadata/launch_unpaid_instant",
+        initialSupply: "1000000000",
+        feeStatus: "awaiting_signature",
+        creationFeeTxHash: null,
+        launchStatus: "awaiting_signature",
+        updatedAt: new Date(Date.now() - 60_000),
+        createdAt: new Date(Date.now() - 60_000),
+      };
+      mockDb.select.mockImplementation(() => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [unpaidInstantRow],
+          }),
+        }),
+      }));
+      const updateSetSpy = vi.fn().mockReturnValue({
+        where: vi.fn().mockResolvedValue(undefined),
+      });
+      mockDb.update.mockReturnValue({ set: updateSetSpy });
+
+      const switchedRes = await prepareSolanaTokenLaunch(
+        "user_1",
+        {
+          ...baseDevnetInput(),
+          launchMechanism: "bonding_curve",
+          initialQuoteLiquidity: "0",
+          initialBuyAmount: "",
+          idempotencyKey: "intent_unpaid_switch",
+          forceRefresh: true,
+        },
+        "https://hafnir.app",
+      );
+      expect(switchedRes.ok).toBe(true);
+      if (switchedRes.ok) {
+        expect(switchedRes.data.launchProvider).toBe("meteora_dbc");
+        expect(updateSetSpy).toHaveBeenCalledWith(
+          expect.objectContaining({
+            launchMechanism: "bonding_curve",
+            launchProvider: "meteora_dbc",
+          }),
+        );
+      }
+    } finally {
+      if (prevDevnetDbc === undefined) {
+        delete process.env.METEORA_DBC_CONFIG_DEVNET;
+      } else {
+        process.env.METEORA_DBC_CONFIG_DEVNET = prevDevnetDbc;
+      }
+    }
+  });
 });
