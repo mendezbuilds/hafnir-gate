@@ -753,16 +753,12 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
       setupTxSignature: "9".repeat(88),
     });
     expect(okConf.ok).toBe(true);
-    expect(ledgerInsertSpy).toHaveBeenCalledWith(
-      expect.objectContaining({
-        id: `fee_launch_${launchRow.id}`,
-        idempotencyKey: `launch_fee:${launchRow.id}`,
-        launchId: launchRow.id,
-        network: "solana-devnet",
-        feeRecipient: devnetTreasury.publicKey.toBase58(),
-        feeAmountRaw: "10000000",
-      }),
-    );
+    if (okConf.ok) {
+      expect(okConf.data.launchStatus).toBe("confirmed");
+      expect(okConf.data.creationFeeAmountWei).toBe("10000000");
+    }
+    // Devnet launches verify the fee on-chain without polluting the mainnet-only platform_fee_ledger
+    expect(ledgerInsertSpy).not.toHaveBeenCalled();
   });
 
   it("verifies Meteora DAMM v2 pool ownership during confirmSolanaTokenLaunch", async () => {

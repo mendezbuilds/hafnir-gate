@@ -1344,7 +1344,7 @@ export async function confirmSolanaTokenLaunch(
     verifiedCreationFeeTxSig &&
     updated.creationFeeRecipient &&
     updated.creatorUserId &&
-    (updated.network === "solana" || updated.network === "solana-devnet")
+    updated.network === "solana"
   ) {
     let feeAssetPriceUsd: string | null = updated.creationFeeEthPriceUsd ?? null;
     let feeUsdAmount: string | null = updated.creationFeeUsdAmount ?? null;
@@ -1368,7 +1368,7 @@ export async function confirmSolanaTokenLaunch(
       .values({
         id: `fee_launch_${updated.id}`,
         idempotencyKey: `launch_fee:${updated.id}`,
-        network: updated.network,
+        network: "solana",
         chainId: null,
         productCategory: "launchpad",
         venue: updated.launchProvider,
