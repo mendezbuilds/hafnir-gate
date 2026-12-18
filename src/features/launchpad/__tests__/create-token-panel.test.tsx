@@ -228,8 +228,15 @@ describe("CreateTokenPanel RPC & blockheight confirmation", () => {
     expiredErr.name = "TransactionExpiredBlockheightExceededError";
     mockMainnetConfirm.mockRejectedValueOnce(expiredErr);
 
-    vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/launchpad/fee-quote")) {
+        return new Response(
+          JSON.stringify({ amountUsd: "1.00", quoteAvailable: true }),
+          { status: 200 },
+        );
+      }
+      return new Response(
         JSON.stringify({
           launchId: "launch_mainnet_1",
           chainFamily: "solana",
@@ -263,8 +270,8 @@ describe("CreateTokenPanel RPC & blockheight confirmation", () => {
           },
         }),
         { status: 201 },
-      ),
-    );
+      );
+    });
 
     renderPanel();
 

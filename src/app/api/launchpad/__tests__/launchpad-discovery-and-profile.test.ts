@@ -19,7 +19,10 @@ vi.mock("@/lib/services/launchpad", () => ({
   listFirstPartyLaunchpadTokens: mockListFirstParty,
   getPublicLaunchTokenProfile: mockGetPublicProfile,
   computeOneUsdInEthWei: mockComputeFee,
+  computeOneUsdInSolLamports: vi.fn(),
   resolveRobinhoodTreasuryAddress: mockResolveTreasury,
+  resolveRobinhoodBondingFactoryAddress: vi.fn(() => ({ ok: false })),
+  resolveSolanaLaunchTreasuryAddress: vi.fn(() => ({ ok: false })),
   ROBINHOOD_CREATION_FEE_USD: "1.00",
 }));
 

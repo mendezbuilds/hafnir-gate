@@ -117,21 +117,25 @@ export function CreateTokenPanel({
   const evmChainMismatch = isEvm && evmConnected && evmChainId !== 4663;
 
   const { data: feeQuote } = useQuery<{
+    network: string;
     amountUsd: string;
+    nativeSymbol: "ETH" | "SOL";
     treasuryConfigured: boolean;
     feeRouterConfigured: boolean;
+    bondingFactoryConfigured?: boolean;
     quoteAvailable: boolean;
     amountEthFormatted: string | null;
     ethPriceUsd: string | null;
     unavailableReason: string | null;
   }>({
-    queryKey: ["launchpad-fee-quote"],
+    queryKey: ["launchpad-fee-quote", network],
     queryFn: async () => {
-      const res = await fetch("/api/launchpad/fee-quote");
+      const res = await fetch(
+        `/api/launchpad/fee-quote?network=${encodeURIComponent(network)}`,
+      );
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return res.json();
     },
-    enabled: isEvm,
     staleTime: 60_000,
     refetchOnWindowFocus: false,
   });
@@ -140,7 +144,6 @@ export function CreateTokenPanel({
     setNetwork(next);
     setErrorMessage(null);
     if (next === "robinhood") {
-      setLaunchMechanism("instant_pool");
       setInitialQuoteLiquidity("0.02");
     } else {
       setInitialQuoteLiquidity("0.25");
@@ -188,13 +191,6 @@ export function CreateTokenPanel({
 
     if (!walletConnected || !walletAddress) {
       openWalletModal({ mode: "link" });
-      return;
-    }
-
-    if (isEvm && launchMechanism === "bonding_curve") {
-      setErrorMessage(
-        "Bonding Curve is unavailable on Robinhood Chain (no verified open-ABI bonding curve protocol is deployed). Select Instant Pool or switch to Solana.",
-      );
       return;
     }
 
@@ -727,17 +723,14 @@ export function CreateTokenPanel({
                   </button>
                   <button
                     type="button"
-                    disabled={isEvm}
                     onClick={() => setLaunchMechanism("bonding_curve")}
-                    className={`rounded-xl border px-3 py-2 text-xs font-medium transition ${
-                      isEvm
-                        ? "border-white/[0.05] bg-white/[0.01] text-[#5e727e] cursor-not-allowed"
-                        : launchMechanism === "bonding_curve"
-                          ? "border-[#19e6a2]/45 bg-[#19e6a2]/15 text-[#84fbe0] cursor-pointer"
-                          : "border-white/[0.08] bg-white/[0.02] text-[#8fa3ae] hover:text-[#f4f8fa] cursor-pointer"
+                    className={`rounded-xl border px-3 py-2 text-xs font-medium transition cursor-pointer ${
+                      launchMechanism === "bonding_curve"
+                        ? "border-[#19e6a2]/45 bg-[#19e6a2]/15 text-[#84fbe0]"
+                        : "border-white/[0.08] bg-white/[0.02] text-[#8fa3ae] hover:text-[#f4f8fa]"
                     }`}
                   >
-                    Bonding Curve {isEvm ? "(Unavailable)" : ""}
+                    Bonding Curve
                   </button>
                 </div>
               </div>
@@ -924,25 +917,39 @@ export function CreateTokenPanel({
               </p>
             </div>
 
-            {isEvm && (
-              <div className="rounded-xl border border-[#8fd3ff]/20 bg-[#8fd3ff]/5 p-3 text-xs">
-                <div className="flex items-center justify-between gap-2">
-                  <span className="font-semibold text-[#8fd3ff]">
-                    Transparent $1.00 Creation Fee
-                  </span>
-                  <span className="font-mono text-[#e4edf2]">
-                    {feeQuote?.quoteAvailable && feeQuote.amountEthFormatted
-                      ? `~${feeQuote.amountEthFormatted} ETH ($${feeQuote.ethPriceUsd}/ETH)`
-                      : "$1.00 in ETH"}
-                  </span>
-                </div>
-                <p className="mt-1 text-[11px] text-[#8fa3ae]">
-                  {feeQuote?.unavailableReason
-                    ? feeQuote.unavailableReason
-                    : "Verified on-chain transfer to HAFNIR Treasury before ERC-20 deployment."}
+            {launchMechanism === "bonding_curve" && (
+              <div className="rounded-xl border border-[#19e6a2]/20 bg-[#19e6a2]/5 p-3 text-xs">
+                <p className="font-semibold text-[#84fbe0]">
+                  {isEvm
+                    ? "HAFNIR Bonding Curve (Robinhood Chain 4663)"
+                    : "Meteora Dynamic Bonding Curve (Solana)"}
+                </p>
+                <p className="mt-1 text-[11px] text-[#96aab6]">
+                  No initial DEX liquidity deposit required.{" "}
+                  {isEvm
+                    ? "80% of supply is sold on the curve and 20% is reserved for automatic Uniswap v3 graduation (LP burned)."
+                    : "Graduates automatically upon reaching the 85 SOL curve target."}
                 </p>
               </div>
             )}
+
+            <div className="rounded-xl border border-[#8fd3ff]/20 bg-[#8fd3ff]/5 p-3 text-xs">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-semibold text-[#8fd3ff]">
+                  Transparent $1.00 Creation Fee
+                </span>
+                <span className="font-mono text-[#e4edf2]">
+                  {feeQuote?.quoteAvailable && feeQuote.amountEthFormatted
+                    ? `~${feeQuote.amountEthFormatted} ${feeQuote.nativeSymbol ?? quoteSymbol} ($${feeQuote.ethPriceUsd}/${feeQuote.nativeSymbol ?? quoteSymbol})`
+                    : `$1.00 in ${quoteSymbol}`}
+                </span>
+              </div>
+              <p className="mt-1 text-[11px] text-[#8fa3ae]">
+                {feeQuote?.unavailableReason
+                  ? feeQuote.unavailableReason
+                  : "Verified on-chain transfer to HAFNIR Treasury, separate from network gas and liquidity."}
+              </p>
+            </div>
 
             {/* Collapsible Optional Social Links */}
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.015] px-3.5 py-2.5">

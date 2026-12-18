@@ -20,6 +20,7 @@ export const LAUNCH_PROVIDERS = [
   "meteora_dbc",
   "raydium_cpmm",
   "uniswap_v3",
+  "hafnir_bonding_v1",
 ] as const;
 export type LaunchProvider = (typeof LAUNCH_PROVIDERS)[number];
 

@@ -14,11 +14,20 @@ import {
   recordIdempotentPlatformActivity,
 } from "@/lib/services/activity";
 import { getDb } from "@/lib/db";
-import { nativeTokenLaunch } from "@/lib/db/schema";
+import {
+  marketAsset,
+  nativeTokenLaunch,
+  platformFeeLedger,
+} from "@/lib/db/schema";
+import {
+  computeAssetUsdFixedPoint,
+  parseDecimalPriceToScaledBigInt,
+} from "@/lib/services/fee-ledger";
 import {
   upsertMarketAsset,
   upsertMarketPool,
 } from "@/lib/services/market-catalog";
+import { getMarketDataSnapshot } from "@/lib/services/market-data";
 import { verifyAndAssessAsset } from "@/lib/services/verification";
 import { requireOwnedWallet } from "@/lib/wallet/service";
 import {
@@ -55,6 +64,118 @@ import {
   SOLANA_WSOL_MINT,
   type SolanaLaunchCluster,
 } from "./types";
+
+const SOLANA_USD_SCALE = BigInt(100_000_000); // 1e8
+const LAMPORTS_PER_SOL_BIG = BigInt(LAMPORTS_PER_SOL);
+const MAX_SOL_PRICE_AGE_MS = 5 * 60 * 1000;
+const MAX_SOL_PRICE_FUTURE_SKEW_MS = 120_000;
+const SOL_FEE_TOLERANCE_BPS = 500; // 5%
+
+export function resolveSolanaLaunchTreasuryAddress():
+  | { ok: true; pubkey: PublicKey; address: string }
+  | { ok: false; error: string } {
+  const raw = process.env.HAFNIR_SOLANA_FEE_RECIPIENT?.trim();
+  if (!raw) {
+    return {
+      ok: false,
+      error:
+        "HAFNIR_SOLANA_FEE_RECIPIENT is not configured. $1.00 creation fee collection cannot proceed.",
+    };
+  }
+  try {
+    const pubkey = new PublicKey(raw);
+    const addr = pubkey.toBase58();
+    if (
+      addr === SystemProgram.programId.toBase58() ||
+      addr === SOLANA_WSOL_MINT
+    ) {
+      return {
+        ok: false,
+        error: "HAFNIR_SOLANA_FEE_RECIPIENT cannot be SystemProgram or WSOL.",
+      };
+    }
+    return { ok: true, pubkey, address: addr };
+  } catch {
+    return {
+      ok: false,
+      error: "HAFNIR_SOLANA_FEE_RECIPIENT is not a valid Solana public key.",
+    };
+  }
+}
+
+export async function computeOneUsdInSolLamports(
+  nowMs = Date.now(),
+): Promise<
+  | {
+      ok: true;
+      data: {
+        feeLamports: bigint;
+        feeSolFormatted: string;
+        solPriceUsd: string;
+        solPriceNumber: number;
+        valuationSource: string;
+        valuedAt: Date;
+      };
+    }
+  | { ok: false; error: string }
+> {
+  const snapshot = await getMarketDataSnapshot();
+  if (snapshot.status !== "live") {
+    return {
+      ok: false,
+      error:
+        snapshot.unavailableReason ??
+        "Live SOL/USD price feed is unavailable to calculate the $1 creation fee.",
+    };
+  }
+  if (
+    typeof snapshot.fetchedAt !== "number" ||
+    !Number.isFinite(snapshot.fetchedAt)
+  ) {
+    return {
+      ok: false,
+      error: "SOL/USD price timestamp is missing; cannot validate freshness.",
+    };
+  }
+  const ageMs = nowMs - snapshot.fetchedAt;
+  if (ageMs > MAX_SOL_PRICE_AGE_MS || ageMs < -MAX_SOL_PRICE_FUTURE_SKEW_MS) {
+    return {
+      ok: false,
+      error:
+        "SOL/USD price snapshot is stale; cannot safely compute the $1 creation fee.",
+    };
+  }
+  const solPriceUsd = snapshot.nativePricesUsd?.SOL;
+  if (
+    typeof solPriceUsd !== "number" ||
+    !Number.isFinite(solPriceUsd) ||
+    solPriceUsd <= 0
+  ) {
+    return {
+      ok: false,
+      error: "SOL/USD spot price is unavailable from live market feed.",
+    };
+  }
+  const solPriceScaled = parseDecimalPriceToScaledBigInt(solPriceUsd);
+  if (!solPriceScaled || solPriceScaled <= BigInt(0)) {
+    return { ok: false, error: "Invalid SOL/USD spot price precision." };
+  }
+  const numerator = LAMPORTS_PER_SOL_BIG * SOLANA_USD_SCALE;
+  const feeLamports =
+    (numerator + solPriceScaled - BigInt(1)) / solPriceScaled;
+
+  return {
+    ok: true,
+    data: {
+      feeLamports,
+      feeSolFormatted: (Number(feeLamports) / LAMPORTS_PER_SOL).toFixed(6),
+      solPriceUsd: solPriceUsd.toFixed(2),
+      solPriceNumber: solPriceUsd,
+      valuationSource: `${snapshot.providerName ?? "CoinGecko"}:launchpad_fee`,
+      valuedAt: new Date(snapshot.fetchedAt),
+    },
+  };
+}
 
 export function resolveLaunchCluster(
   network: "solana" | "solana-devnet",
@@ -345,6 +466,20 @@ export async function prepareSolanaTokenLaunch(
       ? PLATFORM_GRADUATION_TARGETS[solQuoteSymbol]
       : null;
 
+  // Resolve $1.00 HAFNIR creation fee in SOL (mandatory on mainnet, optional if unconfigured on devnet)
+  const solTreasuryCfg = resolveSolanaLaunchTreasuryAddress();
+  const solFeeQuoteRes = solTreasuryCfg.ok
+    ? await computeOneUsdInSolLamports()
+    : null;
+  if (input.network === "solana") {
+    if (!solTreasuryCfg.ok) return solTreasuryCfg;
+    if (solFeeQuoteRes && !solFeeQuoteRes.ok) return solFeeQuoteRes;
+  }
+  const creationFeeLamports =
+    solTreasuryCfg.ok && solFeeQuoteRes?.ok
+      ? solFeeQuoteRes.data.feeLamports
+      : BigInt(0);
+
   if (launchProvider === "raydium_cpmm") {
     const creatorBaseAta = await findAssociatedTokenAddress(
       creatorPubkey,
@@ -358,6 +493,15 @@ export async function prepareSolanaTokenLaunch(
     });
 
     // Platform-controlled fixed supply: always revoke freeze & mint authority
+    if (solTreasuryCfg.ok && creationFeeLamports > BigInt(0)) {
+      tx1.add(
+        SystemProgram.transfer({
+          fromPubkey: creatorPubkey,
+          toPubkey: solTreasuryCfg.pubkey,
+          lamports: creationFeeLamports,
+        }),
+      );
+    }
     tx1.add(
       SystemProgram.createAccount({
         fromPubkey: creatorPubkey,
@@ -549,6 +693,15 @@ export async function prepareSolanaTokenLaunch(
       uri: metadataUri,
     });
 
+    if (solTreasuryCfg.ok && creationFeeLamports > BigInt(0)) {
+      tx1.add(
+        SystemProgram.transfer({
+          fromPubkey: creatorPubkey,
+          toPubkey: solTreasuryCfg.pubkey,
+          lamports: creationFeeLamports,
+        }),
+      );
+    }
     tx1.add(dbc.instruction);
     await tx1.partialSign(mintKeypair);
     curveAddress = dbc.pool.toBase58();
@@ -592,6 +745,16 @@ export async function prepareSolanaTokenLaunch(
     quoteSymbol: solQuoteSymbol,
     poolAddress,
     curveAddress,
+    creationFeeAmountWei:
+      creationFeeLamports > BigInt(0) ? creationFeeLamports.toString() : null,
+    creationFeeEthPriceUsd:
+      solFeeQuoteRes?.ok ? solFeeQuoteRes.data.solPriceUsd : null,
+    creationFeeUsdAmount:
+      creationFeeLamports > BigInt(0) ? "1.00" : null,
+    creationFeeRecipient:
+      solTreasuryCfg.ok && creationFeeLamports > BigInt(0)
+        ? solTreasuryCfg.address
+        : null,
     launchStatus: "awaiting_signature",
   });
 
@@ -639,6 +802,16 @@ export async function prepareSolanaTokenLaunch(
       transactionLabels,
       blockhash: recentBlockhash.blockhash,
       lastValidBlockHeight: Number(recentBlockhash.lastValidBlockHeight),
+      creationFee:
+        solTreasuryCfg.ok && solFeeQuoteRes?.ok
+          ? {
+              amountUsd: "1.00",
+              amountWei: solFeeQuoteRes.data.feeLamports.toString(),
+              amountEthFormatted: solFeeQuoteRes.data.feeSolFormatted,
+              ethPriceUsd: solFeeQuoteRes.data.solPriceUsd,
+              treasuryAddress: solTreasuryCfg.address,
+            }
+          : undefined,
       reviewSummary: {
         tokenName: input.name,
         tokenSymbol: input.symbol,
@@ -655,6 +828,10 @@ export async function prepareSolanaTokenLaunch(
         estimatedInitialBuyTokens,
         graduationTarget,
         estimatedNetworkFee: `~${estimatedNetworkFeeSol} SOL`,
+        creationFeeSummary:
+          solTreasuryCfg.ok && solFeeQuoteRes?.ok
+            ? `$1.00 (~${solFeeQuoteRes.data.feeSolFormatted} SOL @ $${solFeeQuoteRes.data.solPriceUsd}/SOL)`
+            : undefined,
         authorityGuarantee:
           "Platform-enforced: Mint Authority & Freeze Authority permanently revoked on-chain",
         providerLabel:
@@ -947,6 +1124,69 @@ export async function confirmSolanaTokenLaunch(
     ? new Date(Number(onChainTx.blockTime) * 1000)
     : new Date();
 
+  // Verify $1.00 SOL creation fee transfer if configured on the prepared launch
+  let verifiedCreationFeeLamports: bigint | null = null;
+  let verifiedCreationFeeTxSig: string | null = null;
+  if (launch.creationFeeRecipient && launch.creationFeeAmountWei) {
+    const feeSig = input.setupTxSignature ?? input.txSignature;
+    let feeTx = feeSig === input.txSignature ? onChainTx : null;
+    if (!feeTx) {
+      try {
+        feeTx = await connection.getTransaction(feeSig, {
+          commitment: "confirmed",
+          maxSupportedTransactionVersion: 0,
+        });
+      } catch {
+        feeTx = null;
+      }
+    }
+    if (!feeTx || feeTx.meta?.err) {
+      return {
+        ok: false,
+        error: "Solana $1.00 creation fee transaction not found or failed on-chain.",
+      };
+    }
+
+    const feeMsg = feeTx.transaction.message;
+    const feeKeys = feeMsg.getAccountKeys({
+      accountKeysFromLookups: feeTx.meta?.loadedAddresses,
+    });
+    let recipientIdx = -1;
+    for (let i = 0; i < feeKeys.length; i += 1) {
+      if (feeKeys.get(i)?.toBase58() === launch.creationFeeRecipient) {
+        recipientIdx = i;
+        break;
+      }
+    }
+    if (
+      recipientIdx < 0 ||
+      !feeTx.meta?.preBalances ||
+      !feeTx.meta?.postBalances
+    ) {
+      return {
+        ok: false,
+        error:
+          "Solana creation fee transaction did not credit HAFNIR_SOLANA_FEE_RECIPIENT.",
+      };
+    }
+
+    const deltaLamports =
+      BigInt(feeTx.meta.postBalances[recipientIdx]) -
+      BigInt(feeTx.meta.preBalances[recipientIdx]);
+    const minAcceptable =
+      (BigInt(launch.creationFeeAmountWei) *
+        BigInt(10_000 - SOL_FEE_TOLERANCE_BPS)) /
+      BigInt(10_000);
+    if (deltaLamports < minAcceptable || deltaLamports <= BigInt(0)) {
+      return {
+        ok: false,
+        error: `Solana creation fee transfer (${deltaLamports.toString()} lamports) is below the 5% tolerance floor (${minAcceptable.toString()} lamports).`,
+      };
+    }
+    verifiedCreationFeeLamports = deltaLamports;
+    verifiedCreationFeeTxSig = feeSig;
+  }
+
   let catalogAssetId: string | null = null;
   if (launch.network === "solana") {
     const origin =
@@ -995,6 +1235,12 @@ export async function confirmSolanaTokenLaunch(
     .set({
       assetId: catalogAssetId,
       txSignature: input.txSignature,
+      setupTxSignature: input.setupTxSignature ?? null,
+      initialBuyTxSignature: input.initialBuyTxSignature ?? null,
+      creationFeeTxHash: verifiedCreationFeeTxSig,
+      creationFeeAmountWei: verifiedCreationFeeLamports
+        ? verifiedCreationFeeLamports.toString()
+        : launch.creationFeeAmountWei,
       launchStatus: "confirmed",
       authoritiesRevoked,
       errorMessage: null,
@@ -1002,6 +1248,72 @@ export async function confirmSolanaTokenLaunch(
     })
     .where(eq(nativeTokenLaunch.id, launch.id))
     .returning();
+
+  if (
+    verifiedCreationFeeLamports &&
+    verifiedCreationFeeTxSig &&
+    updated.creationFeeRecipient &&
+    updated.creatorUserId &&
+    updated.network === "solana"
+  ) {
+    let feeAssetPriceUsd: string | null = updated.creationFeeEthPriceUsd ?? null;
+    let feeUsdAmount: string | null = updated.creationFeeUsdAmount ?? null;
+    const valuationSource: string | null = feeAssetPriceUsd
+      ? "CoinGecko:launchpad_prepare"
+      : null;
+    if (feeAssetPriceUsd) {
+      const computed = computeAssetUsdFixedPoint({
+        amountRaw: verifiedCreationFeeLamports.toString(),
+        assetDecimals: 9,
+        priceUsd: feeAssetPriceUsd,
+      });
+      if (computed) {
+        feeAssetPriceUsd = computed.assetPriceUsd;
+        feeUsdAmount = computed.usdAmount;
+      }
+    }
+
+    await db
+      .insert(platformFeeLedger)
+      .values({
+        id: `fee_launch_${updated.id}`,
+        idempotencyKey: `launch_fee:${updated.id}`,
+        network: "solana",
+        chainId: null,
+        productCategory: "launchpad",
+        venue: updated.launchProvider,
+        solanaExecutionId: null,
+        evmExecutionId: null,
+        launchId: updated.id,
+        txReference: verifiedCreationFeeTxSig,
+        eventName: "CreationFeeTransfer",
+        eventLogIndex: null,
+        tokenAddress: updated.tokenMintAddress,
+        direction: "creation_fee",
+        feeAssetAddress: SOLANA_WSOL_MINT,
+        feeAssetSymbol: "SOL",
+        feeAssetDecimals: 9,
+        feeBps: 0,
+        feeAmountRaw: verifiedCreationFeeLamports.toString(),
+        feeRecipient: updated.creationFeeRecipient,
+        feeAccount: updated.creationFeeRecipient,
+        usdValuationStatus: feeAssetPriceUsd ? "available" : "unavailable",
+        feeAssetPriceUsd,
+        feeUsdAmount,
+        valuationSource,
+        valuedAt: feeAssetPriceUsd ? confirmedAt : null,
+        traderUserId: updated.creatorUserId,
+        traderWallet: updated.creatorWallet,
+        creatorUserId: updated.creatorUserId,
+        creatorWallet: updated.creatorWallet,
+        referrerUserId: null,
+        attributionStatus: "trader_only",
+        reconciliationStatus: "reconciled",
+        confirmedAt,
+        reconciledAt: new Date(),
+      })
+      .onConflictDoNothing();
+  }
 
   if (launch.network === "solana") {
     try {
@@ -1085,4 +1397,56 @@ export async function getLaunchMetadataById(launchId: string) {
       discord: launch.discordUrl || undefined,
     },
   };
+}
+
+/**
+ * Atomically marks a HAFNIR Solana bonding-curve launch as graduated
+ * when its on-chain pool migrates to the destination DEX pool.
+ */
+export async function syncSolanaBondingGraduation(
+  mintAddress: string,
+  graduatedPoolAddress: string,
+): Promise<{ ok: true; updated: boolean } | { ok: false; error: string }> {
+  const db = getDb();
+  const rows = await db
+    .select()
+    .from(nativeTokenLaunch)
+    .where(eq(nativeTokenLaunch.tokenMintAddress, mintAddress.trim()))
+    .limit(1);
+
+  const launch = rows[0];
+  if (!launch) {
+    return { ok: false, error: "HAFNIR launch record not found for mint" };
+  }
+  if (launch.launchMechanism !== "bonding_curve") {
+    return {
+      ok: false,
+      error: "Only bonding_curve launches can graduate",
+    };
+  }
+  if (launch.graduated && launch.graduatedPoolAddress === graduatedPoolAddress) {
+    return { ok: true, updated: false };
+  }
+
+  await db
+    .update(nativeTokenLaunch)
+    .set({
+      graduated: true,
+      graduatedPoolAddress,
+      launchStatus: "graduated",
+    })
+    .where(eq(nativeTokenLaunch.id, launch.id));
+
+  if (launch.assetId) {
+    await db
+      .update(marketAsset)
+      .set({
+        graduated: true,
+        bondingCurveProgressPct: 100,
+        primaryPoolAddress: graduatedPoolAddress,
+      })
+      .where(eq(marketAsset.id, launch.assetId));
+  }
+
+  return { ok: true, updated: true };
 }

@@ -43,6 +43,10 @@ import { HAFNIR_EVM_FEE_BPS } from "@/lib/services/trading-evm/types";
 import { verifyAndAssessAsset } from "@/lib/services/verification";
 import { requireOwnedWallet } from "@/lib/wallet/service";
 import {
+  confirmRobinhoodBondingLaunch,
+  prepareRobinhoodBondingLaunch,
+} from "./robinhood-bonding";
+import {
   FIXED_SUPPLY_ERC20_ABI,
   FIXED_SUPPLY_ERC20_BYTECODE,
   matchesFixedSupplyErc20RuntimeBytecode,
@@ -279,11 +283,12 @@ export async function prepareRobinhoodTokenLaunch(
   }
 
   if (input.launchMechanism === "bonding_curve") {
-    return {
-      ok: false,
-      error:
-        "Bonding Curve launches are unavailable on Robinhood Chain: Use Instant Pool (Uniswap v3) instead.",
-    };
+    return prepareRobinhoodBondingLaunch(
+      userId,
+      input,
+      appOrigin,
+      clientOverride,
+    );
   }
 
   if (!isAddress(input.creatorWallet)) {
@@ -771,6 +776,15 @@ export async function confirmRobinhoodTokenLaunch(
 ): Promise<
   { ok: true; data: NativeLaunchRecord } | { ok: false; error: string }
 > {
+  if (launch.launchMechanism === "bonding_curve") {
+    return confirmRobinhoodBondingLaunch(
+      launch,
+      input,
+      serializeRecord,
+      clientOverride,
+    );
+  }
+
   // Duplicate confirmation / idempotent replay protection
   if (launch.launchStatus === "confirmed") {
     if (launch.txSignature?.toLowerCase() === input.txSignature.toLowerCase()) {

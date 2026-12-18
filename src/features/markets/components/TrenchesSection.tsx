@@ -1892,6 +1892,15 @@ export function TrenchesSection({
                           })()}
                           <div className="mt-0.5 flex flex-wrap items-center gap-2 font-mono text-[10px] text-[#5e727e]">
                             <span>{abbreviateContractAddress(asset.address)} · SOL</span>
+                            {(asset.origin === "hafnir_bonding" ||
+                              asset.origin === "hafnir_instant_pool") && (
+                              <span
+                                data-testid={`trenches-hafnir-badge-${asset.symbol}`}
+                                className="rounded border border-[#19e6a2]/35 bg-[#19e6a2]/12 px-1.5 py-0.5 text-[9px] font-semibold text-[#19e6a2]"
+                              >
+                                HAFNIR Native
+                              </span>
+                            )}
                             {board.id === "graduated" && lifecycle.venueLabel ? (
                               <span
                                 data-testid={`trenches-venue-${asset.symbol}`}
