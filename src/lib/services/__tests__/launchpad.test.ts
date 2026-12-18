@@ -1,3 +1,4 @@
+// @vitest-environment node
 import { createHash } from "node:crypto";
 import { Keypair, PublicKey, Transaction } from "@solana/web3.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -107,6 +108,40 @@ describe("Phase C Solana Launchpad builders & validation", () => {
     );
     expect(instruction.keys).toHaveLength(16);
     expect(instruction.data.length).toBeGreaterThan(20);
+
+    // Verify pool PDA matches sorted-mint derivation regardless of whether baseMint < quoteMint or baseMint > quoteMint
+    const {
+      deriveDbcPoolAddress,
+      deriveDbcTokenVaultAddress,
+    } = await import("@meteora-ag/dynamic-bonding-curve-sdk");
+    const sdkShim = (pk: PublicKey) =>
+      ({
+        toBuffer: () => Buffer.from(pk.toBytes()),
+        toBytes: () => pk.toBytes(),
+        toBase58: () => pk.toBase58(),
+      }) as unknown as Parameters<typeof deriveDbcPoolAddress>[0];
+
+    const lowMint = new PublicKey("11111111111111111111111111111112");
+    const highMint = new PublicKey("Zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz".slice(0, 44).replace(/z/g, "z"));
+    for (const candidateBase of [lowMint, highMint]) {
+      const derived = await findMeteoraDbcAddresses({
+        config,
+        baseMint: candidateBase,
+        quoteMint,
+      });
+      const expectedPool = deriveDbcPoolAddress(
+        sdkShim(quoteMint),
+        sdkShim(candidateBase),
+        sdkShim(config),
+      );
+      expect(derived.pool.toBase58()).toBe(expectedPool.toBase58());
+      expect(derived.baseVault.toBase58()).toBe(
+        deriveDbcTokenVaultAddress(expectedPool, sdkShim(candidateBase)).toBase58(),
+      );
+      expect(derived.quoteVault.toBase58()).toBe(
+        deriveDbcTokenVaultAddress(expectedPool, sdkShim(quoteMint)).toBase58(),
+      );
+    }
   });
 
   it("serializes Metaplex CreateMetadataAccountV3 with discriminator 33", async () => {

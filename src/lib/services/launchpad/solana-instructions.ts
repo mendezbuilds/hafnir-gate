@@ -507,21 +507,24 @@ export async function findMeteoraDbcAddresses(params: {
   baseMint: PublicKey;
   quoteMint: PublicKey;
 }) {
+  // Matches @meteora-ag/dynamic-bonding-curve-sdk deriveDbcPoolAddress:
+  // getFirstKey(quoteMint, baseMint) puts the byte-wise greater pubkey first.
+  const quoteBuf = Buffer.from(params.quoteMint.toBytes());
+  const baseBuf = Buffer.from(params.baseMint.toBytes());
+  const cmp = Buffer.compare(quoteBuf, baseBuf);
+  const firstKey = cmp === 1 ? quoteBuf : baseBuf;
+  const secondKey = cmp === 1 ? baseBuf : quoteBuf;
+
   const [pool] = await PublicKey.findProgramAddress(
-    [
-      Buffer.from("pool"),
-      params.config.toBytes(),
-      params.quoteMint.toBytes(),
-      params.baseMint.toBytes(),
-    ],
+    [Buffer.from("pool"), params.config.toBytes(), firstKey, secondKey],
     METEORA_DBC_PROGRAM_ID,
   );
   const [baseVault] = await PublicKey.findProgramAddress(
-    [Buffer.from("token_vault"), params.baseMint.toBytes(), pool.toBytes()],
+    [Buffer.from("token_vault"), baseBuf, pool.toBytes()],
     METEORA_DBC_PROGRAM_ID,
   );
   const [quoteVault] = await PublicKey.findProgramAddress(
-    [Buffer.from("token_vault"), params.quoteMint.toBytes(), pool.toBytes()],
+    [Buffer.from("token_vault"), quoteBuf, pool.toBytes()],
     METEORA_DBC_PROGRAM_ID,
   );
   const [eventAuthority] = await PublicKey.findProgramAddress(
