@@ -447,9 +447,14 @@ export async function prepareSolanaTokenLaunch(
   const hasInitialBuy =
     Boolean(initialBuyAmount) && Number(initialBuyAmount) > 0;
 
+  const effectiveInitialSupply =
+    launchProvider === "meteora_dbc" ? "1000000000" : input.initialSupply;
+  const effectiveDecimals =
+    launchProvider === "meteora_dbc" ? 9 : input.decimals;
+
   const totalSupplyUnits = decimalStringToBaseUnits(
-    input.initialSupply,
-    input.decimals,
+    effectiveInitialSupply,
+    effectiveDecimals,
   );
   if (totalSupplyUnits <= BigInt(0)) {
     return { ok: false, error: "Initial supply must be greater than 0" };
@@ -1074,8 +1079,8 @@ export async function prepareSolanaTokenLaunch(
       tokenName: input.name,
       tokenSymbol: input.symbol,
       category: input.category,
-      decimals: input.decimals,
-      initialSupply: input.initialSupply,
+      decimals: effectiveDecimals,
+      initialSupply: effectiveInitialSupply,
       initialLiquidity:
         input.launchMechanism === "instant_pool"
           ? `${input.initialQuoteLiquidity} ${solQuoteSymbol} + ${input.initialBaseLiquidityPct}% ${input.symbol}`
@@ -1107,7 +1112,7 @@ export async function prepareSolanaTokenLaunch(
           : {
               launchMechanism: input.launchMechanism,
               launchProvider,
-              initialSupply: input.initialSupply,
+              initialSupply: effectiveInitialSupply,
               initialLiquidity: input.initialQuoteLiquidity ?? null,
               initialBuyAmount: hasInitialBuy ? initialBuyAmount : null,
               graduationThreshold:
@@ -1148,7 +1153,7 @@ export async function prepareSolanaTokenLaunch(
         tokenMintAddress: mintPubkey.toBase58(),
         tokenName: input.name,
         tokenSymbol: input.symbol,
-        decimals: input.decimals,
+        decimals: effectiveDecimals,
         description: input.description || null,
         imageUrl: input.imageUrl || null,
         websiteUrl: input.websiteUrl || null,
@@ -1156,7 +1161,7 @@ export async function prepareSolanaTokenLaunch(
         telegramUrl: input.telegramUrl || null,
         discordUrl: input.discordUrl || null,
         metadataUri,
-        initialSupply: input.initialSupply,
+        initialSupply: effectiveInitialSupply,
         initialLiquidity: input.initialQuoteLiquidity ?? null,
         initialBuyAmount: hasInitialBuy ? initialBuyAmount : null,
         graduationThreshold: graduationTarget ?? "Instant Pool (No Curve)",

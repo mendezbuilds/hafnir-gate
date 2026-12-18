@@ -396,7 +396,10 @@ export function CreateTokenPanel({
         name,
         symbol,
         decimals: platformDecimals,
-        initialSupply,
+        initialSupply:
+          !isEvm && launchMechanism === "bonding_curve"
+            ? "1000000000"
+            : initialSupply,
         description,
         imageUrl: imageDataUrl,
         websiteUrl,
@@ -1656,15 +1659,32 @@ export function CreateTokenPanel({
             {/* Supply & Instant Pool Initial Liquidity (only for Instant Pool) */}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="flex flex-col gap-1.5">
-                <label className="text-[11px] font-medium text-[#96aab6]">
-                  Total Supply
-                </label>
-                <Input
-                  required
-                  value={initialSupply}
-                  onChange={(e) => setInitialSupply(e.target.value)}
-                  placeholder="1000000000"
-                />
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-medium text-[#96aab6]">
+                    Total Supply
+                  </label>
+                  {!isEvm && launchMechanism === "bonding_curve" ? (
+                    <span className="text-[10px] font-medium text-[#84fbe0]">
+                      Fixed 1B · 9 decimals
+                    </span>
+                  ) : null}
+                </div>
+                {!isEvm && launchMechanism === "bonding_curve" ? (
+                  <Input
+                    readOnly
+                    disabled
+                    value="1,000,000,000"
+                    aria-label="Total Supply (Fixed 1B)"
+                    className="cursor-not-allowed opacity-80 font-mono"
+                  />
+                ) : (
+                  <Input
+                    required
+                    value={initialSupply}
+                    onChange={(e) => setInitialSupply(e.target.value)}
+                    placeholder="1000000000"
+                  />
+                )}
               </div>
 
               {launchMechanism === "instant_pool" ? (

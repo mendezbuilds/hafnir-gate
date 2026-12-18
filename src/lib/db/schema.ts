@@ -1150,3 +1150,37 @@ export const treasuryAtaCallbackStates = pgTable(
     ),
   ],
 );
+
+/**
+ * Idempotent ledger of claimed Meteora DBC partner fees, DAMM v2 locked LP
+ * position fees, and post-migration leftover withdrawals.
+ */
+export const dbcRevenueClaim = pgTable(
+  "dbc_revenue_claim",
+  {
+    id: text("id").primaryKey(),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+    claimType: text("claim_type").notNull(), // "dbc_partner_fee" | "damm_v2_position_fee" | "dbc_leftover"
+    cluster: text("cluster").notNull(), // "devnet" | "mainnet-beta"
+    poolAddress: text("pool_address").notNull(),
+    positionAddress: text("position_address"),
+    tokenMint: text("token_mint").notNull(),
+    recipientWallet: text("recipient_wallet").notNull(),
+    quoteAmountRaw: text("quote_amount_raw").notNull(),
+    baseAmountRaw: text("base_amount_raw").notNull(),
+    txSignature: text("tx_signature").notNull().unique(),
+    status: text("status").notNull().default("confirmed"),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("dbc_revenue_claim_cluster_type_idx").on(
+      table.cluster,
+      table.claimType,
+      table.confirmedAt,
+    ),
+    index("dbc_revenue_claim_pool_idx").on(table.poolAddress, table.confirmedAt),
+  ],
+);

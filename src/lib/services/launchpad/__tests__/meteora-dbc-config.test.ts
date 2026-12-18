@@ -5,9 +5,15 @@ import {
   createMeteoraDbcConfigInstruction,
   decodeMeteoraDbcPoolConfigAccount,
   findExistingHafnirDbcDevnetConfigs,
+  HAFNIR_DBC_CREATOR_LOCKED_LP_PCT,
+  HAFNIR_DBC_DEVNET_CURVE_PARAMS,
   HAFNIR_DBC_DEVNET_FEE_CLAIMER,
   HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER,
   HAFNIR_DBC_DEVNET_QUOTE_MINT,
+  HAFNIR_DBC_FIXED_TOTAL_SUPPLY_RAW,
+  HAFNIR_DBC_MIGRATION_DAMM_V2,
+  HAFNIR_DBC_PARTNER_LOCKED_LP_PCT,
+  HAFNIR_DBC_TOKEN_DECIMAL,
   METEORA_DBC_POOL_CONFIG_SIZE,
   poolConfigAccountDiscriminator,
   verifyInitializedDbcDevnetConfig,
@@ -18,6 +24,8 @@ function makePoolConfigBuffer(params: {
   quoteMint?: string;
   feeClaimer?: string;
   leftoverReceiver?: string;
+  fixedTokenSupplyFlag?: number;
+  preMigrationTokenSupply?: bigint;
 }): Buffer {
   const buf = Buffer.alloc(METEORA_DBC_POOL_CONFIG_SIZE);
   poolConfigAccountDiscriminator().copy(buf, 0, 0, 8);
@@ -32,6 +40,24 @@ function makePoolConfigBuffer(params: {
       params.leftoverReceiver ?? HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER,
     ).toBytes(),
   ).copy(buf, 72, 0, 32);
+  buf.writeBigUInt64LE(
+    HAFNIR_DBC_DEVNET_CURVE_PARAMS.cliffFeeNumerator,
+    104,
+  );
+  buf[233] = HAFNIR_DBC_MIGRATION_DAMM_V2;
+  buf[235] = HAFNIR_DBC_TOKEN_DECIMAL;
+  buf[239] = HAFNIR_DBC_PARTNER_LOCKED_LP_PCT;
+  buf[241] = HAFNIR_DBC_CREATOR_LOCKED_LP_PCT;
+  buf[244] = params.fixedTokenSupplyFlag ?? 1;
+  buf.writeBigUInt64LE(
+    HAFNIR_DBC_DEVNET_CURVE_PARAMS.migrationQuoteThresholdLamports,
+    264,
+  );
+  buf.writeBigUInt64LE(
+    params.preMigrationTokenSupply ?? HAFNIR_DBC_FIXED_TOTAL_SUPPLY_RAW,
+    344,
+  );
+  buf.writeBigUInt64LE(HAFNIR_DBC_FIXED_TOTAL_SUPPLY_RAW, 352);
   return buf;
 }
 
@@ -116,6 +142,20 @@ describe("Meteora DBC Devnet PoolConfig Initializer", () => {
       "5".repeat(88),
     );
     expect(ok.ok).toBe(true);
+
+    const unfixedFail = await verifyInitializedDbcDevnetConfig(
+      {
+        getAccountInfo: vi.fn().mockResolvedValue({
+          owner: METEORA_DBC_PROGRAM_ID,
+          data: makePoolConfigBuffer({ fixedTokenSupplyFlag: 0 }),
+        }),
+      } as unknown as Connection,
+      configPk,
+    );
+    expect(unfixedFail.ok).toBe(false);
+    if (!unfixedFail.ok) {
+      expect(unfixedFail.error).toMatch(/fixedTokenSupplyFlag/i);
+    }
 
     const wrongOwnerConn = {
       getAccountInfo: vi.fn().mockResolvedValue({

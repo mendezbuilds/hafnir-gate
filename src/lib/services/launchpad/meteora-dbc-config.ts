@@ -16,18 +16,31 @@ export const HAFNIR_DBC_DEVNET_QUOTE_MINT = SOLANA_WSOL_MINT;
 export const HAFNIR_DBC_TOKEN_TYPE_SPL = 0;
 export const HAFNIR_DBC_TOKEN_DECIMAL = 9;
 export const HAFNIR_DBC_MIGRATION_DAMM_V2 = 1;
+export const HAFNIR_DBC_FIXED_TOTAL_SUPPLY = 1_000_000_000;
+export const HAFNIR_DBC_FIXED_TOTAL_SUPPLY_RAW = BigInt("1000000000000000000");
+export const HAFNIR_DBC_CURVE_SUPPLY_PCT = 80;
+export const HAFNIR_DBC_MIGRATION_SUPPLY_PCT = 20;
+export const HAFNIR_DBC_PARTNER_LOCKED_LP_PCT = 50;
+export const HAFNIR_DBC_CREATOR_LOCKED_LP_PCT = 50;
+export const HAFNIR_DBC_GROSS_FEE_BPS = 100;
 export const METEORA_DBC_POOL_CONFIG_SIZE = 1048;
 
 export const CREATE_CONFIG_DISCRIMINATOR = Buffer.from([
   201, 207, 243, 114, 75, 111, 47, 189,
 ]);
 
+/**
+ * Fixed 1B-supply (9 decimals), 80% curve / 20% DAMM v2 migration parameters
+ * derived from `@meteora-ag/dynamic-bonding-curve-sdk` `buildCurve`.
+ */
 export const HAFNIR_DBC_DEVNET_CURVE_PARAMS = {
   migrationQuoteThresholdLamports: BigInt("85000000000"),
-  sqrtStartPrice: BigInt("204963823041217242"),
-  curveEndSqrtPrice: BigInt("1844674407370955161"),
-  curveLiquidityQ64: BigInt("207525870829232455986562500000000000"),
-  cliffFeeNumerator: BigInt("10000000"), // 1% base fee
+  sqrtStartPrice: BigInt("3006451726777632"),
+  curveEndSqrtPrice: BigInt("12025805833348501"),
+  curveLiquidityQ64: BigInt("3206881651005116541896085947590635"),
+  cliffFeeNumerator: BigInt("10000000"), // 1% gross base fee (80% HAFNIR / 20% Meteora)
+  preMigrationTokenSupply: HAFNIR_DBC_FIXED_TOTAL_SUPPLY_RAW,
+  postMigrationTokenSupply: HAFNIR_DBC_FIXED_TOTAL_SUPPLY_RAW,
 } as const;
 
 function u8(v: number): Buffer {
@@ -116,9 +129,11 @@ export function buildHafnirDevnetDbcConfigData(): Buffer {
     u64(BigInt(0)),
     u64(BigInt(0)),
     u64(BigInt(0)),
-    // migration_fee_option (0), token_supply (None), creator_trading_fee_percentage (0), token_update_authority (0)
+    // migration_fee_option (0 = FixedBps25), token_supply (Some: 1B pre & post), creator_trading_fee_percentage (0), token_update_authority (0)
     u8(0),
-    u8(0),
+    u8(1),
+    u64(HAFNIR_DBC_DEVNET_CURVE_PARAMS.preMigrationTokenSupply),
+    u64(HAFNIR_DBC_DEVNET_CURVE_PARAMS.postMigrationTokenSupply),
     u8(0),
     u8(0),
     // migration_fee (fee_percentage, creator_fee_percentage)
@@ -205,6 +220,21 @@ export interface DecodedDbcPoolConfig {
   quoteMint: string;
   feeClaimer: string;
   leftoverReceiver: string;
+  cliffFeeNumerator: string;
+  collectFeeMode: number;
+  migrationOption: number;
+  tokenDecimal: number;
+  tokenType: number;
+  partnerPermanentLockedLiquidityPercentage: number;
+  partnerLiquidityPercentage: number;
+  creatorPermanentLockedLiquidityPercentage: number;
+  creatorLiquidityPercentage: number;
+  migrationFeeOption: number;
+  fixedTokenSupplyFlag: number;
+  creatorTradingFeePercentage: number;
+  migrationQuoteThreshold: string;
+  preMigrationTokenSupply: string;
+  postMigrationTokenSupply: string;
   sqrtStartPrice: string;
   curveFirstSqrtPrice: string;
   curveFirstLiquidity: string;
@@ -223,10 +253,93 @@ export function decodeMeteoraDbcPoolConfigAccount(
     leftoverReceiver: new PublicKey(
       new Uint8Array(buf.subarray(72, 104)),
     ).toBase58(),
+    cliffFeeNumerator: buf.readBigUInt64LE(104).toString(),
+    collectFeeMode: buf[232] ?? 0,
+    migrationOption: buf[233] ?? 0,
+    tokenDecimal: buf[235] ?? 0,
+    tokenType: buf[237] ?? 0,
+    partnerPermanentLockedLiquidityPercentage: buf[239] ?? 0,
+    partnerLiquidityPercentage: buf[240] ?? 0,
+    creatorPermanentLockedLiquidityPercentage: buf[241] ?? 0,
+    creatorLiquidityPercentage: buf[242] ?? 0,
+    migrationFeeOption: buf[243] ?? 0,
+    fixedTokenSupplyFlag: buf[244] ?? 0,
+    creatorTradingFeePercentage: buf[245] ?? 0,
+    migrationQuoteThreshold: buf.readBigUInt64LE(264).toString(),
+    preMigrationTokenSupply: buf.readBigUInt64LE(344).toString(),
+    postMigrationTokenSupply: buf.readBigUInt64LE(352).toString(),
     sqrtStartPrice: readU128LE(buf, 392).toString(),
     curveFirstSqrtPrice: readU128LE(buf, 408).toString(),
     curveFirstLiquidity: readU128LE(buf, 424).toString(),
   };
+}
+
+export function validateHafnirDbcPoolConfigRules(
+  decoded: DecodedDbcPoolConfig,
+): string[] {
+  const conflicts: string[] = [];
+  if (decoded.quoteMint !== HAFNIR_DBC_DEVNET_QUOTE_MINT) {
+    conflicts.push(
+      `quoteMint is ${decoded.quoteMint} (expected ${HAFNIR_DBC_DEVNET_QUOTE_MINT})`,
+    );
+  }
+  if (decoded.feeClaimer !== HAFNIR_DBC_DEVNET_FEE_CLAIMER) {
+    conflicts.push(
+      `feeClaimer is ${decoded.feeClaimer} (expected ${HAFNIR_DBC_DEVNET_FEE_CLAIMER})`,
+    );
+  }
+  if (decoded.leftoverReceiver !== HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER) {
+    conflicts.push(
+      `leftoverReceiver is ${decoded.leftoverReceiver} (expected ${HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER})`,
+    );
+  }
+  if (decoded.fixedTokenSupplyFlag !== 1) {
+    conflicts.push(
+      `fixedTokenSupplyFlag is ${decoded.fixedTokenSupplyFlag} (expected 1 for fixed 1B supply)`,
+    );
+  }
+  const expectedSupply = HAFNIR_DBC_FIXED_TOTAL_SUPPLY_RAW.toString();
+  if (decoded.preMigrationTokenSupply !== expectedSupply) {
+    conflicts.push(
+      `preMigrationTokenSupply is ${decoded.preMigrationTokenSupply} (expected ${expectedSupply})`,
+    );
+  }
+  if (decoded.postMigrationTokenSupply !== expectedSupply) {
+    conflicts.push(
+      `postMigrationTokenSupply is ${decoded.postMigrationTokenSupply} (expected ${expectedSupply})`,
+    );
+  }
+  if (decoded.tokenDecimal !== HAFNIR_DBC_TOKEN_DECIMAL) {
+    conflicts.push(
+      `tokenDecimal is ${decoded.tokenDecimal} (expected ${HAFNIR_DBC_TOKEN_DECIMAL})`,
+    );
+  }
+  if (decoded.cliffFeeNumerator !== HAFNIR_DBC_DEVNET_CURVE_PARAMS.cliffFeeNumerator.toString()) {
+    conflicts.push(
+      `cliffFeeNumerator is ${decoded.cliffFeeNumerator} (expected ${HAFNIR_DBC_DEVNET_CURVE_PARAMS.cliffFeeNumerator.toString()})`,
+    );
+  }
+  if (decoded.creatorTradingFeePercentage !== 0) {
+    conflicts.push(
+      `creatorTradingFeePercentage is ${decoded.creatorTradingFeePercentage} (expected 0)`,
+    );
+  }
+  if (decoded.migrationOption !== HAFNIR_DBC_MIGRATION_DAMM_V2) {
+    conflicts.push(
+      `migrationOption is ${decoded.migrationOption} (expected ${HAFNIR_DBC_MIGRATION_DAMM_V2} DAMM v2)`,
+    );
+  }
+  if (
+    decoded.partnerPermanentLockedLiquidityPercentage !==
+      HAFNIR_DBC_PARTNER_LOCKED_LP_PCT ||
+    decoded.creatorPermanentLockedLiquidityPercentage !==
+      HAFNIR_DBC_CREATOR_LOCKED_LP_PCT
+  ) {
+    conflicts.push(
+      `locked LP split is ${decoded.partnerPermanentLockedLiquidityPercentage}/${decoded.creatorPermanentLockedLiquidityPercentage} (expected 50/50)`,
+    );
+  }
+  return conflicts;
 }
 
 export interface ExistingDbcConfigInspection {
@@ -273,17 +386,7 @@ export async function findExistingHafnirDbcDevnetConfigs(
     const decoded = decodeMeteoraDbcPoolConfigAccount(item.account.data);
     if (!decoded || !decoded.discriminatorOk) continue;
 
-    const conflicts: string[] = [];
-    if (decoded.quoteMint !== HAFNIR_DBC_DEVNET_QUOTE_MINT) {
-      conflicts.push(
-        `quoteMint is ${decoded.quoteMint} (expected ${HAFNIR_DBC_DEVNET_QUOTE_MINT})`,
-      );
-    }
-    if (decoded.leftoverReceiver !== HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER) {
-      conflicts.push(
-        `leftoverReceiver is ${decoded.leftoverReceiver} (expected ${HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER})`,
-      );
-    }
+    const conflicts = validateHafnirDbcPoolConfigRules(decoded);
     if (conflicts.length === 0 && !matchingConfig) {
       matchingConfig = { pubkey: item.pubkey.toBase58(), decoded };
     } else if (conflicts.length > 0) {
@@ -348,22 +451,11 @@ export async function verifyInitializedDbcDevnetConfig(
       error: `PoolConfig account ${configPubkey.toBase58()} failed Account:PoolConfig discriminator check.`,
     };
   }
-  if (decoded.quoteMint !== HAFNIR_DBC_DEVNET_QUOTE_MINT) {
+  const conflicts = validateHafnirDbcPoolConfigRules(decoded);
+  if (conflicts.length > 0) {
     return {
       ok: false,
-      error: `PoolConfig quoteMint is ${decoded.quoteMint}, expected ${HAFNIR_DBC_DEVNET_QUOTE_MINT}.`,
-    };
-  }
-  if (decoded.feeClaimer !== HAFNIR_DBC_DEVNET_FEE_CLAIMER) {
-    return {
-      ok: false,
-      error: `PoolConfig feeClaimer is ${decoded.feeClaimer}, expected ${HAFNIR_DBC_DEVNET_FEE_CLAIMER}.`,
-    };
-  }
-  if (decoded.leftoverReceiver !== HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER) {
-    return {
-      ok: false,
-      error: `PoolConfig leftoverReceiver is ${decoded.leftoverReceiver}, expected ${HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER}.`,
+      error: `PoolConfig ${configPubkey.toBase58()} failed HAFNIR 1B fixed-supply checks: ${conflicts.join("; ")}.`,
     };
   }
 
