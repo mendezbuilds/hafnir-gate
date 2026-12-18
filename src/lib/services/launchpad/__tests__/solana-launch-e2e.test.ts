@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Keypair, LAMPORTS_PER_SOL, PublicKey, Transaction } from "@solana/web3.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { SOLANA_WSOL_MINT } from "../types";
@@ -200,9 +201,14 @@ describe("Solana Launchpad E2E ($1 Fee, Instant Pool, Bonding Curve, Graduation)
   });
 
   it("prepares & confirms Solana Bonding Curve (Meteora DBC) with $1 fee, platformFeeLedger, Trenches registration, and graduation", async () => {
+    const poolConfigData = Buffer.alloc(64);
+    createHash("sha256")
+      .update("account:PoolConfig")
+      .digest()
+      .copy(poolConfigData, 0, 0, 8);
     mockGetAccountInfo.mockResolvedValue({
       owner: METEORA_DBC_PROGRAM_ID,
-      data: Buffer.alloc(64),
+      data: poolConfigData,
     });
     mockDb.insert.mockReturnValue({
       values: vi.fn().mockReturnValue({

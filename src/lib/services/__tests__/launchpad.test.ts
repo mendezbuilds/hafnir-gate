@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { Keypair, PublicKey, Transaction } from "@solana/web3.js";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
@@ -222,11 +223,16 @@ describe("Phase C Solana Launchpad builders & validation", () => {
     );
     expect(wrongOwnerRes.ok).toBe(false);
 
+    const validConfigData = Buffer.alloc(64);
+    createHash("sha256")
+      .update("account:PoolConfig")
+      .digest()
+      .copy(validConfigData, 0, 0, 8);
     const validRes = await verifyMeteoraDbcConfigOnChain(
       {
         getAccountInfo: async () => ({
           owner: METEORA_DBC_PROGRAM_ID,
-          data: Buffer.alloc(64),
+          data: validConfigData,
         }),
       } as never,
       cfgPubkey,

@@ -1,4 +1,4 @@
-import { randomUUID } from "node:crypto";
+import { createHash, randomUUID } from "node:crypto";
 import {
   Connection,
   Keypair,
@@ -71,15 +71,20 @@ const MAX_SOL_PRICE_AGE_MS = 5 * 60 * 1000;
 const MAX_SOL_PRICE_FUTURE_SKEW_MS = 120_000;
 const SOL_FEE_TOLERANCE_BPS = 500; // 5%
 
-export function resolveSolanaLaunchTreasuryAddress():
+export function resolveSolanaLaunchTreasuryAddress(
+  cluster: SolanaLaunchCluster = "mainnet-beta",
+):
   | { ok: true; pubkey: PublicKey; address: string }
   | { ok: false; error: string } {
-  const raw = process.env.HAFNIR_SOLANA_FEE_RECIPIENT?.trim();
+  const envVarName =
+    cluster === "devnet"
+      ? "HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT"
+      : "HAFNIR_SOLANA_FEE_RECIPIENT";
+  const raw = process.env[envVarName]?.trim();
   if (!raw) {
     return {
       ok: false,
-      error:
-        "HAFNIR_SOLANA_FEE_RECIPIENT is not configured. $1.00 creation fee collection cannot proceed.",
+      error: `${envVarName} is not configured. $1.00 creation fee collection cannot proceed.`,
     };
   }
   try {
@@ -91,14 +96,14 @@ export function resolveSolanaLaunchTreasuryAddress():
     ) {
       return {
         ok: false,
-        error: "HAFNIR_SOLANA_FEE_RECIPIENT cannot be SystemProgram or WSOL.",
+        error: `${envVarName} cannot be SystemProgram or WSOL.`,
       };
     }
     return { ok: true, pubkey, address: addr };
   } catch {
     return {
       ok: false,
-      error: "HAFNIR_SOLANA_FEE_RECIPIENT is not a valid Solana public key.",
+      error: `${envVarName} is not a valid Solana public key.`,
     };
   }
 }
@@ -234,6 +239,17 @@ export async function verifyMeteoraDbcConfigOnChain(
       return {
         ok: false,
         error: `Configured Meteora DBC config (${configPubkey.toBase58()}) has invalid account data.`,
+      };
+    }
+    const expectedDisc = createHash("sha256")
+      .update("account:PoolConfig")
+      .digest()
+      .subarray(0, 8);
+    const actualDisc = Buffer.from(info.data).subarray(0, 8);
+    if (!actualDisc.equals(expectedDisc)) {
+      return {
+        ok: false,
+        error: `Configured Meteora DBC config (${configPubkey.toBase58()}) does not match PoolConfig account discriminator.`,
       };
     }
     return { ok: true };
@@ -466,8 +482,8 @@ export async function prepareSolanaTokenLaunch(
       ? PLATFORM_GRADUATION_TARGETS[solQuoteSymbol]
       : null;
 
-  // Resolve $1.00 HAFNIR creation fee in SOL (mandatory on mainnet, optional if unconfigured on devnet)
-  const solTreasuryCfg = resolveSolanaLaunchTreasuryAddress();
+  // Resolve $1.00 HAFNIR creation fee in SOL (using cluster-specific treasury)
+  const solTreasuryCfg = resolveSolanaLaunchTreasuryAddress(cluster);
   const solFeeQuoteRes = solTreasuryCfg.ok
     ? await computeOneUsdInSolLamports()
     : null;

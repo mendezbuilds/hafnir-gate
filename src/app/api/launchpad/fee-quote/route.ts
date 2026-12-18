@@ -14,7 +14,8 @@ export async function GET(request?: NextRequest) {
   const network = request?.nextUrl?.searchParams.get("network") ?? "robinhood";
 
   if (network === "solana" || network === "solana-devnet") {
-    const treasury = resolveSolanaLaunchTreasuryAddress();
+    const cluster = network === "solana" ? "mainnet-beta" : "devnet";
+    const treasury = resolveSolanaLaunchTreasuryAddress(cluster);
     const quote = await computeOneUsdInSolLamports();
     return NextResponse.json({
       network,
