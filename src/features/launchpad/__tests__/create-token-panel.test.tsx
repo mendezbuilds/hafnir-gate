@@ -634,4 +634,75 @@ describe("CreateTokenPanel RPC & blockheight confirmation", () => {
       /Step 1: Create SPL Token failed: Unexpected error: Simulation failed: insufficient funds for rent/i,
     );
   });
+
+  it("recognizes Solana error #7050008 (BLOCKHASH_NOT_FOUND) as an expired blockhash", async () => {
+    const blockhash = "11111111111111111111111111111111";
+    const txBase64 = await buildDummyLegacyTxBase64(blockhash);
+
+    mockSendSolTx.mockRejectedValueOnce(
+      new Error("Simulation failed. Message: Solana error #7050008"),
+    );
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/launchpad/fee-quote")) {
+        return new Response(
+          JSON.stringify({ amountUsd: "1.00", quoteAvailable: true }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          launchId: "launch_7050008",
+          chainFamily: "solana",
+          network: "solana-devnet",
+          cluster: "devnet",
+          launchMechanism: "instant_pool",
+          launchProvider: "meteora_damm_v2",
+          tokenMintAddress: "Mint111111111111111111111111111111111111111",
+          poolAddress: "Pool111111111111111111111111111111111111111",
+          curveAddress: null,
+          metadataUri: "https://hafnir.app/meta.json",
+          quoteMintAddress: "So11111111111111111111111111111111111111112",
+          quoteSymbol: "SOL",
+          serializedTransactions: [txBase64],
+          transactionLabels: ["Step 1: Create SPL Token"],
+          blockhash,
+          lastValidBlockHeight: 777777,
+          reviewSummary: {
+            tokenName: "Blockhash Token",
+            tokenSymbol: "BHSH",
+            category: "meme",
+            decimals: 9,
+            initialSupply: "1000000000",
+            initialLiquidity: "0.01 SOL + 80% BHSH",
+            initialBuySummary: null,
+            estimatedInitialBuyTokens: null,
+            graduationTarget: null,
+            estimatedNetworkFee: "~0.015 SOL",
+            authorityGuarantee: "Revoked",
+            providerLabel: "Meteora DAMM v2 (Instant Pool)",
+          },
+        }),
+        { status: 201 },
+      );
+    });
+
+    renderPanel();
+    fireEvent.change(screen.getByPlaceholderText(/Hafnir Pepe/i), {
+      target: { value: "Blockhash Token" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/HPEPE/i), {
+      target: { value: "BHSH" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: /Review Launch Transaction/i }),
+    );
+    const signBtn = await screen.findByRole("button", {
+      name: /Sign & Launch/i,
+    });
+    fireEvent.click(signBtn);
+
+    await screen.findByText(/Transaction expired before confirmation/i);
+  });
 });

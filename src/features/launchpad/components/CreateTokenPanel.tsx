@@ -113,6 +113,7 @@ export function CreateTokenPanel({
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const [prepared, setPrepared] = useState<PreparedLaunchResponse | null>(null);
+  const preparedAtRef = useRef<number>(0);
   const [confirmedLaunch, setConfirmedLaunch] =
     useState<NativeLaunchRecord | null>(null);
 
@@ -199,6 +200,45 @@ export function CreateTokenPanel({
     }
   }
 
+  async function requestPreparedLaunch(): Promise<PreparedLaunchResponse> {
+    const res = await fetch("/api/launchpad/prepare", {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        network,
+        creatorWallet: walletAddress,
+        launchMechanism,
+        name,
+        symbol,
+        decimals: platformDecimals,
+        initialSupply,
+        description,
+        imageUrl: imageDataUrl,
+        websiteUrl,
+        xUrl,
+        telegramUrl,
+        discordUrl,
+        quoteSymbol,
+        initialQuoteLiquidity:
+          launchMechanism === "instant_pool"
+            ? initialQuoteLiquidity
+            : undefined,
+        initialBaseLiquidityPct: platformPoolPct,
+        initialBuyAmount,
+        slippageBps,
+      }),
+    });
+
+    const payload = await res.json();
+    if (!res.ok) {
+      throw new Error(payload.error ?? `Prepare failed (${res.status})`);
+    }
+    const nextPrepared = payload as PreparedLaunchResponse;
+    preparedAtRef.current = Date.now();
+    setPrepared(nextPrepared);
+    return nextPrepared;
+  }
+
   async function handlePrepare(e: React.FormEvent) {
     e.preventDefault();
     setErrorMessage(null);
@@ -212,40 +252,7 @@ export function CreateTokenPanel({
     setStatusMessage("Building non-custodial launch transaction...");
 
     try {
-      const res = await fetch("/api/launchpad/prepare", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          network,
-          creatorWallet: walletAddress,
-          launchMechanism,
-          name,
-          symbol,
-          decimals: platformDecimals,
-          initialSupply,
-          description,
-          imageUrl: imageDataUrl,
-          websiteUrl,
-          xUrl,
-          telegramUrl,
-          discordUrl,
-          quoteSymbol,
-          initialQuoteLiquidity:
-            launchMechanism === "instant_pool"
-              ? initialQuoteLiquidity
-              : undefined,
-          initialBaseLiquidityPct: platformPoolPct,
-          initialBuyAmount,
-          slippageBps,
-        }),
-      });
-
-      const payload = await res.json();
-      if (!res.ok) {
-        throw new Error(payload.error ?? `Prepare failed (${res.status})`);
-      }
-
-      setPrepared(payload as PreparedLaunchResponse);
+      await requestPreparedLaunch();
       setPhase("review");
       setStatusMessage(null);
     } catch (err) {
@@ -277,12 +284,21 @@ export function CreateTokenPanel({
     setPhase("signing");
 
     try {
+      let activePrepared = prepared;
+      if (
+        activePrepared.chainFamily === "solana" &&
+        Date.now() - preparedAtRef.current > 20_000
+      ) {
+        setStatusMessage("Refreshing Solana blockhash before signing...");
+        activePrepared = await requestPreparedLaunch();
+      }
+
       let finalSignature = "";
       let setupSignature: string | undefined;
       let initialBuySignature: string | undefined;
       let creationFeeTxHash: string | undefined;
 
-      if (prepared.chainFamily === "evm" && prepared.evmTransactions) {
+      if (activePrepared.chainFamily === "evm" && activePrepared.evmTransactions) {
         if (evmChainId !== 4663) {
           setStatusMessage(
             "Requesting explicit wallet switch to Robinhood Chain (4663)...",
@@ -296,8 +312,8 @@ export function CreateTokenPanel({
           }),
         });
 
-        for (let i = 0; i < prepared.evmTransactions.length; i += 1) {
-          const step = prepared.evmTransactions[i];
+        for (let i = 0; i < activePrepared.evmTransactions.length; i += 1) {
+          const step = activePrepared.evmTransactions[i];
           setStatusMessage(`Awaiting wallet signature: ${step.label}...`);
           const hash = await sendEvmTxAsync({
             chainId: step.chainId,
@@ -322,35 +338,41 @@ export function CreateTokenPanel({
         }
       } else {
         if (
-          typeof prepared.lastValidBlockHeight !== "number" ||
-          !Number.isFinite(prepared.lastValidBlockHeight) ||
-          prepared.lastValidBlockHeight <= 0
+          typeof activePrepared.lastValidBlockHeight !== "number" ||
+          !Number.isFinite(activePrepared.lastValidBlockHeight) ||
+          activePrepared.lastValidBlockHeight <= 0
         ) {
           throw new Error(
             "Prepared launch is missing blockheight metadata. Please prepare the launch again.",
           );
         }
 
-        const lastValidBlockHeight = BigInt(prepared.lastValidBlockHeight);
+        const lastValidBlockHeight = BigInt(
+          activePrepared.lastValidBlockHeight,
+        );
         const connection =
-          prepared.cluster === "devnet"
+          activePrepared.cluster === "devnet"
             ? new Connection(getSolanaBrowserRpcUrl("devnet"), "confirmed")
             : mainnetConnection;
 
         const signatures: string[] = [];
-        for (let i = 0; i < prepared.serializedTransactions.length; i += 1) {
+        for (
+          let i = 0;
+          i < activePrepared.serializedTransactions.length;
+          i += 1
+        ) {
           const label =
-            prepared.transactionLabels[i] ??
-            `Transaction ${i + 1}/${prepared.serializedTransactions.length}`;
+            activePrepared.transactionLabels[i] ??
+            `Transaction ${i + 1}/${activePrepared.serializedTransactions.length}`;
           setStatusMessage(`Awaiting wallet signature: ${label}...`);
 
           const rawBytes = base64ToUint8Array(
-            prepared.serializedTransactions[i],
+            activePrepared.serializedTransactions[i],
           );
           const tx = VersionedTransaction.deserialize(rawBytes);
           const txBlockhash =
             tx.message.recentBlockhash ??
-            (prepared.blockhash as Blockhash | undefined);
+            (activePrepared.blockhash as Blockhash | undefined);
           if (!txBlockhash) {
             throw new Error(
               "Prepared transaction is missing a recent blockhash. Please prepare the launch again.",
@@ -413,8 +435,8 @@ export function CreateTokenPanel({
         }
 
         const isInstantThreeStep =
-          prepared.launchProvider === "meteora_damm_v2" ||
-          prepared.launchProvider === "raydium_cpmm";
+          activePrepared.launchProvider === "meteora_damm_v2" ||
+          activePrepared.launchProvider === "raydium_cpmm";
         setupSignature = signatures[0];
         finalSignature =
           isInstantThreeStep && signatures.length >= 2
@@ -432,7 +454,7 @@ export function CreateTokenPanel({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          launchId: prepared.launchId,
+          launchId: activePrepared.launchId,
           txSignature: finalSignature,
           setupTxSignature: setupSignature,
           initialBuyTxSignature: initialBuySignature,
@@ -462,10 +484,15 @@ export function CreateTokenPanel({
       const isExpired =
         (err instanceof Error &&
           err.name === "TransactionExpiredBlockheightExceededError") ||
-        /block height exceeded|blockhash not found|expired/i.test(rawMsg);
+        /block height exceeded|blockhash not found|expired|7050008/i.test(
+          rawMsg,
+        );
+      if (isExpired) {
+        preparedAtRef.current = 0;
+      }
       setErrorMessage(
         isExpired
-          ? "Transaction expired before confirmation (block height exceeded). Please prepare the launch again."
+          ? "Transaction expired before confirmation (blockhash not found / expired). Click Sign & Launch to prepare a fresh blockhash and retry."
           : rawMsg,
       );
       setPhase("review");
