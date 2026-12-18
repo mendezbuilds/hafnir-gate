@@ -508,6 +508,24 @@ export async function prepareSolanaTokenLaunch(
         existingLaunch.feeStatus === "recovery_required" ||
         Boolean(existingLaunch.creationFeeTxHash)),
   );
+  if (
+    existingLaunch &&
+    existingFeePaid &&
+    existingLaunch.launchMechanism !== input.launchMechanism
+  ) {
+    const existingLabel =
+      existingLaunch.launchMechanism === "bonding_curve"
+        ? "Bonding Curve"
+        : "Instant Pool";
+    const requestedLabel =
+      input.launchMechanism === "bonding_curve"
+        ? "Bonding Curve"
+        : "Instant Pool";
+    return {
+      ok: false,
+      error: `This launch intent already paid its $1.00 creation fee and initialized its token mint for ${existingLabel}. Resume it from My Launches or start a new launch for ${requestedLabel}.`,
+    };
+  }
   const existingInitialBuyPaid = Boolean(
     existingLaunch?.initialBuyTxSignature,
   );
@@ -518,7 +536,7 @@ export async function prepareSolanaTokenLaunch(
 
   const launchId = existingLaunch?.id ?? `launch_${randomUUID()}`;
   const mintKeypair = await Keypair.generate();
-  const mintPubkey =
+  let mintPubkey =
     existingFeePaid && existingLaunch
       ? new PublicKey(existingLaunch.tokenMintAddress)
       : mintKeypair.publicKey;
@@ -833,7 +851,22 @@ export async function prepareSolanaTokenLaunch(
     curveAddress = existingLaunch?.curveAddress ?? dbcAddrs.pool.toBase58();
     poolAddress = existingLaunch?.poolAddress ?? dbcAddrs.pool.toBase58();
 
-    if (!existingFeePaid) {
+    const existingDbcPoolOnChain =
+      existingFeePaid && curveAddress
+        ? await connection
+            .getAccountInfo(new PublicKey(curveAddress), "confirmed")
+            .catch(() => null)
+        : null;
+    const dbcPoolExistsOnChain = Boolean(
+      existingDbcPoolOnChain &&
+        String(existingDbcPoolOnChain.owner) ===
+          METEORA_DBC_PROGRAM_ID.toBase58(),
+    );
+
+    if (!dbcPoolExistsOnChain) {
+      // On Meteora DBC, initialize_virtual_pool_with_spl_token creates and signs the baseMint
+      // atomically with the curve, so tx1 must always use the fresh server-generated mintKeypair.
+      mintPubkey = mintKeypair.publicKey;
       const tx1 = new Transaction({
         feePayer: creatorPubkey,
         blockhash: recentBlockhash.blockhash as never,
@@ -851,7 +884,7 @@ export async function prepareSolanaTokenLaunch(
         uri: metadataUri,
       });
 
-      if (solTreasuryCfg.ok && creationFeeLamports > BigInt(0)) {
+      if (!existingFeePaid && solTreasuryCfg.ok && creationFeeLamports > BigInt(0)) {
         tx1.add(
           SystemProgram.transfer({
             fromPubkey: creatorPubkey,

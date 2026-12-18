@@ -2167,10 +2167,15 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
       }
 
       // Retries/recovery when initialBuyTxSignature is already recorded must NEVER emit initial_buy twice
-      mockGetAccountInfo.mockResolvedValueOnce({
-        owner: METEORA_DBC_PROGRAM_ID,
-        data: validConfig,
-      });
+      mockGetAccountInfo
+        .mockResolvedValueOnce({
+          owner: METEORA_DBC_PROGRAM_ID,
+          data: validConfig,
+        })
+        .mockResolvedValueOnce({
+          owner: METEORA_DBC_PROGRAM_ID,
+          data: Buffer.alloc(128),
+        });
       const noDupRow = {
         id: "launch_dbc_no_dup_buy",
         creatorUserId: "user_1",
@@ -2230,6 +2235,81 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
       if (noDupRes.ok) {
         expect(noDupRes.data.transactionStepKinds).toEqual([]);
         expect(noDupRes.data.serializedTransactions).toHaveLength(0);
+      }
+
+      // Resuming a fee-paid DBC launch whose pool does NOT yet exist on-chain must still emit pool_init
+      // (without re-charging the $1 fee), never an empty transaction list
+      const dbcResumePendingPoolRow = {
+        ...noDupRow,
+        id: "launch_dbc_resume_pool",
+        txSignature: null,
+        initialBuyTxSignature: null,
+      };
+      mockDb.select.mockImplementation(() => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [dbcResumePendingPoolRow],
+          }),
+        }),
+      }));
+      mockGetAccountInfo
+        .mockResolvedValueOnce({
+          owner: METEORA_DBC_PROGRAM_ID,
+          data: validConfig,
+        })
+        .mockResolvedValueOnce(null); // DBC pool does not exist on-chain yet
+
+      const dbcResumeRes = await prepareSolanaTokenLaunch(
+        "user_1",
+        {
+          ...baseDevnetInput(),
+          launchMechanism: "bonding_curve",
+          initialQuoteLiquidity: "0",
+          initialBuyAmount: "",
+          idempotencyKey: "intent_dbc_devnet_no_dup",
+          forceRefresh: true,
+        },
+        "https://hafnir.app",
+      );
+      expect(dbcResumeRes.ok).toBe(true);
+      if (dbcResumeRes.ok) {
+        expect(dbcResumeRes.data.resumedFromFeePaid).toBe(true);
+        expect(dbcResumeRes.data.transactionStepKinds).toEqual(["pool_init"]);
+        expect(dbcResumeRes.data.serializedTransactions).toHaveLength(1);
+        expect(dbcResumeRes.data.creationFee).toBeUndefined();
+      }
+
+      // Switching launchMechanism on a fee-paid idempotencyKey must fail closed instead of
+      // producing a 0-tx payload or mixing Instant Pool mint with Bonding Curve
+      const instantFeePaidRow = {
+        ...noDupRow,
+        id: "launch_instant_fee_paid_mismatch",
+        launchMechanism: "instant_pool",
+        launchProvider: "meteora_damm_v2",
+        txSignature: null,
+        initialBuyTxSignature: null,
+      };
+      mockDb.select.mockImplementation(() => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [instantFeePaidRow],
+          }),
+        }),
+      }));
+      const mismatchRes = await prepareSolanaTokenLaunch(
+        "user_1",
+        {
+          ...baseDevnetInput(),
+          launchMechanism: "bonding_curve",
+          initialQuoteLiquidity: "0",
+          initialBuyAmount: "",
+          idempotencyKey: "intent_instant_mismatch",
+        },
+        "https://hafnir.app",
+      );
+      expect(mismatchRes.ok).toBe(false);
+      if (!mismatchRes.ok) {
+        expect(mismatchRes.error).toMatch(/already paid its \$1\.00 creation fee/i);
       }
     } finally {
       if (prevDevnetDbc === undefined) {

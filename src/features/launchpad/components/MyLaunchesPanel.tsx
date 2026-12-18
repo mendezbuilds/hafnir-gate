@@ -666,6 +666,17 @@ export function MyLaunchesPanel({
         }
       }
 
+      const resolvedPoolSig = (
+        stepSigs.pool_init ??
+        launch.txSignature ??
+        ""
+      ).trim();
+      if (!resolvedPoolSig) {
+        throw new Error(
+          "Pool initialization transaction signature is missing. Please click Reconcile Launch or Resume Launch again.",
+        );
+      }
+
       currentStepLabel = "Launch Confirmation";
       setStatusById((prev) => ({
         ...prev,
@@ -673,9 +684,9 @@ export function MyLaunchesPanel({
       }));
       const confirmBody = JSON.stringify({
         launchId: launch.id,
-        txSignature: stepSigs.pool_init ?? launch.txSignature ?? "",
-        setupTxSignature: stepSigs.setup,
-        initialBuyTxSignature: stepSigs.initial_buy,
+        txSignature: resolvedPoolSig,
+        setupTxSignature: stepSigs.setup?.trim() || undefined,
+        initialBuyTxSignature: stepSigs.initial_buy?.trim() || undefined,
       });
 
       let confirmedLaunch: NativeLaunchRecord = {

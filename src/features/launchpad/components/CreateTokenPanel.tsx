@@ -795,15 +795,22 @@ export function CreateTokenPanel({
         initialBuySignature = completedSignaturesRef.current.initial_buy;
       }
 
+      const trimmedFinalSig = finalSignature.trim();
+      if (!trimmedFinalSig) {
+        throw new Error(
+          "Pool initialization transaction signature is missing. Please resume or reconcile this launch from My Launches.",
+        );
+      }
+
       setPhase("confirming");
       setStatusMessage("Verifying on-chain state & registering in catalog...");
 
       const confirmBody = JSON.stringify({
         launchId: activePrepared.launchId,
-        txSignature: finalSignature,
-        setupTxSignature: setupSignature,
-        initialBuyTxSignature: initialBuySignature,
-        creationFeeTxHash,
+        txSignature: trimmedFinalSig,
+        setupTxSignature: setupSignature?.trim() || undefined,
+        initialBuyTxSignature: initialBuySignature?.trim() || undefined,
+        creationFeeTxHash: creationFeeTxHash?.trim() || undefined,
       });
 
       currentStepLabel = "Launch Confirmation";
@@ -1490,7 +1497,14 @@ export function CreateTokenPanel({
                 <div className="grid grid-cols-2 gap-2">
                   <button
                     type="button"
-                    onClick={() => setLaunchMechanism("instant_pool")}
+                    onClick={() => {
+                      if (launchMechanism !== "instant_pool") {
+                        setLaunchMechanism("instant_pool");
+                        setPrepared(null);
+                        completedSignaturesRef.current = {};
+                        setLaunchIntentKey(newIntentKey());
+                      }
+                    }}
                     className={`rounded-xl border px-3 py-2 text-xs font-medium transition cursor-pointer ${
                       launchMechanism === "instant_pool"
                         ? "border-[#19e6a2]/45 bg-[#19e6a2]/15 text-[#84fbe0]"
@@ -1502,10 +1516,15 @@ export function CreateTokenPanel({
                   <button
                     type="button"
                     onClick={() => {
-                      setLaunchMechanism("bonding_curve");
-                      if (!isEvm) {
-                        setDbcCreatorBuyEnabled(false);
-                        setInitialBuyAmount("");
+                      if (launchMechanism !== "bonding_curve") {
+                        setLaunchMechanism("bonding_curve");
+                        setPrepared(null);
+                        completedSignaturesRef.current = {};
+                        setLaunchIntentKey(newIntentKey());
+                        if (!isEvm) {
+                          setDbcCreatorBuyEnabled(false);
+                          setInitialBuyAmount("");
+                        }
                       }
                     }}
                     className={`rounded-xl border px-3 py-2 text-xs font-medium transition cursor-pointer ${
