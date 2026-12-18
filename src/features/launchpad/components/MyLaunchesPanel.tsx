@@ -43,8 +43,14 @@ interface MyLaunchesResponse {
 function statusBadgeVariant(status: string) {
   if (status === "confirmed" || status === "graduated") return "emerald";
   if (status === "failed") return "negative";
-  if (status === "awaiting_signature" || status === "submitted")
+  if (
+    status === "awaiting_signature" ||
+    status === "submitted" ||
+    status === "Verification Pending" ||
+    status === "Recovery Required"
+  ) {
     return "warning";
+  }
   return "neutral";
 }
 
@@ -216,13 +222,39 @@ export function MyLaunchesPanel({
 
   const launches = data?.launches ?? [];
 
-  function triggerBackgroundRefresh(onFailNotice?: () => void) {
-    void Promise.all([
+  function syncLaunchInCache(updated: NativeLaunchRecord) {
+    queryClient.setQueryData<MyLaunchesResponse>(["my-launches"], (prev) => {
+      if (!prev?.launches) return prev;
+      return {
+        launches: prev.launches.map((item) =>
+          item.id === updated.id ? { ...item, ...updated } : item,
+        ),
+      };
+    });
+  }
+
+  function triggerBackgroundRefresh(
+    onFailNotice?: () => void,
+    launch?: NativeLaunchRecord,
+  ) {
+    const tasks = [
       queryClient.invalidateQueries({ queryKey: ["my-launches"] }),
       queryClient.invalidateQueries({
         queryKey: ["launchpad-discovery"],
       }),
-    ]).catch((refreshErr) => {
+    ];
+    if (launch) {
+      tasks.push(
+        queryClient.invalidateQueries({
+          queryKey: [
+            "launchpad-token",
+            launch.network,
+            launch.tokenMintAddress,
+          ],
+        }),
+      );
+    }
+    void Promise.all(tasks).catch((refreshErr) => {
       console.error("[Launchpad][my-launches:refresh_nonfatal]", refreshErr);
       onFailNotice?.();
     });
@@ -274,6 +306,7 @@ export function MyLaunchesPanel({
       }
 
       const recovery = payload.recovery;
+      syncLaunchInCache(recovery.launch);
       setRecoveryById((prev) => ({ ...prev, [launch.id]: recovery }));
       setExpandedIds((prev) => ({ ...prev, [launch.id]: true }));
 
@@ -301,13 +334,14 @@ export function MyLaunchesPanel({
                 }
               : prev,
           );
-        });
+        }, recovery.launch);
       } else if (recovery.nextAction === "none_confirmed") {
-        setStatusById((prev) => ({
-          ...prev,
-          [launch.id]: recovery.summary,
-        }));
-        triggerBackgroundRefresh();
+        setStatusById((prev) => {
+          const next = { ...prev };
+          delete next[launch.id];
+          return next;
+        });
+        triggerBackgroundRefresh(undefined, recovery.launch);
       } else {
         setStatusById((prev) => {
           const next = { ...prev };
@@ -700,6 +734,47 @@ export function MyLaunchesPanel({
         confirmedLaunch = recoveredConfirmed;
       }
 
+      syncLaunchInCache(confirmedLaunch);
+      setRecoveryById((prev) => ({
+        ...prev,
+        [launch.id]: {
+          launch: confirmedLaunch,
+          steps: [
+            {
+              kind: "setup",
+              label: "Step 1: Token Mint & $1 Fee",
+              status: "confirmed",
+              signature:
+                confirmedLaunch.setupTxSignature ??
+                confirmedLaunch.creationFeeTxHash ??
+                null,
+              detail: "Confirmed on-chain.",
+            },
+            {
+              kind: "pool_init",
+              label: "Step 2: Pool Initialization & Liquidity",
+              status: "confirmed",
+              signature: confirmedLaunch.txSignature ?? null,
+              detail: "Confirmed on-chain.",
+            },
+            ...(confirmedLaunch.initialBuyAmount &&
+            Number(confirmedLaunch.initialBuyAmount) > 0
+              ? [
+                  {
+                    kind: "initial_buy" as const,
+                    label: "Step 3: Creator Initial Buy",
+                    status: "confirmed" as const,
+                    signature: confirmedLaunch.initialBuyTxSignature ?? null,
+                    detail: "Confirmed on-chain.",
+                  },
+                ]
+              : []),
+          ],
+          nextAction: "none_confirmed",
+          summary: "All launch steps verified and confirmed on-chain.",
+          preparedResume: null,
+        },
+      }));
       setStatusById((prev) => {
         const next = { ...prev };
         delete next[launch.id];
@@ -730,7 +805,7 @@ export function MyLaunchesPanel({
               }
             : prev,
         );
-      });
+      }, confirmedLaunch);
     } catch (err) {
       const classified = classifyLaunchOutcomeError({
         launchId: launch.id,
@@ -824,13 +899,38 @@ export function MyLaunchesPanel({
         onDismissSuccess={() => setRecoverySuccess(null)}
       />
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
-        {launches.map((launch) => {
+        {launches.map((baseLaunch) => {
+          const rawRecovery = recoveryById[baseLaunch.id];
+          // Discard stale local recovery diagnostics if the authoritative launch record changed
+          const recovery =
+            rawRecovery &&
+            rawRecovery.launch.launchStatus === baseLaunch.launchStatus &&
+            (rawRecovery.launch.txSignature ?? null) ===
+              (baseLaunch.txSignature ?? null) &&
+            (rawRecovery.launch.setupTxSignature ?? null) ===
+              (baseLaunch.setupTxSignature ?? null) &&
+            (rawRecovery.launch.initialBuyTxSignature ?? null) ===
+              (baseLaunch.initialBuyTxSignature ?? null)
+              ? rawRecovery
+              : undefined;
+          const launch = recovery?.launch ?? baseLaunch;
           const destination = resolveLaunchMarketDestination(launch);
+          const hasUnverifiedSteps = Boolean(
+            recovery &&
+              recovery.steps.some(
+                (s) => s.status !== "confirmed",
+              ),
+          );
           const isConfirmed =
-            launch.launchStatus === "confirmed" ||
-            launch.launchStatus === "graduated";
+            (launch.launchStatus === "confirmed" ||
+              launch.launchStatus === "graduated") &&
+            !hasUnverifiedSteps;
           const isRecoverable = !isConfirmed && launch.network !== "robinhood";
-          const recovery = recoveryById[launch.id];
+          const displayStatus = hasUnverifiedSteps
+            ? recovery?.steps.some((s) => s.status === "pending")
+              ? "Verification Pending"
+              : "Recovery Required"
+            : launch.launchStatus;
           const isExpanded = Boolean(expandedIds[launch.id]);
           const isWorking = activeLaunchId === launch.id;
           const launchStatusMsg = statusById[launch.id];
@@ -874,8 +974,8 @@ export function MyLaunchesPanel({
                     </p>
                   </div>
                 </div>
-                <Badge variant={statusBadgeVariant(launch.launchStatus)}>
-                  {launch.launchStatus}
+                <Badge variant={statusBadgeVariant(displayStatus)}>
+                  {displayStatus}
                 </Badge>
               </div>
 
@@ -963,6 +1063,21 @@ export function MyLaunchesPanel({
                 </a>
               )}
 
+              {launch.initialBuyTxSignature && (
+                <a
+                  href={explorerTxUrl(
+                    launch.network,
+                    launch.initialBuyTxSignature,
+                  )}
+                  target="_blank"
+                  rel="noreferrer"
+                  className="inline-flex items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.03] px-2.5 py-1 text-[11px] text-[#d7e2e8] hover:border-[#19e6a2]/30"
+                >
+                  Initial Buy Tx
+                  <ExternalLink className="h-3 w-3" />
+                </a>
+              )}
+
               {destination && (
                 <Link
                   href={destination.href}
@@ -973,51 +1088,51 @@ export function MyLaunchesPanel({
               )}
 
               {isRecoverable && (
-                <>
-                  <button
-                    type="button"
-                    disabled={Boolean(activeLaunchId)}
-                    onClick={() => handleResumeLaunch(launch)}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[#19e6a2]/45 bg-[#19e6a2]/16 px-2.5 py-1 text-[11px] font-semibold text-[#84fbe0] hover:bg-[#19e6a2]/24 disabled:opacity-50"
-                  >
-                    {isWorking ? (
-                      <Loader2 className="h-3 w-3 animate-spin" />
-                    ) : (
-                      <Rocket className="h-3 w-3" />
-                    )}
-                    {launch.launchStatus === "failed" ||
-                    launch.feeStatus === "recovery_required"
-                      ? "Retry Step"
-                      : "Resume Launch"}
-                  </button>
-                  <button
-                    type="button"
-                    disabled={Boolean(activeLaunchId)}
-                    onClick={() => handleReconcile(launch, false)}
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/[0.12] bg-white/[0.04] px-2.5 py-1 text-[11px] text-[#d7e2e8] hover:border-[#8fd3ff]/40 disabled:opacity-50"
-                  >
-                    <RefreshCw className="h-3 w-3" />
-                    Reconcile Launch
-                  </button>
-                  <button
-                    type="button"
-                    onClick={() =>
-                      setExpandedIds((prev) => ({
-                        ...prev,
-                        [launch.id]: !prev[launch.id],
-                      }))
-                    }
-                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.02] px-2.5 py-1 text-[11px] text-[#96aab6] hover:text-[#f4f8fa]"
-                  >
-                    View Details
-                    <ChevronDown
-                      className={`h-3 w-3 transition-transform ${
-                        isExpanded ? "rotate-180" : ""
-                      }`}
-                    />
-                  </button>
-                </>
+                <button
+                  type="button"
+                  disabled={Boolean(activeLaunchId)}
+                  onClick={() => handleResumeLaunch(launch)}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[#19e6a2]/45 bg-[#19e6a2]/16 px-2.5 py-1 text-[11px] font-semibold text-[#84fbe0] hover:bg-[#19e6a2]/24 disabled:opacity-50"
+                >
+                  {isWorking ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Rocket className="h-3 w-3" />
+                  )}
+                  {launch.launchStatus === "failed" ||
+                  launch.feeStatus === "recovery_required"
+                    ? "Retry Step"
+                    : "Resume Launch"}
+                </button>
               )}
+              {launch.network !== "robinhood" && (
+                <button
+                  type="button"
+                  disabled={Boolean(activeLaunchId)}
+                  onClick={() => handleReconcile(launch, false)}
+                  className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/[0.12] bg-white/[0.04] px-2.5 py-1 text-[11px] text-[#d7e2e8] hover:border-[#8fd3ff]/40 disabled:opacity-50"
+                >
+                  <RefreshCw className="h-3 w-3" />
+                  Reconcile Launch
+                </button>
+              )}
+              <button
+                type="button"
+                onClick={() =>
+                  setExpandedIds((prev) => ({
+                    ...prev,
+                    [launch.id]: !prev[launch.id],
+                  }))
+                }
+                className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.02] px-2.5 py-1 text-[11px] text-[#96aab6] hover:text-[#f4f8fa]"
+              >
+                View Details
+                <ChevronDown
+                  className={`h-3 w-3 transition-transform ${
+                    isExpanded ? "rotate-180" : ""
+                  }`}
+                />
+              </button>
             </div>
 
             {launchStatusMsg && (
@@ -1076,6 +1191,43 @@ export function MyLaunchesPanel({
                         </span>
                       </div>
                     ))}
+                  </div>
+                ) : isConfirmed ? (
+                  <div className="flex flex-col gap-1.5 border-t border-white/[0.06] pt-2">
+                    <p className="font-medium text-[#d7e2e8]">
+                      Launch confirmed; click Reconcile Launch to re-verify on-chain signatures.
+                    </p>
+                    <div className="flex items-center justify-between gap-2 rounded-md border border-white/[0.05] bg-black/20 px-2.5 py-1.5">
+                      <span className="font-medium text-[#f4f8fa]">
+                        Step 1: Token Mint & $1 Fee
+                      </span>
+                      <span className="font-mono text-[10px] uppercase text-[#19e6a2]">
+                        {launch.setupTxSignature || launch.creationFeeTxHash
+                          ? "confirmed"
+                          : "pending"}
+                      </span>
+                    </div>
+                    <div className="flex items-center justify-between gap-2 rounded-md border border-white/[0.05] bg-black/20 px-2.5 py-1.5">
+                      <span className="font-medium text-[#f4f8fa]">
+                        Step 2: Pool Initialization & Liquidity
+                      </span>
+                      <span className="font-mono text-[10px] uppercase text-[#19e6a2]">
+                        {launch.txSignature ? "confirmed" : "pending"}
+                      </span>
+                    </div>
+                    {launch.initialBuyAmount &&
+                    Number(launch.initialBuyAmount) > 0 ? (
+                      <div className="flex items-center justify-between gap-2 rounded-md border border-white/[0.05] bg-black/20 px-2.5 py-1.5">
+                        <span className="font-medium text-[#f4f8fa]">
+                          Step 3: Creator Initial Buy
+                        </span>
+                        <span className="font-mono text-[10px] uppercase text-[#19e6a2]">
+                          {launch.initialBuyTxSignature
+                            ? "confirmed"
+                            : "pending"}
+                        </span>
+                      </div>
+                    ) : null}
                   </div>
                 ) : (
                   <p className="text-[#8fa3ae]">

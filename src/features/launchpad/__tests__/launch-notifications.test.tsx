@@ -550,4 +550,102 @@ describe("LaunchOutcomeNotification & Lifecycle Regression Suite", () => {
     );
     expect(onDismiss).toHaveBeenCalledTimes(1);
   });
+
+  it("keeps confirmed Gateio ($GIO) card and recovery diagnostics synchronized with all verified tx links", async () => {
+    const setupSig =
+      "UajeBXUzcw52BTbkyVFGcvJhJTCzjMnCGuzfVqwSLSEEAgv2cysTdJfofhRBdfQ4SuaN2BGdPk7aw1zX4RH9sv4";
+    const poolSig =
+      "36sUmXZEC2kAoQmJwWRQcyo1YkFaeYRNbEaVDdhfnxzqvNtDaNa7yEecXr7gexRazG9zcgRr38U9zAnriHHu89Ec";
+    const buySig =
+      "5JjQgrTrKeT1ZA921AR7PdrtDvGszQCKFGfAjJ5udnKxSQKJAVQ72LAUEHYB2NtMAWGd5cXoooDJDRB3Z93YR5RH";
+    const gateioRecord = {
+      id: "launch_510843c1-1f7c-4eb3-a0cd-c7c701c73f3f",
+      network: "solana-devnet",
+      launchMechanism: "instant_pool",
+      launchProvider: "meteora_damm_v2",
+      tokenName: "Gateio",
+      tokenSymbol: "GIO",
+      tokenMintAddress: mintPk.toBase58(),
+      poolAddress: poolPk.toBase58(),
+      creatorWallet: creatorKp.publicKey.toBase58(),
+      launchStatus: "confirmed",
+      feeStatus: "paid",
+      creationFeeUsdAmount: "1.00",
+      initialLiquidity: "0.01",
+      initialBuyAmount: "0.1",
+      quoteSymbol: "SOL",
+      setupTxSignature: setupSig,
+      creationFeeTxHash: setupSig,
+      txSignature: poolSig,
+      initialBuyTxSignature: buySig,
+      createdAt: "2026-12-18T10:15:00.000Z",
+      confirmedAt: "2026-12-18T10:16:26.000Z",
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/launchpad/my-launches")) {
+        return new Response(JSON.stringify({ launches: [gateioRecord] }), {
+          status: 200,
+        });
+      }
+      if (url.includes("/api/launchpad/recover")) {
+        return new Response(
+          JSON.stringify({
+            recovery: {
+              launch: gateioRecord,
+              nextAction: "none_confirmed",
+              summary: "All launch steps independently verified on-chain.",
+              steps: [
+                {
+                  kind: "setup",
+                  label: "Step 1: Token Mint & $1 Fee",
+                  status: "confirmed",
+                  signature: setupSig,
+                  detail: "Confirmed on-chain.",
+                },
+                {
+                  kind: "pool_init",
+                  label: "Step 2: Pool Initialization & Liquidity",
+                  status: "confirmed",
+                  signature: poolSig,
+                  detail: "Confirmed on-chain.",
+                },
+                {
+                  kind: "initial_buy",
+                  label: "Step 3: Creator Initial Buy",
+                  status: "confirmed",
+                  signature: buySig,
+                  detail: "Confirmed on-chain.",
+                },
+              ],
+              preparedResume: null,
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 404 });
+    });
+
+    renderWithClient(<MyLaunchesPanel />);
+
+    expect(await screen.findByText(/Gateio/i)).toBeTruthy();
+    expect(screen.getByText("Pool Tx")).toBeTruthy();
+    expect(screen.getByText("Deploy Tx")).toBeTruthy();
+    expect(screen.getByText("$1 Fee Tx")).toBeTruthy();
+    expect(screen.getByText("Initial Buy Tx")).toBeTruthy();
+
+    fireEvent.click(screen.getByRole("button", { name: /Reconcile Launch/i }));
+
+    expect(
+      (
+        await screen.findAllByText(
+          /All launch steps independently verified on-chain\./i,
+        )
+      ).length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("confirmed").length).toBeGreaterThanOrEqual(4);
+    expect(screen.queryByText(/has not landed on-chain/i)).toBeNull();
+  });
 });

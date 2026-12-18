@@ -1867,4 +1867,174 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
     expect(res.data.nextAction).toBe("recovery_blocked");
     expect(res.data.preparedResume).toBeNull();
   });
+
+  it("inspectAndPrepareLaunchRecovery: independently verifies confirmed Gateio ($GIO) launch on-chain instead of blindly trusting DB", async () => {
+    const mintPk = (await Keypair.generate()).publicKey;
+    const dammAddrs = await findMeteoraDammV2Addresses({
+      tokenAMint: mintPk,
+      tokenBMint: new PublicKey(SOLANA_WSOL_MINT),
+    });
+    const setupSig = "U".repeat(88);
+    const poolSig = "3".repeat(88);
+    const buySig = "5".repeat(88);
+    const launchRow: Record<string, unknown> = {
+      id: "launch_510843c1-1f7c-4eb3-a0cd-c7c701c73f3f",
+      creatorUserId: "user_1",
+      creatorWallet: creator.publicKey.toBase58(),
+      network: "solana-devnet",
+      launchMechanism: "instant_pool",
+      launchPlatform: "hafnir",
+      launchProvider: "meteora_damm_v2",
+      tokenMintAddress: mintPk.toBase58(),
+      tokenName: "Gateio",
+      tokenSymbol: "GIO",
+      decimals: 9,
+      metadataUri:
+        "https://hafnir.app/api/launchpad/metadata/launch_510843c1-1f7c-4eb3-a0cd-c7c701c73f3f",
+      initialSupply: "1000000000",
+      initialLiquidity: "0.01",
+      initialBuyAmount: "0.1",
+      quoteMintAddress: SOLANA_WSOL_MINT,
+      quoteSymbol: "SOL",
+      poolAddress: dammAddrs.pool.toBase58(),
+      curveAddress: null,
+      creationFeeAmountWei: "10000000",
+      creationFeeEthPriceUsd: "100.00",
+      creationFeeUsdAmount: "1.00",
+      creationFeeRecipient: devnetTreasury.publicKey.toBase58(),
+      setupTxSignature: setupSig,
+      creationFeeTxHash: setupSig,
+      txSignature: poolSig,
+      initialBuyTxSignature: buySig,
+      idempotencyKey: "user_1:intent_gateio",
+      feeStatus: "paid",
+      launchStatus: "confirmed",
+      errorMessage: null,
+      confirmedAt: new Date(),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    mockDb.select.mockImplementation(() => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [launchRow],
+        }),
+      }),
+    }));
+    mockGetParsedAccountInfo.mockResolvedValue({
+      value: {
+        owner: SPL_TOKEN_PROGRAM_ID,
+        data: { parsed: { info: { decimals: 9 } } },
+      },
+    });
+    mockGetAccountInfo.mockImplementation(async (pk: PublicKey) => {
+      if (pk.equals(dammAddrs.pool)) {
+        return { owner: METEORA_DAMM_V2_PROGRAM_ID, data: Buffer.alloc(1112) };
+      }
+      return null;
+    });
+    const setupKeys = [creator.publicKey, devnetTreasury.publicKey, mintPk];
+    mockGetTransaction.mockImplementation(async (sig: string) => {
+      if (sig === setupSig) {
+        return {
+          blockTime: Math.floor(Date.now() / 1000),
+          meta: {
+            err: null,
+            preBalances: [2 * LAMPORTS_PER_SOL, 0, 0],
+            postBalances: [2 * LAMPORTS_PER_SOL - 10_010_000, 10_000_000, 0],
+          },
+          transaction: {
+            message: {
+              header: { numRequiredSignatures: 1 },
+              isAccountSigner: (i: number) => i === 0,
+              getAccountKeys: () => ({
+                length: setupKeys.length,
+                get: (i: number) => setupKeys[i],
+              }),
+            },
+          },
+        };
+      }
+      return {
+        blockTime: Math.floor(Date.now() / 1000),
+        meta: { err: null },
+      };
+    });
+
+    const res = await inspectAndPrepareLaunchRecovery(
+      "user_1",
+      {
+        launchId: "launch_510843c1-1f7c-4eb3-a0cd-c7c701c73f3f",
+        prepareTransactions: false,
+      },
+      "https://hafnir.app",
+    );
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.data.nextAction).toBe("none_confirmed");
+    expect(res.data.steps).toHaveLength(3);
+    expect(res.data.steps.every((s) => s.status === "confirmed")).toBe(true);
+  });
+
+  it("inspectAndPrepareLaunchRecovery: marks submitted but unindexed signatures as pending rather than claiming Step 1 has not landed", async () => {
+    const mintPk = (await Keypair.generate()).publicKey;
+    const launchRow: Record<string, unknown> = {
+      id: "launch_pending_rpc_index",
+      creatorUserId: "user_1",
+      creatorWallet: creator.publicKey.toBase58(),
+      network: "solana-devnet",
+      launchMechanism: "instant_pool",
+      launchPlatform: "hafnir",
+      launchProvider: "meteora_damm_v2",
+      tokenMintAddress: mintPk.toBase58(),
+      tokenName: "Pending Index",
+      tokenSymbol: "PIND",
+      decimals: 9,
+      metadataUri:
+        "https://hafnir.app/api/launchpad/metadata/launch_pending_rpc_index",
+      initialSupply: "1000000000",
+      initialLiquidity: "0.01",
+      initialBuyAmount: null,
+      quoteMintAddress: SOLANA_WSOL_MINT,
+      quoteSymbol: "SOL",
+      poolAddress: null,
+      curveAddress: null,
+      creationFeeAmountWei: "10000000",
+      creationFeeEthPriceUsd: "100.00",
+      creationFeeUsdAmount: "1.00",
+      creationFeeRecipient: devnetTreasury.publicKey.toBase58(),
+      setupTxSignature: "9".repeat(88),
+      txSignature: null,
+      initialBuyTxSignature: null,
+      idempotencyKey: "user_1:intent_pending_index",
+      feeStatus: "awaiting_signature",
+      launchStatus: "awaiting_signature",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    mockDb.select.mockImplementation(() => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [launchRow],
+        }),
+      }),
+    }));
+    mockGetParsedAccountInfo.mockResolvedValue({ value: null });
+    mockGetTransaction.mockResolvedValue(null);
+
+    const res = await inspectAndPrepareLaunchRecovery(
+      "user_1",
+      { launchId: "launch_pending_rpc_index", prepareTransactions: false },
+      "https://hafnir.app",
+    );
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.data.nextAction).toBe("recovery_blocked");
+    expect(res.data.steps[0]?.status).toBe("pending");
+    expect(res.data.summary).toMatch(/awaiting Solana RPC confirmation/i);
+  });
 });

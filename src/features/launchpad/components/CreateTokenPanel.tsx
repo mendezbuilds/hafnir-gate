@@ -873,11 +873,32 @@ export function CreateTokenPanel({
         console.warn("[Launchpad][confirm:onLaunchConfirmed_nonfatal]", cbErr);
       }
 
-      // Refresh history & discovery in the background without blocking success or loading state
+      // Immediately sync My Launches cache and refresh discovery/token queries in the background
+      queryClient.setQueryData<{ launches?: NativeLaunchRecord[] }>(
+        ["my-launches"],
+        (prev) => {
+          if (!prev?.launches) return { launches: [launch] };
+          const exists = prev.launches.some((item) => item.id === launch.id);
+          return {
+            launches: exists
+              ? prev.launches.map((item) =>
+                  item.id === launch.id ? { ...item, ...launch } : item,
+                )
+              : [launch, ...prev.launches],
+          };
+        },
+      );
       void Promise.all([
         queryClient.invalidateQueries({ queryKey: ["my-launches"] }),
         queryClient.invalidateQueries({
           queryKey: ["launchpad-discovery"],
+        }),
+        queryClient.invalidateQueries({
+          queryKey: [
+            "launchpad-token",
+            launch.network,
+            launch.tokenMintAddress,
+          ],
         }),
       ]).catch((refreshErr) => {
         console.error(

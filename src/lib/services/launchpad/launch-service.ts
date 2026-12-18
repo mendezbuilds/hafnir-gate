@@ -1781,47 +1781,6 @@ export async function inspectAndPrepareLaunchRecovery(
     launch.initialBuyAmount && Number(launch.initialBuyAmount) > 0,
   );
 
-  if (
-    launch.launchStatus === "confirmed" ||
-    launch.launchStatus === "graduated"
-  ) {
-    const steps: LaunchStepState[] = [
-      {
-        kind: "setup",
-        label: "Step 1: Token Mint & $1 Fee",
-        status: "confirmed",
-        signature: launch.setupTxSignature ?? launch.creationFeeTxHash ?? null,
-        detail: "Confirmed on-chain.",
-      },
-      {
-        kind: "pool_init",
-        label: "Step 2: Pool Initialization & Liquidity",
-        status: "confirmed",
-        signature: launch.txSignature ?? null,
-        detail: "Confirmed on-chain.",
-      },
-    ];
-    if (hasInitialBuy) {
-      steps.push({
-        kind: "initial_buy",
-        label: "Step 3: Creator Initial Buy",
-        status: "confirmed",
-        signature: launch.initialBuyTxSignature ?? null,
-        detail: "Confirmed on-chain.",
-      });
-    }
-    return {
-      ok: true,
-      data: {
-        launch: serializeLaunchRecord(launch),
-        steps,
-        nextAction: "none_confirmed",
-        summary: "Launch is already confirmed on-chain.",
-        preparedResume: null,
-      },
-    };
-  }
-
   if (launch.network === "robinhood") {
     return {
       ok: true,
@@ -1852,6 +1811,7 @@ export async function inspectAndPrepareLaunchRecovery(
   let setupSig: string | null =
     launch.setupTxSignature ?? launch.creationFeeTxHash ?? null;
   let setupConfirmed = false;
+  let setupPending = false;
   let setupFailed = false;
   let setupDetail = "Not yet submitted on-chain.";
 
@@ -1935,6 +1895,10 @@ export async function inspectAndPrepareLaunchRecovery(
     } else if (!check.found && mintExists) {
       setupConfirmed = true;
       setupDetail = "Token mint verified on-chain.";
+    } else if (!check.found) {
+      setupPending = true;
+      setupDetail =
+        "Setup transaction submitted; awaiting Solana RPC confirmation.";
     }
   } else if (
     mintExists &&
@@ -1975,6 +1939,7 @@ export async function inspectAndPrepareLaunchRecovery(
   // 2. Independently verify Step 2 (pool_init)
   let poolSig: string | null = launch.txSignature ?? null;
   let poolConfirmed = false;
+  let poolPending = false;
   let poolFailed = false;
   let poolDetail = "Pool not yet initialized on-chain.";
 
@@ -2013,6 +1978,10 @@ export async function inspectAndPrepareLaunchRecovery(
     } else if (poolExistsOnChain) {
       poolConfirmed = true;
       poolDetail = "Pool account verified on-chain.";
+    } else if (!poolTx) {
+      poolPending = true;
+      poolDetail =
+        "Pool initialization transaction submitted; awaiting Solana RPC confirmation.";
     }
   } else if (poolExistsOnChain && targetPoolAddr) {
     if (typeof connection.getSignaturesForAddress === "function") {
@@ -2029,6 +1998,7 @@ export async function inspectAndPrepareLaunchRecovery(
   // 3. Independently verify Step 3 (initial_buy, if configured)
   let buySig: string | null = launch.initialBuyTxSignature ?? null;
   let buyConfirmed = false;
+  let buyPending = false;
   let buyFailed = false;
   let buyDetail = "Creator initial buy not yet executed.";
 
@@ -2047,6 +2017,10 @@ export async function inspectAndPrepareLaunchRecovery(
         buyFailed = true;
         buySig = null;
         buyDetail = `Creator initial buy failed on-chain: ${JSON.stringify(buyTx.meta.err)}.`;
+      } else {
+        buyPending = true;
+        buyDetail =
+          "Creator initial buy transaction submitted; awaiting Solana RPC confirmation.";
       }
     } else if (
       poolConfirmed &&
@@ -2083,14 +2057,26 @@ export async function inspectAndPrepareLaunchRecovery(
     {
       kind: "setup",
       label: "Step 1: Token Mint & $1 Fee",
-      status: setupConfirmed ? "confirmed" : setupFailed ? "failed" : "missing",
+      status: setupConfirmed
+        ? "confirmed"
+        : setupPending
+          ? "pending"
+          : setupFailed
+            ? "failed"
+            : "missing",
       signature: setupSig,
       detail: setupDetail,
     },
     {
       kind: "pool_init",
       label: "Step 2: Pool Initialization & Liquidity",
-      status: poolConfirmed ? "confirmed" : poolFailed ? "failed" : "missing",
+      status: poolConfirmed
+        ? "confirmed"
+        : poolPending
+          ? "pending"
+          : poolFailed
+            ? "failed"
+            : "missing",
       signature: poolSig,
       detail: poolDetail,
     },
@@ -2099,10 +2085,30 @@ export async function inspectAndPrepareLaunchRecovery(
     steps.push({
       kind: "initial_buy",
       label: "Step 3: Creator Initial Buy",
-      status: buyConfirmed ? "confirmed" : buyFailed ? "failed" : "missing",
+      status: buyConfirmed
+        ? "confirmed"
+        : buyPending
+          ? "pending"
+          : buyFailed
+            ? "failed"
+            : "missing",
       signature: buySig,
       detail: buyDetail,
     });
+  }
+
+  if (setupPending || poolPending || buyPending) {
+    return {
+      ok: true,
+      data: {
+        launch: serializeLaunchRecord(launch),
+        steps,
+        nextAction: "recovery_blocked",
+        summary:
+          "One or more submitted transactions are still awaiting Solana RPC confirmation. Reconcile again in a few seconds before retrying.",
+        preparedResume: null,
+      },
+    };
   }
 
   // All required steps already succeeded on-chain -> reconcile and mark confirmed!
@@ -2112,6 +2118,44 @@ export async function inspectAndPrepareLaunchRecovery(
     poolSig &&
     (!hasInitialBuy || buyConfirmed)
   ) {
+    if (
+      launch.launchStatus === "confirmed" ||
+      launch.launchStatus === "graduated"
+    ) {
+      const needsPatch =
+        (setupSig && launch.setupTxSignature !== setupSig) ||
+        (setupSig && launch.creationFeeTxHash !== setupSig) ||
+        (poolSig && launch.txSignature !== poolSig) ||
+        (buySig && launch.initialBuyTxSignature !== buySig) ||
+        launch.feeStatus !== "paid" ||
+        launch.errorMessage !== null;
+      if (needsPatch) {
+        const [patched] = await db
+          .update(nativeTokenLaunch)
+          .set({
+            setupTxSignature: setupSig ?? launch.setupTxSignature,
+            creationFeeTxHash: setupSig ?? launch.creationFeeTxHash,
+            txSignature: poolSig ?? launch.txSignature,
+            initialBuyTxSignature: buySig ?? launch.initialBuyTxSignature,
+            feeStatus: "paid",
+            errorMessage: null,
+          })
+          .where(eq(nativeTokenLaunch.id, launch.id))
+          .returning();
+        if (patched) launch = patched;
+      }
+      return {
+        ok: true,
+        data: {
+          launch: serializeLaunchRecord(launch),
+          steps,
+          nextAction: "none_confirmed",
+          summary: "All launch steps independently verified on-chain.",
+          preparedResume: null,
+        },
+      };
+    }
+
     const conf = await confirmSolanaTokenLaunch(userId, {
       launchId: launch.id,
       txSignature: poolSig,
