@@ -76,14 +76,11 @@ export function resolveSolanaLaunchTreasuryAddress(
 ):
   | { ok: true; pubkey: PublicKey; address: string; sourceEnv: string }
   | { ok: false; error: string } {
-  const devnetOverride =
+  const envVarName =
     cluster === "devnet"
-      ? process.env.HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT?.trim()
-      : undefined;
-  const envVarName = devnetOverride
-    ? "HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT"
-    : "HAFNIR_SOLANA_FEE_RECIPIENT";
-  const raw = devnetOverride || process.env.HAFNIR_SOLANA_FEE_RECIPIENT?.trim();
+      ? "HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT"
+      : "HAFNIR_SOLANA_FEE_RECIPIENT";
+  const raw = process.env[envVarName]?.trim();
   if (!raw) {
     return {
       ok: false,
