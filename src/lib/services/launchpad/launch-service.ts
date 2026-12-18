@@ -227,6 +227,7 @@ export async function verifyMeteoraDbcConfigOnChain(
   connection: Connection,
   configPubkey: PublicKey,
   cluster: SolanaLaunchCluster,
+  expectedQuoteMint?: PublicKey,
 ): Promise<{ ok: true } | { ok: false; error: string }> {
   try {
     const info = await connection.getAccountInfo(configPubkey, "confirmed");
@@ -258,6 +259,19 @@ export async function verifyMeteoraDbcConfigOnChain(
         ok: false,
         error: `Configured Meteora DBC config (${configPubkey.toBase58()}) does not match PoolConfig account discriminator.`,
       };
+    }
+    if (expectedQuoteMint && info.data.length >= 40) {
+      const quoteBytes = Buffer.from(info.data).subarray(8, 40);
+      const isNonZero = quoteBytes.some((b) => b !== 0);
+      if (isNonZero) {
+        const expectedQuoteBytes = Buffer.from(expectedQuoteMint.toBytes());
+        if (!quoteBytes.equals(expectedQuoteBytes)) {
+          return {
+            ok: false,
+            error: `Configured Meteora DBC config (${configPubkey.toBase58()}) uses an incompatible quote mint (expected ${expectedQuoteMint.toBase58()}).`,
+          };
+        }
+      }
     }
     return { ok: true };
   } catch (err) {
@@ -412,7 +426,7 @@ export async function prepareSolanaTokenLaunch(
     if (!dbcConfigPubkey) {
       return {
         ok: false,
-        error: `Meteora DBC partner config is not configured for ${cluster}. Set METEORA_DBC_CONFIG_${cluster === "devnet" ? "DEVNET" : "MAINNET"} in environment variables, or use Instant Liquidity Pool (Raydium CPMM).`,
+        error: `Meteora DBC partner config is not configured for ${cluster}. Set METEORA_DBC_CONFIG_${cluster === "devnet" ? "DEVNET" : "MAINNET"} in environment variables, or use Instant Pool (Meteora DAMM v2).`,
       };
     }
   }
@@ -435,7 +449,7 @@ export async function prepareSolanaTokenLaunch(
     return {
       ok: false,
       error:
-        "Creator initial buy on Meteora DBC bonding curve is not yet supported without an atomic swap instruction. Leave Initial Buy blank or use Instant Pool (Raydium CPMM).",
+        "Creator initial buy on Meteora DBC bonding curve is not yet supported without an atomic swap instruction. Leave Initial Buy blank or use Instant Pool (Meteora DAMM v2).",
     };
   }
 
@@ -518,6 +532,7 @@ export async function prepareSolanaTokenLaunch(
       connection,
       dbcConfigPubkey,
       cluster,
+      quoteMintPubkey,
     );
     if (!configCheck.ok) {
       return configCheck;

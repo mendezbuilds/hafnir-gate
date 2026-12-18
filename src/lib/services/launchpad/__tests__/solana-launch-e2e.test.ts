@@ -2037,4 +2037,103 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
     expect(res.data.steps[0]?.status).toBe("pending");
     expect(res.data.summary).toMatch(/awaiting Solana RPC confirmation/i);
   });
+
+  it("fails closed on Devnet Bonding Curve when METEORA_DBC_CONFIG_DEVNET is missing or invalid on-chain, without inserting launch or charging fee", async () => {
+    const prevDevnetDbc = process.env.METEORA_DBC_CONFIG_DEVNET;
+    try {
+      delete process.env.METEORA_DBC_CONFIG_DEVNET;
+      const missingRes = await prepareSolanaTokenLaunch(
+        "user_1",
+        {
+          ...baseDevnetInput(),
+          launchMechanism: "bonding_curve",
+          initialQuoteLiquidity: "0",
+          initialBuyAmount: "",
+          idempotencyKey: "intent_dbc_devnet_missing",
+        },
+        "https://hafnir.app",
+      );
+      expect(missingRes.ok).toBe(false);
+      if (!missingRes.ok) {
+        expect(missingRes.error).toMatch(/METEORA_DBC_CONFIG_DEVNET/i);
+      }
+      expect(mockDb.insert).not.toHaveBeenCalled();
+
+      // Now set a non-WSOL PoolConfig on Devnet -> must fail quoteMint check
+      const devnetDbc = await Keypair.generate();
+      process.env.METEORA_DBC_CONFIG_DEVNET = devnetDbc.publicKey.toBase58();
+      const badQuoteConfig = Buffer.alloc(72);
+      createHash("sha256")
+        .update("account:PoolConfig")
+        .digest()
+        .copy(badQuoteConfig, 0, 0, 8);
+      const randomQuote = (await Keypair.generate()).publicKey;
+      Buffer.from(randomQuote.toBytes()).copy(badQuoteConfig, 8, 0, 32);
+      mockGetAccountInfo.mockResolvedValueOnce({
+        owner: METEORA_DBC_PROGRAM_ID,
+        data: badQuoteConfig,
+      });
+
+      const badQuoteRes = await prepareSolanaTokenLaunch(
+        "user_1",
+        {
+          ...baseDevnetInput(),
+          launchMechanism: "bonding_curve",
+          initialQuoteLiquidity: "0",
+          initialBuyAmount: "",
+          idempotencyKey: "intent_dbc_devnet_bad_quote",
+        },
+        "https://hafnir.app",
+      );
+      expect(badQuoteRes.ok).toBe(false);
+      if (!badQuoteRes.ok) {
+        expect(badQuoteRes.error).toMatch(/incompatible quote mint/i);
+      }
+      expect(mockDb.insert).not.toHaveBeenCalled();
+
+      // Valid WSOL PoolConfig on Devnet -> prepares DBC launch cleanly
+      const validConfig = Buffer.alloc(72);
+      createHash("sha256")
+        .update("account:PoolConfig")
+        .digest()
+        .copy(validConfig, 0, 0, 8);
+      Buffer.from(new PublicKey(SOLANA_WSOL_MINT).toBytes()).copy(
+        validConfig,
+        8,
+        0,
+        32,
+      );
+      mockGetAccountInfo.mockResolvedValueOnce({
+        owner: METEORA_DBC_PROGRAM_ID,
+        data: validConfig,
+      });
+      mockDb.insert.mockReturnValue({
+        values: vi.fn().mockReturnValue({
+          onConflictDoNothing: vi.fn().mockResolvedValue(undefined),
+        }),
+      });
+      const okRes = await prepareSolanaTokenLaunch(
+        "user_1",
+        {
+          ...baseDevnetInput(),
+          launchMechanism: "bonding_curve",
+          initialQuoteLiquidity: "0",
+          initialBuyAmount: "",
+          idempotencyKey: "intent_dbc_devnet_valid",
+        },
+        "https://hafnir.app",
+      );
+      expect(okRes.ok).toBe(true);
+      if (okRes.ok) {
+        expect(okRes.data.launchProvider).toBe("meteora_dbc");
+        expect(okRes.data.cluster).toBe("devnet");
+      }
+    } finally {
+      if (prevDevnetDbc === undefined) {
+        delete process.env.METEORA_DBC_CONFIG_DEVNET;
+      } else {
+        process.env.METEORA_DBC_CONFIG_DEVNET = prevDevnetDbc;
+      }
+    }
+  });
 });
