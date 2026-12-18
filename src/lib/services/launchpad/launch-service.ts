@@ -54,11 +54,13 @@ import {
 } from "./solana-instructions";
 import {
   type ConfirmLaunchInput,
+  type FeeStatus,
   type LaunchProvider,
   type NativeLaunchRecord,
   PLATFORM_GRADUATION_TARGETS,
   type PrepareLaunchInput,
   type PreparedLaunchResponse,
+  type ReconcileLaunchInput,
   SOLANA_USDC_DEVNET_MINT,
   SOLANA_USDC_MAINNET_MINT,
   SOLANA_WSOL_MINT,
@@ -338,6 +340,10 @@ function serializeLaunchRecord(
     creationFeeAmountWei: row.creationFeeAmountWei ?? null,
     creationFeeUsdAmount: row.creationFeeUsdAmount ?? null,
     launchStatus: row.launchStatus,
+    feeStatus:
+      (row.feeStatus as FeeStatus | undefined) ??
+      (row.creationFeeTxHash ? "paid" : "unpaid"),
+    idempotencyKey: row.idempotencyKey ?? null,
     graduated: row.graduated,
     graduatedPoolAddress: row.graduatedPoolAddress ?? null,
     errorMessage: row.errorMessage ?? null,
@@ -436,11 +442,69 @@ export async function prepareSolanaTokenLaunch(
     return { ok: false, error: "Initial supply must be greater than 0" };
   }
 
-  const launchId = `launch_${randomUUID()}`;
+  const scopedIdempotencyKey = input.idempotencyKey
+    ? `${userId}:${input.idempotencyKey}`
+    : `${userId}:auto_${randomUUID()}`;
+
+  const db = getDb();
+  const existingRows = input.idempotencyKey
+    ? await db
+        .select()
+        .from(nativeTokenLaunch)
+        .where(eq(nativeTokenLaunch.idempotencyKey, scopedIdempotencyKey))
+        .limit(1)
+    : [];
+  const existingLaunch = existingRows[0] ?? null;
+
+  if (existingLaunch) {
+    if (existingLaunch.launchStatus === "confirmed") {
+      return {
+        ok: false,
+        error:
+          "This launch intent has already been confirmed on-chain. Start a new launch to create another token.",
+      };
+    }
+    const existingFeePaid =
+      existingLaunch.feeStatus === "paid" ||
+      existingLaunch.feeStatus === "recovery_required" ||
+      Boolean(existingLaunch.creationFeeTxHash);
+    if (
+      !existingFeePaid &&
+      !input.forceRefresh &&
+      existingLaunch.preparedPayloadJson
+    ) {
+      const ageMs =
+        Date.now() -
+        new Date(existingLaunch.updatedAt ?? existingLaunch.createdAt).getTime();
+      if (Number.isFinite(ageMs) && ageMs < 15_000) {
+        try {
+          const cached = JSON.parse(
+            existingLaunch.preparedPayloadJson,
+          ) as PreparedLaunchResponse;
+          return { ok: true, data: cached };
+        } catch {
+          // Fall through to rebuild
+        }
+      }
+    }
+  }
+
+  const existingFeePaid = Boolean(
+    existingLaunch &&
+      (existingLaunch.feeStatus === "paid" ||
+        existingLaunch.feeStatus === "recovery_required" ||
+        Boolean(existingLaunch.creationFeeTxHash)),
+  );
+
+  const launchId = existingLaunch?.id ?? `launch_${randomUUID()}`;
   const mintKeypair = await Keypair.generate();
-  const mintPubkey = mintKeypair.publicKey;
+  const mintPubkey = existingFeePaid && existingLaunch
+    ? new PublicKey(existingLaunch.tokenMintAddress)
+    : mintKeypair.publicKey;
   const cleanOrigin = appOrigin.replace(/\/$/, "");
-  const metadataUri = `${cleanOrigin}/api/launchpad/metadata/${launchId}`;
+  const metadataUri =
+    existingLaunch?.metadataUri ??
+    `${cleanOrigin}/api/launchpad/metadata/${launchId}`;
 
   const connection = new Connection(getSolanaLaunchRpcUrl(cluster), "confirmed");
 
@@ -502,73 +566,81 @@ export async function prepareSolanaTokenLaunch(
   }
 
   if (launchProvider === "meteora_damm_v2") {
-    const creatorBaseAta = await findAssociatedTokenAddress(
-      creatorPubkey,
-      mintPubkey,
-    );
+    if (!existingFeePaid) {
+      const creatorBaseAta = await findAssociatedTokenAddress(
+        creatorPubkey,
+        mintPubkey,
+      );
 
-    const tx1 = new Transaction({
-      feePayer: creatorPubkey,
-      blockhash: recentBlockhash.blockhash as never,
-      lastValidBlockHeight: recentBlockhash.lastValidBlockHeight,
-    });
+      const tx1 = new Transaction({
+        feePayer: creatorPubkey,
+        blockhash: recentBlockhash.blockhash as never,
+        lastValidBlockHeight: recentBlockhash.lastValidBlockHeight,
+      });
 
-    // Platform-controlled fixed supply: always revoke freeze & mint authority
-    if (solTreasuryCfg.ok && creationFeeLamports > BigInt(0)) {
+      // Platform-controlled fixed supply: always revoke freeze & mint authority
+      if (solTreasuryCfg.ok && creationFeeLamports > BigInt(0)) {
+        tx1.add(
+          SystemProgram.transfer({
+            fromPubkey: creatorPubkey,
+            toPubkey: solTreasuryCfg.pubkey,
+            lamports: creationFeeLamports,
+          }),
+        );
+      }
       tx1.add(
-        SystemProgram.transfer({
+        SystemProgram.createAccount({
           fromPubkey: creatorPubkey,
-          toPubkey: solTreasuryCfg.pubkey,
-          lamports: creationFeeLamports,
+          newAccountPubkey: mintPubkey,
+          space: MINT_ACCOUNT_SIZE,
+          lamports: mintRentLamports,
+          programId: new PublicKey(
+            "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
+          ),
+        }),
+        createInitializeMint2Instruction({
+          mint: mintPubkey,
+          decimals: input.decimals,
+          mintAuthority: creatorPubkey,
+          freezeAuthority: null,
+        }),
+        await createMetadataAccountV3Instruction({
+          mint: mintPubkey,
+          mintAuthority: creatorPubkey,
+          payer: creatorPubkey,
+          updateAuthority: creatorPubkey,
+          name: input.name,
+          symbol: input.symbol,
+          uri: metadataUri,
+          isMutable: false,
+        }),
+        createAssociatedTokenAccountIdempotentInstruction({
+          payer: creatorPubkey,
+          ata: creatorBaseAta,
+          owner: creatorPubkey,
+          mint: mintPubkey,
+        }),
+        createMintToInstruction({
+          mint: mintPubkey,
+          destination: creatorBaseAta,
+          authority: creatorPubkey,
+          amount: totalSupplyUnits,
+        }),
+        createRevokeAuthorityInstruction({
+          mint: mintPubkey,
+          currentAuthority: creatorPubkey,
+          authorityType: "mint",
         }),
       );
-    }
-    tx1.add(
-      SystemProgram.createAccount({
-        fromPubkey: creatorPubkey,
-        newAccountPubkey: mintPubkey,
-        space: MINT_ACCOUNT_SIZE,
-        lamports: mintRentLamports,
-        programId: new PublicKey(
-          "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA",
-        ),
-      }),
-      createInitializeMint2Instruction({
-        mint: mintPubkey,
-        decimals: input.decimals,
-        mintAuthority: creatorPubkey,
-        freezeAuthority: null,
-      }),
-      await createMetadataAccountV3Instruction({
-        mint: mintPubkey,
-        mintAuthority: creatorPubkey,
-        payer: creatorPubkey,
-        updateAuthority: creatorPubkey,
-        name: input.name,
-        symbol: input.symbol,
-        uri: metadataUri,
-        isMutable: false,
-      }),
-      createAssociatedTokenAccountIdempotentInstruction({
-        payer: creatorPubkey,
-        ata: creatorBaseAta,
-        owner: creatorPubkey,
-        mint: mintPubkey,
-      }),
-      createMintToInstruction({
-        mint: mintPubkey,
-        destination: creatorBaseAta,
-        authority: creatorPubkey,
-        amount: totalSupplyUnits,
-      }),
-      createRevokeAuthorityInstruction({
-        mint: mintPubkey,
-        currentAuthority: creatorPubkey,
-        authorityType: "mint",
-      }),
-    );
 
-    await tx1.partialSign(mintKeypair);
+      await tx1.partialSign(mintKeypair);
+      const rawTx1 = await tx1.serialize({
+        requireAllSignatures: false,
+        verifySignatures: false,
+      });
+      serializedTransactions.push(Buffer.from(rawTx1).toString("base64"));
+      transactionLabels.push("Step 1: Create SPL Token (Mint & Freeze Revoked)");
+    }
 
     // Transaction 2: Meteora DAMM v2 Customizable Pool Initialization (0 SOL protocol fee)
     const basePoolUnits =
@@ -624,19 +696,13 @@ export async function prepareSolanaTokenLaunch(
     await tx2.partialSign(positionNftKeypair);
     poolAddress = dammV2.pool.toBase58();
 
-    const [rawTx1, rawTx2] = await Promise.all([
-      tx1.serialize({ requireAllSignatures: false, verifySignatures: false }),
-      tx2.serialize({ requireAllSignatures: false, verifySignatures: false }),
-    ]);
+    const rawTx2 = await tx2.serialize({
+      requireAllSignatures: false,
+      verifySignatures: false,
+    });
 
-    serializedTransactions.push(
-      Buffer.from(rawTx1).toString("base64"),
-      Buffer.from(rawTx2).toString("base64"),
-    );
-    transactionLabels.push(
-      "Step 1: Create SPL Token (Mint & Freeze Revoked)",
-      "Step 2: Initialize Meteora DAMM v2 Pool",
-    );
+    serializedTransactions.push(Buffer.from(rawTx2).toString("base64"));
+    transactionLabels.push("Step 2: Initialize Meteora DAMM v2 Pool");
 
     if (hasInitialBuy) {
       const buyUnits = decimalStringToBaseUnits(
@@ -739,43 +805,6 @@ export async function prepareSolanaTokenLaunch(
     transactionLabels.push("Launch Meteora Dynamic Bonding Curve");
   }
 
-  const db = getDb();
-  await db.insert(nativeTokenLaunch).values({
-    id: launchId,
-    creatorUserId: userId,
-    creatorWallet: creatorPubkey.toBase58(),
-    network: input.network,
-    launchMechanism: input.launchMechanism,
-    launchPlatform: "hafnir",
-    launchProvider,
-    category: input.category,
-    tokenMintAddress: mintPubkey.toBase58(),
-    tokenName: input.name,
-    tokenSymbol: input.symbol,
-    decimals: input.decimals,
-    description: input.description || null,
-    imageUrl: input.imageUrl || null,
-    websiteUrl: input.websiteUrl || null,
-    xUrl: input.xUrl || null,
-    telegramUrl: input.telegramUrl || null,
-    discordUrl: input.discordUrl || null,
-    metadataUri,
-    initialSupply: input.initialSupply,
-    initialLiquidity: input.initialQuoteLiquidity ?? null,
-    initialBuyAmount: hasInitialBuy ? initialBuyAmount : null,
-    graduationThreshold: graduationTarget ?? "Instant Pool (No Curve)",
-    authoritiesRevoked: true,
-    quoteMintAddress,
-    quoteSymbol: solQuoteSymbol,
-    poolAddress,
-    curveAddress,
-    creationFeeAmountWei: creationFeeLamports.toString(),
-    creationFeeEthPriceUsd: solFeeQuoteRes.data.solPriceUsd,
-    creationFeeUsdAmount: "1.00",
-    creationFeeRecipient: solTreasuryCfg.address,
-    launchStatus: "awaiting_signature",
-  });
-
   const estimatedRentLamports =
     launchProvider === "meteora_damm_v2"
       ? mintRentLamports + 15_000_000
@@ -792,115 +821,222 @@ export async function prepareSolanaTokenLaunch(
     ),
   );
 
-  await recordIdempotentPlatformActivity({
-    id: `activity_launch_${launchId}_prepared`,
-    userId,
-    category: "launchpad",
-    eventType: PLATFORM_ACTIVITY_EVENTS.TOKEN_LAUNCH_PREPARED,
-    title: `Prepared ${input.symbol} Launch`,
-    detail: `Prepared ${input.launchMechanism === "bonding_curve" ? "Bonding Curve" : "Instant Pool"} launch for ${input.name} (${input.symbol}) on ${input.network}`,
-    metadata: {
-      launchId,
-      network: input.network,
-      productCategory:
-        input.launchMechanism === "bonding_curve" ? "trench" : "launchpad",
-      launchMechanism: input.launchMechanism,
-      tokenAddress: mintPubkey.toBase58(),
-      symbol: input.symbol,
-      status: "pending",
-      isFeeGenerating: false,
+  const responsePayload: PreparedLaunchResponse = {
+    launchId,
+    chainFamily: "solana",
+    network: input.network,
+    cluster,
+    launchMechanism: input.launchMechanism,
+    launchProvider,
+    tokenMintAddress: mintPubkey.toBase58(),
+    poolAddress,
+    curveAddress,
+    lpMintAddress,
+    positionNftMintAddress,
+    idempotencyKey: input.idempotencyKey,
+    resumedFromFeePaid: existingFeePaid,
+    metadataUri,
+    quoteMintAddress,
+    quoteSymbol: solQuoteSymbol,
+    serializedTransactions,
+    transactionLabels,
+    blockhash: recentBlockhash.blockhash,
+    lastValidBlockHeight: Number(recentBlockhash.lastValidBlockHeight),
+    creationFee: existingFeePaid
+      ? undefined
+      : {
+          amountUsd: "1.00",
+          amountWei: solFeeQuoteRes.data.feeLamports.toString(),
+          amountEthFormatted: solFeeQuoteRes.data.feeSolFormatted,
+          ethPriceUsd: solFeeQuoteRes.data.solPriceUsd,
+          treasuryAddress: solTreasuryCfg.address,
+        },
+    costBreakdown: {
+      hafnirCreationFee: existingFeePaid
+        ? null
+        : {
+            usd: "1.00",
+            nativeAmount: solFeeQuoteRes.data.feeSolFormatted,
+            nativeSymbol: "SOL",
+            treasuryAddress: solTreasuryCfg.address,
+            note: "One-time HAFNIR platform fee (charged once in Step 1).",
+          },
+      protocolPoolFee: null,
+      liquidityDeposit:
+        input.launchMechanism === "instant_pool"
+          ? {
+              amount: input.initialQuoteLiquidity ?? "0.1",
+              symbol: solQuoteSymbol,
+              note: `Initial pool liquidity paired with ${input.initialBaseLiquidityPct}% ${input.symbol} (mints a noncustodial Meteora Position NFT to your wallet).`,
+            }
+          : null,
+      creatorInitialBuy: hasInitialBuy
+        ? {
+            amount: initialBuyAmount,
+            symbol: solQuoteSymbol,
+            note: "Optional separate swap executed in Step 3.",
+          }
+        : null,
+      estimatedAccountRent: {
+        nativeAmount: (estimatedRentLamports / LAMPORTS_PER_SOL).toFixed(4),
+        nativeSymbol: "SOL",
+        recoverable: true,
+        note: "Solana account rent for mint, metadata, ATAs, and pool state (ATA rent is recoverable when closed).",
+      },
+      estimatedNetworkFee: {
+        nativeAmount: (estimatedTxFeeLamports / LAMPORTS_PER_SOL).toFixed(5),
+        nativeSymbol: "SOL",
+        note: `Base + priority network fees across ${serializedTransactions.length} transaction(s).`,
+      },
     },
-  });
+    reviewSummary: {
+      tokenName: input.name,
+      tokenSymbol: input.symbol,
+      category: input.category,
+      decimals: input.decimals,
+      initialSupply: input.initialSupply,
+      initialLiquidity:
+        input.launchMechanism === "instant_pool"
+          ? `${input.initialQuoteLiquidity} ${solQuoteSymbol} + ${input.initialBaseLiquidityPct}% ${input.symbol}`
+          : `Bonding Curve -> ${graduationTarget} graduation`,
+      initialBuySummary: hasInitialBuy
+        ? `${initialBuyAmount} ${solQuoteSymbol} (separate wallet tx via Meteora DAMM v2)`
+        : null,
+      estimatedInitialBuyTokens,
+      graduationTarget,
+      estimatedNetworkFee: `~${estimatedNetworkFeeSol} SOL`,
+      creationFeeSummary: existingFeePaid
+        ? "$1.00 (Already Paid On-Chain — Resuming)"
+        : `$1.00 (~${solFeeQuoteRes.data.feeSolFormatted} SOL @ $${solFeeQuoteRes.data.solPriceUsd}/SOL)`,
+      authorityGuarantee:
+        "Platform-enforced: Mint Authority & Freeze Authority permanently revoked on-chain",
+      providerLabel:
+        launchProvider === "meteora_damm_v2"
+          ? "Meteora DAMM v2 (Instant Pool)"
+          : "Meteora Dynamic Bonding Curve",
+    },
+  };
+
+  if (existingLaunch) {
+    await db
+      .update(nativeTokenLaunch)
+      .set({
+        tokenMintAddress: mintPubkey.toBase58(),
+        poolAddress,
+        curveAddress,
+        creationFeeAmountWei: existingFeePaid
+          ? existingLaunch.creationFeeAmountWei
+          : creationFeeLamports.toString(),
+        creationFeeEthPriceUsd: existingFeePaid
+          ? existingLaunch.creationFeeEthPriceUsd
+          : solFeeQuoteRes.data.solPriceUsd,
+        creationFeeUsdAmount: existingFeePaid
+          ? existingLaunch.creationFeeUsdAmount
+          : "1.00",
+        creationFeeRecipient: existingFeePaid
+          ? existingLaunch.creationFeeRecipient
+          : solTreasuryCfg.address,
+        launchStatus: "awaiting_signature",
+        feeStatus: existingFeePaid ? "paid" : "awaiting_signature",
+        errorMessage: null,
+        preparedPayloadJson: JSON.stringify(responsePayload),
+      })
+      .where(eq(nativeTokenLaunch.id, existingLaunch.id));
+  } else {
+    try {
+      await db.insert(nativeTokenLaunch).values({
+        id: launchId,
+        creatorUserId: userId,
+        creatorWallet: creatorPubkey.toBase58(),
+        network: input.network,
+        launchMechanism: input.launchMechanism,
+        launchPlatform: "hafnir",
+        launchProvider,
+        category: input.category,
+        tokenMintAddress: mintPubkey.toBase58(),
+        tokenName: input.name,
+        tokenSymbol: input.symbol,
+        decimals: input.decimals,
+        description: input.description || null,
+        imageUrl: input.imageUrl || null,
+        websiteUrl: input.websiteUrl || null,
+        xUrl: input.xUrl || null,
+        telegramUrl: input.telegramUrl || null,
+        discordUrl: input.discordUrl || null,
+        metadataUri,
+        initialSupply: input.initialSupply,
+        initialLiquidity: input.initialQuoteLiquidity ?? null,
+        initialBuyAmount: hasInitialBuy ? initialBuyAmount : null,
+        graduationThreshold: graduationTarget ?? "Instant Pool (No Curve)",
+        authoritiesRevoked: true,
+        quoteMintAddress,
+        quoteSymbol: solQuoteSymbol,
+        poolAddress,
+        curveAddress,
+        creationFeeAmountWei: creationFeeLamports.toString(),
+        creationFeeEthPriceUsd: solFeeQuoteRes.data.solPriceUsd,
+        creationFeeUsdAmount: "1.00",
+        creationFeeRecipient: solTreasuryCfg.address,
+        idempotencyKey: scopedIdempotencyKey,
+        feeStatus: "awaiting_signature",
+        preparedPayloadJson: JSON.stringify(responsePayload),
+        launchStatus: "awaiting_signature",
+      });
+    } catch (insertErr) {
+      const pgCode =
+        insertErr && typeof insertErr === "object" && "code" in insertErr
+          ? String((insertErr as { code?: unknown }).code)
+          : "";
+      if (pgCode === "23505") {
+        const winnerRows = await db
+          .select()
+          .from(nativeTokenLaunch)
+          .where(eq(nativeTokenLaunch.idempotencyKey, scopedIdempotencyKey))
+          .limit(1);
+        const winner = winnerRows[0];
+        if (winner?.preparedPayloadJson) {
+          return {
+            ok: true,
+            data: JSON.parse(winner.preparedPayloadJson) as PreparedLaunchResponse,
+          };
+        }
+        return {
+          ok: false,
+          error:
+            "A launch preparation with this idempotency key is already in progress.",
+        };
+      }
+      throw insertErr;
+    }
+  }
+
+  try {
+    await recordIdempotentPlatformActivity({
+      id: `activity_launch_${launchId}_prepared`,
+      userId,
+      category: "launchpad",
+      eventType: PLATFORM_ACTIVITY_EVENTS.TOKEN_LAUNCH_PREPARED,
+      title: `Prepared ${input.symbol} Launch`,
+      detail: `Prepared ${input.launchMechanism === "bonding_curve" ? "Bonding Curve" : "Instant Pool"} launch for ${input.name} (${input.symbol}) on ${input.network}`,
+      metadata: {
+        launchId,
+        network: input.network,
+        productCategory:
+          input.launchMechanism === "bonding_curve" ? "trench" : "launchpad",
+        launchMechanism: input.launchMechanism,
+        tokenAddress: mintPubkey.toBase58(),
+        symbol: input.symbol,
+        status: "pending",
+        isFeeGenerating: false,
+      },
+    });
+  } catch (actErr) {
+    console.error("[Launchpad][prepare:activity_nonfatal]", actErr);
+  }
 
   return {
     ok: true,
-    data: {
-      launchId,
-      chainFamily: "solana",
-      network: input.network,
-      cluster,
-      launchMechanism: input.launchMechanism,
-      launchProvider,
-      tokenMintAddress: mintPubkey.toBase58(),
-      poolAddress,
-      curveAddress,
-      lpMintAddress,
-      positionNftMintAddress,
-      metadataUri,
-      quoteMintAddress,
-      quoteSymbol: solQuoteSymbol,
-      serializedTransactions,
-      transactionLabels,
-      blockhash: recentBlockhash.blockhash,
-      lastValidBlockHeight: Number(recentBlockhash.lastValidBlockHeight),
-      creationFee: {
-        amountUsd: "1.00",
-        amountWei: solFeeQuoteRes.data.feeLamports.toString(),
-        amountEthFormatted: solFeeQuoteRes.data.feeSolFormatted,
-        ethPriceUsd: solFeeQuoteRes.data.solPriceUsd,
-        treasuryAddress: solTreasuryCfg.address,
-      },
-      costBreakdown: {
-        hafnirCreationFee: {
-          usd: "1.00",
-          nativeAmount: solFeeQuoteRes.data.feeSolFormatted,
-          nativeSymbol: "SOL",
-          treasuryAddress: solTreasuryCfg.address,
-          note: "One-time HAFNIR platform fee (charged once in Step 1).",
-        },
-        protocolPoolFee: null,
-        liquidityDeposit:
-          input.launchMechanism === "instant_pool"
-            ? {
-                amount: input.initialQuoteLiquidity ?? "0.1",
-                symbol: solQuoteSymbol,
-                note: `Initial pool liquidity paired with ${input.initialBaseLiquidityPct}% ${input.symbol} (mints a noncustodial Meteora Position NFT to your wallet).`,
-              }
-            : null,
-        creatorInitialBuy: hasInitialBuy
-          ? {
-              amount: initialBuyAmount,
-              symbol: solQuoteSymbol,
-              note: "Optional separate swap executed in Step 3.",
-            }
-          : null,
-        estimatedAccountRent: {
-          nativeAmount: (estimatedRentLamports / LAMPORTS_PER_SOL).toFixed(4),
-          nativeSymbol: "SOL",
-          recoverable: true,
-          note: "Solana account rent for mint, metadata, ATAs, and pool state (ATA rent is recoverable when closed).",
-        },
-        estimatedNetworkFee: {
-          nativeAmount: (estimatedTxFeeLamports / LAMPORTS_PER_SOL).toFixed(5),
-          nativeSymbol: "SOL",
-          note: `Base + priority network fees across ${serializedTransactions.length} transaction(s).`,
-        },
-      },
-      reviewSummary: {
-        tokenName: input.name,
-        tokenSymbol: input.symbol,
-        category: input.category,
-        decimals: input.decimals,
-        initialSupply: input.initialSupply,
-        initialLiquidity:
-          input.launchMechanism === "instant_pool"
-            ? `${input.initialQuoteLiquidity} ${solQuoteSymbol} + ${input.initialBaseLiquidityPct}% ${input.symbol}`
-            : `Bonding Curve -> ${graduationTarget} graduation`,
-        initialBuySummary: hasInitialBuy
-          ? `${initialBuyAmount} ${solQuoteSymbol} (separate wallet tx via Meteora DAMM v2)`
-          : null,
-        estimatedInitialBuyTokens,
-        graduationTarget,
-        estimatedNetworkFee: `~${estimatedNetworkFeeSol} SOL`,
-        creationFeeSummary: `$1.00 (~${solFeeQuoteRes.data.feeSolFormatted} SOL @ $${solFeeQuoteRes.data.solPriceUsd}/SOL)`,
-        authorityGuarantee:
-          "Platform-enforced: Mint Authority & Freeze Authority permanently revoked on-chain",
-        providerLabel:
-          launchProvider === "meteora_damm_v2"
-            ? "Meteora DAMM v2 (Instant Pool)"
-            : "Meteora Dynamic Bonding Curve",
-      },
-    },
+    data: responsePayload,
   };
 }
 
@@ -1331,6 +1467,7 @@ export async function confirmSolanaTokenLaunch(
       creationFeeAmountWei: verifiedCreationFeeLamports
         ? verifiedCreationFeeLamports.toString()
         : launch.creationFeeAmountWei,
+      feeStatus: verifiedCreationFeeLamports ? "paid" : launch.feeStatus,
       launchStatus: "confirmed",
       authoritiesRevoked,
       errorMessage: null,
@@ -1414,26 +1551,161 @@ export async function confirmSolanaTokenLaunch(
   }
 
   if (updated.creatorUserId) {
-    await recordIdempotentPlatformActivity({
-      id: `activity_launch_${updated.id}_confirmed`,
-      userId: updated.creatorUserId,
-      category: "launchpad",
-      eventType: PLATFORM_ACTIVITY_EVENTS.TOKEN_LAUNCH_CONFIRMED,
-      title: `Launched ${updated.tokenSymbol}`,
-      detail: `Confirmed ${updated.tokenName} (${updated.tokenSymbol}) on ${updated.network}`,
-      metadata: {
-        launchId: updated.id,
-        network: updated.network,
-        productCategory:
-          updated.launchMechanism === "bonding_curve" ? "trench" : "launchpad",
-        launchMechanism: updated.launchMechanism,
-        tokenAddress: updated.tokenMintAddress,
-        txReference: input.txSignature,
-        status: "confirmed",
-        isFeeGenerating: false,
-      },
-    });
+    try {
+      await recordIdempotentPlatformActivity({
+        id: `activity_launch_${updated.id}_confirmed`,
+        userId: updated.creatorUserId,
+        category: "launchpad",
+        eventType: PLATFORM_ACTIVITY_EVENTS.TOKEN_LAUNCH_CONFIRMED,
+        title: `Launched ${updated.tokenSymbol}`,
+        detail: `Confirmed ${updated.tokenName} (${updated.tokenSymbol}) on ${updated.network}`,
+        metadata: {
+          launchId: updated.id,
+          network: updated.network,
+          productCategory:
+            updated.launchMechanism === "bonding_curve" ? "trench" : "launchpad",
+          launchMechanism: updated.launchMechanism,
+          tokenAddress: updated.tokenMintAddress,
+          txReference: input.txSignature,
+          status: "confirmed",
+          isFeeGenerating: false,
+        },
+      });
+    } catch (actErr) {
+      console.error("[Launchpad][confirm:activity_nonfatal]", actErr);
+    }
   }
+
+  return { ok: true, data: serializeLaunchRecord(updated) };
+}
+
+export async function reconcileSolanaLaunch(
+  userId: string,
+  input: ReconcileLaunchInput,
+): Promise<
+  { ok: true; data: NativeLaunchRecord } | { ok: false; error: string }
+> {
+  const authz = await requireTokenCreationCapability(userId);
+  if (!authz.ok) {
+    return { ok: false, error: authz.error };
+  }
+
+  const db = getDb();
+  const rows = await db
+    .select()
+    .from(nativeTokenLaunch)
+    .where(eq(nativeTokenLaunch.id, input.launchId))
+    .limit(1);
+
+  const launch = rows[0];
+  if (!launch) {
+    return { ok: false, error: "Launch record not found" };
+  }
+  if (launch.creatorUserId && launch.creatorUserId !== userId) {
+    return { ok: false, error: "Forbidden: launch belongs to another user" };
+  }
+  if (launch.launchStatus === "confirmed") {
+    return { ok: true, data: serializeLaunchRecord(launch) };
+  }
+
+  if (input.action === "mark_failed") {
+    const feeAlreadyPaid =
+      launch.feeStatus === "paid" ||
+      launch.feeStatus === "recovery_required" ||
+      Boolean(launch.creationFeeTxHash);
+    const nextFeeStatus: FeeStatus = feeAlreadyPaid
+      ? "recovery_required"
+      : input.expired
+        ? "expired"
+        : "failed";
+    const [updated] = await db
+      .update(nativeTokenLaunch)
+      .set({
+        launchStatus: "failed",
+        feeStatus: nextFeeStatus,
+        errorMessage: input.reason,
+      })
+      .where(eq(nativeTokenLaunch.id, launch.id))
+      .returning();
+    return { ok: true, data: serializeLaunchRecord(updated) };
+  }
+
+  // action === "record_setup_fee"
+  if (launch.network === "robinhood") {
+    return { ok: true, data: serializeLaunchRecord(launch) };
+  }
+
+  const cluster = resolveLaunchCluster(
+    launch.network === "solana" ? "solana" : "solana-devnet",
+  );
+  const connection = new Connection(getSolanaLaunchRpcUrl(cluster), "confirmed");
+  const feeTx = await connection
+    .getTransaction(input.setupTxSignature, {
+      commitment: "confirmed",
+      maxSupportedTransactionVersion: 0,
+    })
+    .catch(() => null);
+
+  if (!feeTx || feeTx.meta?.err) {
+    return {
+      ok: false,
+      error: "Setup fee transaction not found or failed on-chain.",
+    };
+  }
+
+  if (!launch.creationFeeRecipient || !launch.creationFeeAmountWei) {
+    return {
+      ok: false,
+      error: "Launch record is missing expected creation fee metadata.",
+    };
+  }
+
+  const feeMsg = feeTx.transaction.message;
+  const feeKeys = feeMsg.getAccountKeys({
+    accountKeysFromLookups: feeTx.meta?.loadedAddresses,
+  });
+  let recipientIdx = -1;
+  for (let i = 0; i < feeKeys.length; i += 1) {
+    if (feeKeys.get(i)?.toBase58() === launch.creationFeeRecipient) {
+      recipientIdx = i;
+      break;
+    }
+  }
+  if (
+    recipientIdx < 0 ||
+    !feeTx.meta?.preBalances ||
+    !feeTx.meta?.postBalances
+  ) {
+    return {
+      ok: false,
+      error: `Setup transaction did not credit configured treasury (${launch.creationFeeRecipient}).`,
+    };
+  }
+
+  const deltaLamports =
+    BigInt(feeTx.meta.postBalances[recipientIdx]) -
+    BigInt(feeTx.meta.preBalances[recipientIdx]);
+  const minAcceptable =
+    (BigInt(launch.creationFeeAmountWei) *
+      BigInt(10_000 - SOL_FEE_TOLERANCE_BPS)) /
+    BigInt(10_000);
+  if (deltaLamports < minAcceptable || deltaLamports <= BigInt(0)) {
+    return {
+      ok: false,
+      error: `Setup fee transfer (${deltaLamports.toString()} lamports) is below the tolerance floor.`,
+    };
+  }
+
+  const [updated] = await db
+    .update(nativeTokenLaunch)
+    .set({
+      setupTxSignature: input.setupTxSignature,
+      creationFeeTxHash: input.setupTxSignature,
+      creationFeeAmountWei: deltaLamports.toString(),
+      feeStatus: "paid",
+    })
+    .where(eq(nativeTokenLaunch.id, launch.id))
+    .returning();
 
   return { ok: true, data: serializeLaunchRecord(updated) };
 }

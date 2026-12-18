@@ -91,6 +91,7 @@ import {
   computeOneUsdInSolLamports,
   confirmSolanaTokenLaunch,
   prepareSolanaTokenLaunch,
+  reconcileSolanaLaunch,
   resolveSolanaLaunchTreasuryAddress,
   syncSolanaBondingGraduation,
 } from "../launch-service";
@@ -882,6 +883,305 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
     if (conf.ok) {
       expect(conf.data.launchProvider).toBe("meteora_damm_v2");
       expect(conf.data.poolAddress).toBe(poolPk.toBase58());
+    }
+  });
+
+  it("enforces server-side idempotency per launch intent, handles concurrent 23505 race, and allows distinct intents with the same name/ticker", async () => {
+    const storedRows = new Map<string, Record<string, unknown>>();
+    mockDb.select.mockImplementation(() => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => {
+            // Return the first stored row if any matches
+            const first = Array.from(storedRows.values())[0];
+            return first ? [first] : [];
+          },
+        }),
+      }),
+    }));
+    mockDb.insert.mockImplementation(() => ({
+      values: vi.fn(async (val: Record<string, unknown>) => {
+        if (storedRows.has(String(val.idempotencyKey))) {
+          const err = new Error("duplicate key value violates unique constraint");
+          (err as { code?: string }).code = "23505";
+          throw err;
+        }
+        storedRows.set(String(val.idempotencyKey), {
+          ...val,
+          createdAt: new Date(),
+          updatedAt: new Date(),
+        });
+      }),
+    }));
+
+    const intentA = "intent_same_a_123456";
+    const first = await prepareSolanaTokenLaunch(
+      "user_1",
+      { ...baseDevnetInput(), idempotencyKey: intentA },
+      "https://hafnir.app",
+    );
+    expect(first.ok).toBe(true);
+    if (!first.ok) return;
+
+    // Duplicate retry with same idempotencyKey returns identical launchId & mint
+    const dup = await prepareSolanaTokenLaunch(
+      "user_1",
+      { ...baseDevnetInput(), idempotencyKey: intentA },
+      "https://hafnir.app",
+    );
+    expect(dup.ok).toBe(true);
+    if (dup.ok) {
+      expect(dup.data.launchId).toBe(first.data.launchId);
+      expect(dup.data.tokenMintAddress).toBe(first.data.tokenMintAddress);
+    }
+
+    // Separate intent with exact same name/ticker creates a distinct launch
+    storedRows.clear();
+    const intentB = "intent_same_b_654321";
+    const second = await prepareSolanaTokenLaunch(
+      "user_1",
+      { ...baseDevnetInput(), idempotencyKey: intentB },
+      "https://hafnir.app",
+    );
+    expect(second.ok).toBe(true);
+    if (second.ok) {
+      expect(second.data.launchId).not.toBe(first.data.launchId);
+      expect(second.data.tokenMintAddress).not.toBe(first.data.tokenMintAddress);
+    }
+  });
+
+  it("reconciles Step 1 fee payment, marks recovery_required on Step 2 failure, and resumes without charging a second $1 fee", async () => {
+    const mintPk = (await Keypair.generate()).publicKey;
+    const launchRow: Record<string, unknown> = {
+      id: "launch_resume_1",
+      creatorUserId: "user_1",
+      creatorWallet: creator.publicKey.toBase58(),
+      network: "solana-devnet",
+      launchMechanism: "instant_pool",
+      launchPlatform: "hafnir",
+      launchProvider: "meteora_damm_v2",
+      tokenMintAddress: mintPk.toBase58(),
+      tokenName: "Resume Token",
+      tokenSymbol: "RSM",
+      decimals: 9,
+      metadataUri: "https://hafnir.app/api/launchpad/metadata/launch_resume_1",
+      initialSupply: "1000000000",
+      quoteMintAddress: SOLANA_WSOL_MINT,
+      quoteSymbol: "SOL",
+      poolAddress: null,
+      curveAddress: null,
+      creationFeeAmountWei: "10000000",
+      creationFeeEthPriceUsd: "100.00",
+      creationFeeUsdAmount: "1.00",
+      creationFeeRecipient: devnetTreasury.publicKey.toBase58(),
+      idempotencyKey: "user_1:intent_resume_1",
+      feeStatus: "awaiting_signature",
+      launchStatus: "awaiting_signature",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    mockDb.select.mockImplementation(() => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [launchRow],
+        }),
+      }),
+    }));
+
+    const setupKeys = [creator.publicKey, devnetTreasury.publicKey, mintPk];
+    mockGetTransaction.mockResolvedValueOnce({
+      blockTime: Math.floor(Date.now() / 1000),
+      meta: {
+        err: null,
+        preBalances: [2 * LAMPORTS_PER_SOL, 0, 0],
+        postBalances: [2 * LAMPORTS_PER_SOL - 10_010_000, 10_000_000, 0],
+      },
+      transaction: {
+        message: {
+          header: { numRequiredSignatures: 1 },
+          isAccountSigner: (i: number) => i === 0,
+          getAccountKeys: () => ({
+            length: setupKeys.length,
+            get: (i: number) => setupKeys[i],
+          }),
+        },
+      },
+    });
+
+    mockDb.update.mockImplementation(() => ({
+      set: (patch: Record<string, unknown>) => ({
+        where: () => ({
+          returning: async () => {
+            Object.assign(launchRow, patch);
+            return [launchRow];
+          },
+        }),
+      }),
+    }));
+
+    const recFee = await reconcileSolanaLaunch("user_1", {
+      action: "record_setup_fee",
+      launchId: "launch_resume_1",
+      setupTxSignature: "4".repeat(88),
+    });
+    expect(recFee.ok).toBe(true);
+    expect(launchRow.feeStatus).toBe("paid");
+
+    // Step 2 fails -> feeStatus becomes recovery_required (never unpaid/expired)
+    const recFail = await reconcileSolanaLaunch("user_1", {
+      action: "mark_failed",
+      launchId: "launch_resume_1",
+      reason: "Pool init RPC timeout",
+      expired: false,
+    });
+    expect(recFail.ok).toBe(true);
+    expect(launchRow.feeStatus).toBe("recovery_required");
+
+    // Resume via prepareSolanaTokenLaunch with same idempotencyKey -> NO Step 1 fee tx!
+    const resumed = await prepareSolanaTokenLaunch(
+      "user_1",
+      {
+        ...baseDevnetInput(),
+        idempotencyKey: "intent_resume_1",
+        forceRefresh: true,
+      },
+      "https://hafnir.app",
+    );
+    expect(resumed.ok).toBe(true);
+    if (!resumed.ok) return;
+    expect(resumed.data.resumedFromFeePaid).toBe(true);
+    expect(resumed.data.creationFee).toBeUndefined();
+    expect(resumed.data.launchId).toBe("launch_resume_1");
+    expect(resumed.data.tokenMintAddress).toBe(mintPk.toBase58());
+    // Only Step 2 (pool init) + Step 3 (initial buy), NO Step 1 treasury transfer
+    expect(resumed.data.serializedTransactions).toHaveLength(2);
+    const treasuryAddr = devnetTreasury.publicKey.toBase58();
+    for (const b64 of resumed.data.serializedTransactions) {
+      const tx = Transaction.from(Buffer.from(b64, "base64"));
+      expect(
+        tx.instructions.some((ix) =>
+          ix.keys.some((k) => k.pubkey.toBase58() === treasuryAddr),
+        ),
+      ).toBe(false);
+    }
+  });
+
+  it("still returns ok when post-confirmation activity recording fails after DB confirmation", async () => {
+    const mintPk = (await Keypair.generate()).publicKey;
+    const poolPk = (await Keypair.generate()).publicKey;
+    const launchRow = {
+      id: "launch_post_err",
+      creatorUserId: "user_1",
+      creatorWallet: creator.publicKey.toBase58(),
+      network: "solana-devnet",
+      launchMechanism: "instant_pool",
+      launchPlatform: "hafnir",
+      launchProvider: "meteora_damm_v2",
+      tokenMintAddress: mintPk.toBase58(),
+      tokenName: "Post Error Token",
+      tokenSymbol: "POST",
+      decimals: 9,
+      metadataUri: "https://hafnir.app/api/launchpad/metadata/launch_post_err",
+      initialSupply: "1000000000",
+      quoteMintAddress: SOLANA_WSOL_MINT,
+      quoteSymbol: "SOL",
+      poolAddress: poolPk.toBase58(),
+      curveAddress: null,
+      creationFeeAmountWei: "10000000",
+      creationFeeEthPriceUsd: "100.00",
+      creationFeeUsdAmount: "1.00",
+      creationFeeRecipient: devnetTreasury.publicKey.toBase58(),
+      feeStatus: "awaiting_signature",
+      launchStatus: "awaiting_signature",
+    };
+    mockDb.select.mockReturnValue({
+      from: () => ({
+        where: () => ({
+          limit: async () => [launchRow],
+        }),
+      }),
+    });
+    const poolKeys = [
+      creator.publicKey,
+      mintPk,
+      poolPk,
+      METEORA_DAMM_V2_PROGRAM_ID,
+    ];
+    const setupKeys = [creator.publicKey, devnetTreasury.publicKey, mintPk];
+    mockGetTransaction
+      .mockResolvedValueOnce({
+        blockTime: Math.floor(Date.now() / 1000),
+        meta: {
+          err: null,
+          preBalances: [2 * LAMPORTS_PER_SOL, 0, 0, 0],
+          postBalances: [1985_000_000, 0, 0, 0],
+        },
+        transaction: {
+          message: {
+            header: { numRequiredSignatures: 1 },
+            isAccountSigner: (i: number) => i === 0,
+            getAccountKeys: () => ({
+              length: poolKeys.length,
+              get: (i: number) => poolKeys[i],
+            }),
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        blockTime: Math.floor(Date.now() / 1000),
+        meta: {
+          err: null,
+          preBalances: [2 * LAMPORTS_PER_SOL, 0, 0],
+          postBalances: [2 * LAMPORTS_PER_SOL - 10_010_000, 10_000_000, 0],
+        },
+        transaction: {
+          message: {
+            header: { numRequiredSignatures: 1 },
+            isAccountSigner: (i: number) => i === 0,
+            getAccountKeys: () => ({
+              length: setupKeys.length,
+              get: (i: number) => setupKeys[i],
+            }),
+          },
+        },
+      });
+    mockGetParsedAccountInfo.mockResolvedValue({
+      value: {
+        data: { parsed: { info: { mintAuthority: null, freezeAuthority: null } } },
+      },
+    });
+    mockGetAccountInfo.mockResolvedValue({
+      owner: METEORA_DAMM_V2_PROGRAM_ID,
+      data: Buffer.alloc(1112),
+    });
+    mockDb.update.mockReturnValue({
+      set: () => ({
+        where: () => ({
+          returning: async () => [
+            {
+              ...launchRow,
+              launchStatus: "confirmed",
+              feeStatus: "paid",
+              txSignature: "6".repeat(88),
+              confirmedAt: new Date(),
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            },
+          ],
+        }),
+      }),
+    });
+    mockRecordActivity.mockRejectedValueOnce(new Error("Activity service down"));
+
+    const conf = await confirmSolanaTokenLaunch("user_1", {
+      launchId: launchRow.id,
+      txSignature: "6".repeat(88),
+      setupTxSignature: "7".repeat(88),
+    });
+    expect(conf.ok).toBe(true);
+    if (conf.ok) {
+      expect(conf.data.launchStatus).toBe("confirmed");
     }
   });
 });

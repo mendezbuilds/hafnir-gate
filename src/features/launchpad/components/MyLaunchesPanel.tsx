@@ -233,11 +233,13 @@ export function MyLaunchesPanel({
                 <div>
                   <p className="text-[#5e727e]">Creation Fee</p>
                   <p className="font-mono text-[#d7e2e8]">
-                    {launch.creationFeeUsdAmount
-                      ? `$${launch.creationFeeUsdAmount}`
-                      : launch.network === "robinhood"
-                        ? "$1.00"
-                        : "Network gas"}
+                    {launch.feeStatus === "paid" || Boolean(launch.creationFeeTxHash)
+                      ? `$${launch.creationFeeUsdAmount ?? "1.00"} Paid`
+                      : launch.feeStatus === "recovery_required"
+                        ? `$${launch.creationFeeUsdAmount ?? "1.00"} Paid (Recovery)`
+                        : launch.feeStatus === "refunded"
+                          ? "Refunded"
+                          : `Unpaid (${launch.feeStatus ?? launch.launchStatus})`}
                   </p>
                 </div>
               </div>

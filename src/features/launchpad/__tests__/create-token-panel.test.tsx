@@ -705,4 +705,140 @@ describe("CreateTokenPanel RPC & blockheight confirmation", () => {
 
     await screen.findByText(/Transaction expired before confirmation/i);
   });
+
+  it("displays Confirmed On-Chain when transactions succeed even if /api/launchpad/confirm times out or returns non-JSON while DB is confirmed", async () => {
+    window.sessionStorage.clear();
+    const blockhash = "11111111111111111111111111111111";
+    const txBase64 = await buildDummyLegacyTxBase64(blockhash);
+    const sig = "5".repeat(88);
+
+    mockSendSolTx.mockResolvedValueOnce(sig);
+    mockDevnetConfirm.mockResolvedValueOnce({ value: { err: null } });
+
+    const confirmedRecord = {
+      id: "launch_recover_confirmed_1",
+      tokenName: "Recovered Token",
+      tokenSymbol: "RCVR",
+      tokenMintAddress: "Mint111111111111111111111111111111111111111",
+      poolAddress: "Pool111111111111111111111111111111111111111",
+      network: "solana-devnet",
+      launchStatus: "confirmed",
+      feeStatus: "paid",
+      txSignature: sig,
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/launchpad/fee-quote")) {
+        return new Response(
+          JSON.stringify({ amountUsd: "1.00", quoteAvailable: true }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/launchpad/prepare")) {
+        return new Response(
+          JSON.stringify({
+            launchId: "launch_recover_confirmed_1",
+            chainFamily: "solana",
+            network: "solana-devnet",
+            cluster: "devnet",
+            launchMechanism: "instant_pool",
+            launchProvider: "meteora_damm_v2",
+            tokenMintAddress: confirmedRecord.tokenMintAddress,
+            poolAddress: confirmedRecord.poolAddress,
+            curveAddress: null,
+            metadataUri: "https://hafnir.app/meta.json",
+            quoteMintAddress: "So11111111111111111111111111111111111111112",
+            quoteSymbol: "SOL",
+            serializedTransactions: [txBase64],
+            transactionLabels: ["Step 1: Create SPL Token"],
+            blockhash,
+            lastValidBlockHeight: 777777,
+            reviewSummary: {
+              tokenName: "Recovered Token",
+              tokenSymbol: "RCVR",
+              category: "meme",
+              decimals: 9,
+              initialSupply: "1000000000",
+              initialLiquidity: "0.01 SOL + 80% RCVR",
+              initialBuySummary: null,
+              estimatedInitialBuyTokens: null,
+              graduationTarget: null,
+              estimatedNetworkFee: "~0.015 SOL",
+              authorityGuarantee: "Revoked",
+              providerLabel: "Meteora DAMM v2 (Instant Pool)",
+            },
+          }),
+          { status: 201 },
+        );
+      }
+      if (url.includes("/api/launchpad/confirm")) {
+        // Simulate empty 504 gateway timeout body
+        return new Response("", { status: 504 });
+      }
+      if (url.includes("/api/launchpad/my-launches")) {
+        return new Response(JSON.stringify({ launches: [confirmedRecord] }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    renderPanel();
+    fireEvent.change(screen.getByPlaceholderText(/Hafnir Pepe/i), {
+      target: { value: "Recovered Token" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/HPEPE/i), {
+      target: { value: "RCVR" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: /Review Launch Transaction/i }),
+    );
+    const signBtn = await screen.findByRole("button", {
+      name: /Sign & Launch/i,
+    });
+    fireEvent.click(signBtn);
+
+    await screen.findByText(/Recovered Token \(RCVR\) Confirmed On-Chain/i);
+  });
+
+  it("recovers confirmed launch on mount after page refresh from sessionStorage intent", async () => {
+    window.sessionStorage.setItem(
+      "hafnir_launchpad_intent_v1",
+      JSON.stringify({
+        launchIntentKey: "intent_refresh_1",
+        launchId: "launch_refresh_1",
+        network: "solana-devnet",
+        walletAddress: TEST_WALLET.toBase58(),
+      }),
+    );
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/launchpad/my-launches")) {
+        return new Response(
+          JSON.stringify({
+            launches: [
+              {
+                id: "launch_refresh_1",
+                tokenName: "Refreshed Token",
+                tokenSymbol: "RFRS",
+                tokenMintAddress:
+                  "Mint111111111111111111111111111111111111111",
+                poolAddress: "Pool111111111111111111111111111111111111111",
+                network: "solana-devnet",
+                launchStatus: "confirmed",
+                feeStatus: "paid",
+              },
+            ],
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    renderPanel();
+    await screen.findByText(/Refreshed Token \(RFRS\) Confirmed On-Chain/i);
+  });
 });

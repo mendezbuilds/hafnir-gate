@@ -22,7 +22,7 @@ import {
   Trash2,
   Wallet,
 } from "lucide-react";
-import { useRef, useState } from "react";
+import { useEffect, useRef, useState } from "react";
 import { createPublicClient, http } from "viem";
 import { useAccount, useSendTransaction, useSwitchChain } from "wagmi";
 import { Badge, GlassPanel, Input } from "@/components/ui";
@@ -57,6 +57,50 @@ function base64ToUint8Array(base64: string): Uint8Array {
     bytes[i] = binary.charCodeAt(i);
   }
   return bytes;
+}
+
+const LAUNCH_INTENT_STORAGE_KEY = "hafnir_launchpad_intent_v1";
+
+function newIntentKey(): string {
+  if (typeof crypto !== "undefined" && typeof crypto.randomUUID === "function") {
+    return crypto.randomUUID();
+  }
+  return `intent_${Date.now()}_${Math.random().toString(36).slice(2, 10)}`;
+}
+
+interface StoredLaunchIntent {
+  launchIntentKey: string;
+  launchId?: string;
+  network: string;
+  walletAddress: string;
+  completedSignatures?: Record<string, string>;
+}
+
+function readStoredLaunchIntent(): StoredLaunchIntent | null {
+  try {
+    if (typeof window === "undefined" || !window.sessionStorage) return null;
+    const raw = window.sessionStorage.getItem(LAUNCH_INTENT_STORAGE_KEY);
+    if (!raw) return null;
+    return JSON.parse(raw) as StoredLaunchIntent;
+  } catch {
+    return null;
+  }
+}
+
+function writeStoredLaunchIntent(intent: StoredLaunchIntent | null): void {
+  try {
+    if (typeof window === "undefined" || !window.sessionStorage) return;
+    if (!intent) {
+      window.sessionStorage.removeItem(LAUNCH_INTENT_STORAGE_KEY);
+    } else {
+      window.sessionStorage.setItem(
+        LAUNCH_INTENT_STORAGE_KEY,
+        JSON.stringify(intent),
+      );
+    }
+  } catch {
+    // Non-fatal
+  }
 }
 
 async function parseJsonResponse(
@@ -131,6 +175,12 @@ export function CreateTokenPanel({
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
   const [errorMessage, setErrorMessage] = useState<string | null>(null);
   const [isBusy, setIsBusy] = useState(false);
+  const inFlightRef = useRef(false);
+  const [launchIntentKey, setLaunchIntentKey] = useState<string>(() => {
+    const stored = readStoredLaunchIntent();
+    return stored?.launchIntentKey ?? newIntentKey();
+  });
+  const completedSignaturesRef = useRef<Record<string, string>>({});
   const [prepared, setPrepared] = useState<PreparedLaunchResponse | null>(null);
   const preparedAtRef = useRef<number>(0);
   const [confirmedLaunch, setConfirmedLaunch] =
@@ -149,6 +199,54 @@ export function CreateTokenPanel({
     ? (evmAddress ?? null)
     : (resolvedSolPubkey?.toBase58() ?? null);
   const evmChainMismatch = isEvm && evmConnected && evmChainId !== 4663;
+
+  // Recover confirmed or in-progress launch intent after page refresh
+  useEffect(() => {
+    if (!walletAddress) return;
+    const stored = readStoredLaunchIntent();
+    if (
+      !stored ||
+      stored.walletAddress !== walletAddress ||
+      stored.network !== network ||
+      !stored.launchId
+    ) {
+      return;
+    }
+    if (stored.completedSignatures) {
+      completedSignaturesRef.current = stored.completedSignatures;
+    }
+    let cancelled = false;
+    (async () => {
+      try {
+        const res = await fetch("/api/launchpad/my-launches");
+        if (!res.ok || cancelled) return;
+        const data = await parseJsonResponse(res, "Load launches");
+        const launches = Array.isArray(data.launches)
+          ? (data.launches as NativeLaunchRecord[])
+          : [];
+        const match = launches.find((l) => l.id === stored.launchId);
+        if (!match || cancelled) return;
+        if (match.launchStatus === "confirmed") {
+          setConfirmedLaunch(match);
+          setPhase("done");
+          writeStoredLaunchIntent(null);
+        } else if (
+          match.feeStatus === "paid" ||
+          match.feeStatus === "recovery_required"
+        ) {
+          setLaunchIntentKey(stored.launchIntentKey);
+          setErrorMessage(
+            `Recovered launch ${match.tokenSymbol} (${match.id}): $1 creation fee is already paid on-chain. Review and resume deployment without paying the fee again.`,
+          );
+        }
+      } catch {
+        // Non-fatal recovery check
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [walletAddress, network]);
 
   const { data: feeQuote } = useQuery<{
     network: string;
@@ -219,7 +317,9 @@ export function CreateTokenPanel({
     }
   }
 
-  async function requestPreparedLaunch(): Promise<PreparedLaunchResponse> {
+  async function requestPreparedLaunch(
+    forceRefresh = false,
+  ): Promise<PreparedLaunchResponse> {
     const res = await fetch("/api/launchpad/prepare", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
@@ -245,6 +345,8 @@ export function CreateTokenPanel({
         initialBaseLiquidityPct: platformPoolPct,
         initialBuyAmount,
         slippageBps,
+        idempotencyKey: launchIntentKey,
+        forceRefresh,
       }),
     });
 
@@ -256,13 +358,26 @@ export function CreateTokenPanel({
       );
     }
     const nextPrepared = payload as unknown as PreparedLaunchResponse;
+    if (prepared?.launchId && prepared.launchId !== nextPrepared.launchId) {
+      completedSignaturesRef.current = {};
+    }
     preparedAtRef.current = Date.now();
     setPrepared(nextPrepared);
+    if (walletAddress) {
+      writeStoredLaunchIntent({
+        launchIntentKey,
+        launchId: nextPrepared.launchId,
+        network,
+        walletAddress,
+        completedSignatures: completedSignaturesRef.current,
+      });
+    }
     return nextPrepared;
   }
 
   async function handlePrepare(e: React.FormEvent) {
     e.preventDefault();
+    if (inFlightRef.current || isBusy) return;
     setErrorMessage(null);
 
     if (!walletConnected || !walletAddress) {
@@ -270,24 +385,28 @@ export function CreateTokenPanel({
       return;
     }
 
+    inFlightRef.current = true;
     setIsBusy(true);
     setStatusMessage("Building non-custodial launch transaction...");
 
     try {
-      await requestPreparedLaunch();
+      await requestPreparedLaunch(false);
       setPhase("review");
       setStatusMessage(null);
     } catch (err) {
+      console.error("[Launchpad][prepare]", err);
       setErrorMessage(
         err instanceof Error ? err.message : "Failed to prepare launch",
       );
       setStatusMessage(null);
     } finally {
+      inFlightRef.current = false;
       setIsBusy(false);
     }
   }
 
   async function handleSignAndSubmit() {
+    if (inFlightRef.current || isBusy) return;
     if (!prepared) {
       setErrorMessage("Prepare a launch transaction before signing.");
       return;
@@ -301,18 +420,24 @@ export function CreateTokenPanel({
       openWalletModal({ mode: "link" });
       return;
     }
+    inFlightRef.current = true;
     setErrorMessage(null);
     setIsBusy(true);
     setPhase("signing");
 
+    let activePrepared = prepared;
+    let signaturesSubmittedCount = Object.keys(
+      completedSignaturesRef.current,
+    ).length;
+
     try {
-      let activePrepared = prepared;
       if (
         activePrepared.chainFamily === "solana" &&
+        signaturesSubmittedCount === 0 &&
         Date.now() - preparedAtRef.current > 20_000
       ) {
         setStatusMessage("Refreshing Solana blockhash before signing...");
-        activePrepared = await requestPreparedLaunch();
+        activePrepared = await requestPreparedLaunch(true);
       }
 
       let finalSignature = "";
@@ -383,6 +508,12 @@ export function CreateTokenPanel({
           i < activePrepared.serializedTransactions.length;
           i += 1
         ) {
+          const existingStepSig = completedSignaturesRef.current[String(i)];
+          if (existingStepSig) {
+            signatures.push(existingStepSig);
+            continue;
+          }
+
           const label =
             activePrepared.transactionLabels[i] ??
             `Transaction ${i + 1}/${activePrepared.serializedTransactions.length}`;
@@ -416,6 +547,7 @@ export function CreateTokenPanel({
               });
             }
           } catch (txErr) {
+            console.error(`[Launchpad][signing][${label}]`, txErr);
             const nestedMsg =
               txErr &&
               typeof txErr === "object" &&
@@ -453,58 +585,144 @@ export function CreateTokenPanel({
             },
             "confirmed",
           );
+          completedSignaturesRef.current[String(i)] = sig;
+          signaturesSubmittedCount = Object.keys(
+            completedSignaturesRef.current,
+          ).length;
+          if (walletAddress) {
+            writeStoredLaunchIntent({
+              launchIntentKey,
+              launchId: activePrepared.launchId,
+              network,
+              walletAddress,
+              completedSignatures: completedSignaturesRef.current,
+            });
+          }
+          if (
+            i === 0 &&
+            activePrepared.serializedTransactions.length >= 2 &&
+            !activePrepared.resumedFromFeePaid
+          ) {
+            // Persist verified Step 1 fee immediately so any Step 2 failure never charges $1 again
+            fetch("/api/launchpad/reconcile", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify({
+                action: "record_setup_fee",
+                launchId: activePrepared.launchId,
+                setupTxSignature: sig,
+              }),
+            }).catch((err) => {
+              console.warn("[Launchpad][reconcile_setup_fee_nonfatal]", err);
+            });
+          }
           signatures.push(sig);
         }
 
         const isInstantThreeStep =
           activePrepared.launchProvider === "meteora_damm_v2" ||
           activePrepared.launchProvider === "raydium_cpmm";
-        setupSignature = signatures[0];
-        finalSignature =
-          isInstantThreeStep && signatures.length >= 2
-            ? signatures[1]
-            : signatures[signatures.length - 1];
-        if (isInstantThreeStep && signatures.length > 2) {
-          initialBuySignature = signatures[2];
+        if (activePrepared.resumedFromFeePaid) {
+          setupSignature = undefined;
+          finalSignature = signatures[0] ?? "";
+          if (isInstantThreeStep && signatures.length > 1) {
+            initialBuySignature = signatures[1];
+          }
+        } else {
+          setupSignature = signatures[0];
+          finalSignature =
+            isInstantThreeStep && signatures.length >= 2
+              ? signatures[1]
+              : signatures[signatures.length - 1];
+          if (isInstantThreeStep && signatures.length > 2) {
+            initialBuySignature = signatures[2];
+          }
         }
       }
 
       setPhase("confirming");
       setStatusMessage("Verifying on-chain state & registering in catalog...");
 
-      const confirmRes = await fetch("/api/launchpad/confirm", {
-        method: "POST",
-        headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({
-          launchId: activePrepared.launchId,
-          txSignature: finalSignature,
-          setupTxSignature: setupSignature,
-          initialBuyTxSignature: initialBuySignature,
-          creationFeeTxHash,
-        }),
+      const confirmBody = JSON.stringify({
+        launchId: activePrepared.launchId,
+        txSignature: finalSignature,
+        setupTxSignature: setupSignature,
+        initialBuyTxSignature: initialBuySignature,
+        creationFeeTxHash,
       });
 
-      const confirmPayload = await parseJsonResponse(
-        confirmRes,
-        "Launch confirmation",
-      );
-      if (!confirmRes.ok) {
-        throw new Error(
-          (typeof confirmPayload.error === "string" && confirmPayload.error) ||
-            `Confirmation failed (${confirmRes.status})`,
+      const attemptConfirm = async (): Promise<NativeLaunchRecord> => {
+        const confirmRes = await fetch("/api/launchpad/confirm", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: confirmBody,
+        });
+        const confirmPayload = await parseJsonResponse(
+          confirmRes,
+          "Launch confirmation",
         );
+        if (!confirmRes.ok) {
+          throw new Error(
+            (typeof confirmPayload.error === "string" && confirmPayload.error) ||
+              `Confirmation failed (${confirmRes.status})`,
+          );
+        }
+        return confirmPayload.launch as NativeLaunchRecord;
+      };
+
+      let launch: NativeLaunchRecord;
+      try {
+        launch = await attemptConfirm();
+      } catch (firstConfirmErr) {
+        console.warn("[Launchpad][confirm:retry_after_error]", firstConfirmErr);
+        try {
+          launch = await attemptConfirm();
+        } catch (secondConfirmErr) {
+          // Check if the launch was already confirmed in DB despite HTTP timeout / parse failure
+          const listRes = await fetch("/api/launchpad/my-launches").catch(
+            () => null,
+          );
+          if (listRes && listRes.ok) {
+            const listData = await parseJsonResponse(
+              listRes,
+              "Reconcile launches",
+            ).catch(() => ({}) as Record<string, unknown>);
+            const launches = Array.isArray(listData.launches)
+              ? (listData.launches as NativeLaunchRecord[])
+              : [];
+            const persisted = launches.find(
+              (l) => l.id === activePrepared.launchId,
+            );
+            if (persisted?.launchStatus === "confirmed") {
+              launch = persisted;
+            } else {
+              throw secondConfirmErr;
+            }
+          } else {
+            throw secondConfirmErr;
+          }
+        }
       }
 
-      const launch = confirmPayload.launch as NativeLaunchRecord;
       setConfirmedLaunch(launch);
       setPhase("done");
       setStatusMessage(null);
-      await queryClient.invalidateQueries({ queryKey: ["my-launches"] });
-      await queryClient.invalidateQueries({
-        queryKey: ["launchpad-discovery"],
-      });
-      onLaunchConfirmed(launch);
+      writeStoredLaunchIntent(null);
+
+      try {
+        await queryClient.invalidateQueries({ queryKey: ["my-launches"] });
+        await queryClient.invalidateQueries({
+          queryKey: ["launchpad-discovery"],
+        });
+        onLaunchConfirmed(launch);
+      } catch (refreshErr) {
+        console.error(
+          "[Launchpad][confirm:post_success_refresh_nonfatal]",
+          refreshErr,
+        );
+      }
     } catch (err) {
+      console.error("[Launchpad][handleSignAndSubmit]", err);
       const rawMsg =
         err instanceof Error ? err.message : "Transaction signing failed";
       const isExpired =
@@ -513,8 +731,18 @@ export function CreateTokenPanel({
         /block height exceeded|blockhash not found|expired|7050008/i.test(
           rawMsg,
         );
-      if (isExpired) {
+      if (isExpired && signaturesSubmittedCount === 0) {
         preparedAtRef.current = 0;
+        fetch("/api/launchpad/reconcile", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            action: "mark_failed",
+            launchId: activePrepared.launchId,
+            reason: rawMsg,
+            expired: true,
+          }),
+        }).catch(() => {});
       }
       setErrorMessage(
         isExpired
@@ -524,6 +752,7 @@ export function CreateTokenPanel({
       setPhase("review");
       setStatusMessage(null);
     } finally {
+      inFlightRef.current = false;
       setIsBusy(false);
     }
   }
@@ -534,6 +763,11 @@ export function CreateTokenPanel({
     setConfirmedLaunch(null);
     setErrorMessage(null);
     setStatusMessage(null);
+    completedSignaturesRef.current = {};
+    preparedAtRef.current = 0;
+    const nextKey = newIntentKey();
+    setLaunchIntentKey(nextKey);
+    writeStoredLaunchIntent(null);
   }
 
   const previewSymbol = (symbol || "TOKEN").toUpperCase();

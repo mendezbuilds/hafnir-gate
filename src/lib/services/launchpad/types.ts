@@ -16,6 +16,17 @@ export const LAUNCH_STATUSES = [
 ] as const;
 export type LaunchStatus = (typeof LAUNCH_STATUSES)[number];
 
+export const FEE_STATUSES = [
+  "unpaid",
+  "awaiting_signature",
+  "paid",
+  "failed",
+  "expired",
+  "recovery_required",
+  "refunded",
+] as const;
+export type FeeStatus = (typeof FEE_STATUSES)[number];
+
 export const LAUNCH_PROVIDERS = [
   "meteora_dbc",
   "meteora_damm_v2",
@@ -129,9 +140,26 @@ export const prepareLaunchSchema = z.object({
     .default(""),
   slippageBps: z.number().int().min(10).max(5000).optional(),
   idempotencyKey: z.string().trim().min(8).max(128).optional(),
+  forceRefresh: z.boolean().optional(),
 });
 
 export type PrepareLaunchInput = z.infer<typeof prepareLaunchSchema>;
+
+export const reconcileLaunchSchema = z.discriminatedUnion("action", [
+  z.object({
+    action: z.literal("record_setup_fee"),
+    launchId: z.string().trim().min(1),
+    setupTxSignature: z.string().trim().min(32).max(128),
+  }),
+  z.object({
+    action: z.literal("mark_failed"),
+    launchId: z.string().trim().min(1),
+    reason: z.string().trim().min(1).max(500),
+    expired: z.boolean().optional().default(false),
+  }),
+]);
+
+export type ReconcileLaunchInput = z.infer<typeof reconcileLaunchSchema>;
 
 export const confirmLaunchSchema = z.object({
   launchId: z.string().trim().min(1),
@@ -209,6 +237,8 @@ export interface PreparedLaunchResponse {
   curveAddress: string | null;
   lpMintAddress?: string | null;
   positionNftMintAddress?: string | null;
+  idempotencyKey?: string;
+  resumedFromFeePaid?: boolean;
   metadataUri: string;
   quoteMintAddress: string;
   quoteSymbol: "SOL" | "USDC" | "ETH";
@@ -278,6 +308,8 @@ export interface NativeLaunchRecord {
   creationFeeAmountWei: string | null;
   creationFeeUsdAmount: string | null;
   launchStatus: string;
+  feeStatus?: FeeStatus;
+  idempotencyKey?: string | null;
   graduated: boolean;
   graduatedPoolAddress: string | null;
   errorMessage: string | null;
