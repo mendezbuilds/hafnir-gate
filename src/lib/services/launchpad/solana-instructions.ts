@@ -35,6 +35,19 @@ export const RAYDIUM_CPMM_FEE_ACCOUNTS: Record<SolanaLaunchCluster, PublicKey> =
     devnet: new PublicKey("G11FKBRaAkHAKuLCgLM6K6NUc9rTjPAznRCjZifrTQe2"),
   };
 
+/**
+ * Canonical Raydium CPMM AmmConfig[0].create_pool_fee in lamports:
+ * - devnet: 1_000_000_000 lamports (1.0 SOL) in AmmConfig 9zSzfkYy6awexsHvmggeH36pfVUdDGyCcwmjT3AQPBj6
+ * - mainnet-beta: 150_000_000 lamports (0.15 SOL)
+ */
+export const RAYDIUM_CPMM_CREATE_POOL_FEE_LAMPORTS: Record<
+  SolanaLaunchCluster,
+  bigint
+> = {
+  "mainnet-beta": BigInt(150_000_000),
+  devnet: BigInt(1_000_000_000),
+};
+
 export const METEORA_DBC_PROGRAM_ID = new PublicKey(
   "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN",
 );

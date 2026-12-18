@@ -96,7 +96,11 @@ import {
 } from "../launch-service";
 import {
   findMeteoraDbcAddresses,
+  findRaydiumCpmmAddresses,
   METEORA_DBC_PROGRAM_ID,
+  RAYDIUM_CPMM_FEE_ACCOUNTS,
+  RAYDIUM_CPMM_PROGRAM_IDS,
+  sortTokenMints,
 } from "../solana-instructions";
 
 describe("Solana Launchpad E2E ($1 Fee, Instant Pool, Bonding Curve, Graduation)", () => {
@@ -389,6 +393,356 @@ describe("Solana Launchpad E2E ($1 Fee, Instant Pool, Bonding Curve, Graduation)
         graduated: true,
         graduatedPoolAddress: gradPool,
         launchStatus: "graduated",
+      }),
+    );
+  });
+});
+
+describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
+  const origDevnetTreasury = process.env.HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT;
+  let creator: Keypair;
+  let devnetTreasury: Keypair;
+
+  beforeEach(async () => {
+    vi.clearAllMocks();
+    creator = await Keypair.generate();
+    devnetTreasury = await Keypair.generate();
+    process.env.HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT =
+      devnetTreasury.publicKey.toBase58();
+
+    mockRequireTokenCreationCapability.mockResolvedValue({ ok: true });
+    mockRequireOwnedWallet.mockResolvedValue({ ok: true });
+    mockGetMarketDataSnapshot.mockResolvedValue({
+      status: "live",
+      providerName: "CoinGecko",
+      nativePricesUsd: { SOL: 100 },
+      fetchedAt: Date.now(),
+    });
+    mockGetLatestBlockhash.mockResolvedValue({
+      blockhash: "11111111111111111111111111111111",
+      lastValidBlockHeight: BigInt(999999),
+    });
+    mockGetMinimumBalanceForRentExemption.mockResolvedValue(1_461_600);
+    mockUpsertMarketAsset.mockResolvedValue({ id: "asset_dev_1" });
+    mockUpsertMarketPool.mockResolvedValue({ id: "pool_dev_1" });
+    mockVerifyAndAssessAsset.mockResolvedValue({});
+    mockRecordActivity.mockResolvedValue({});
+  });
+
+  afterEach(() => {
+    if (origDevnetTreasury === undefined) {
+      delete process.env.HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT;
+    } else {
+      process.env.HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT = origDevnetTreasury;
+    }
+  });
+
+  const baseDevnetInput = () => ({
+    network: "solana-devnet" as const,
+    creatorWallet: creator.publicKey.toBase58(),
+    launchMechanism: "instant_pool" as const,
+    category: "community_meme" as const,
+    name: "Hafnir Test Token",
+    symbol: "HTT",
+    decimals: 9,
+    initialSupply: "1000000000",
+    description: "",
+    imageUrl: "",
+    websiteUrl: "",
+    xUrl: "",
+    telegramUrl: "",
+    discordUrl: "",
+    quoteSymbol: "SOL" as const,
+    initialQuoteLiquidity: "0.25",
+    initialBaseLiquidityPct: 80,
+    initialBuyAmount: "0.5",
+  });
+
+  it("fails closed on Devnet when HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT is missing", async () => {
+    delete process.env.HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT;
+    const res = await prepareSolanaTokenLaunch(
+      "user_1",
+      baseDevnetInput(),
+      "https://hafnir.app",
+    );
+    expect(res.ok).toBe(false);
+    if (!res.ok) {
+      expect(res.error).toContain("HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT");
+    }
+  });
+
+  it("fails closed on Devnet when SOL/USD fee quote is unavailable or stale", async () => {
+    mockGetMarketDataSnapshot.mockResolvedValueOnce({
+      status: "unavailable",
+      unavailableReason: "Price feed offline",
+    });
+    const unavailableRes = await prepareSolanaTokenLaunch(
+      "user_1",
+      baseDevnetInput(),
+      "https://hafnir.app",
+    );
+    expect(unavailableRes.ok).toBe(false);
+    if (!unavailableRes.ok) {
+      expect(unavailableRes.error).toContain("Price feed offline");
+    }
+
+    mockGetMarketDataSnapshot.mockResolvedValueOnce({
+      status: "live",
+      providerName: "CoinGecko",
+      nativePricesUsd: { SOL: 100 },
+      fetchedAt: Date.now() - 10 * 60 * 1000, // 10 minutes stale
+    });
+    const staleRes = await prepareSolanaTokenLaunch(
+      "user_1",
+      baseDevnetInput(),
+      "https://hafnir.app",
+    );
+    expect(staleRes.ok).toBe(false);
+    if (!staleRes.ok) {
+      expect(staleRes.error).toMatch(/stale/i);
+    }
+  });
+
+  it("attaches exactly one HAFNIR creation fee to tx1 only, identifies Raydium 1 SOL fee, LP mint, and cost breakdown", async () => {
+    mockDb.insert.mockReturnValue({
+      values: vi.fn().mockResolvedValue(undefined),
+    });
+
+    const res = await prepareSolanaTokenLaunch(
+      "user_1",
+      baseDevnetInput(),
+      "https://hafnir.app",
+    );
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+
+    expect(res.data.serializedTransactions).toHaveLength(3);
+    expect(res.data.creationFee?.treasuryAddress).toBe(
+      devnetTreasury.publicKey.toBase58(),
+    );
+    expect(res.data.creationFee?.amountWei).toBe("10000000");
+
+    // Verify treasury is ONLY in tx1, never in tx2 or tx3
+    const treasuryAddr = devnetTreasury.publicKey.toBase58();
+    const txHasTreasury = res.data.serializedTransactions.map((b64) => {
+      const tx = Transaction.from(Buffer.from(b64, "base64"));
+      return tx.instructions.some((ix) =>
+        ix.keys.some((k) => k.pubkey.toBase58() === treasuryAddr),
+      );
+    });
+    expect(txHasTreasury).toEqual([true, false, false]);
+
+    // Verify Raydium protocol fee & LP mint
+    expect(res.data.costBreakdown?.protocolPoolFee).toEqual(
+      expect.objectContaining({
+        provider: "Raydium CPMM",
+        nativeAmount: "1.0000",
+        nativeSymbol: "SOL",
+        recipientAddress: RAYDIUM_CPMM_FEE_ACCOUNTS.devnet.toBase58(),
+      }),
+    );
+    expect(res.data.costBreakdown?.hafnirCreationFee).toEqual(
+      expect.objectContaining({
+        usd: "1.00",
+        treasuryAddress: treasuryAddr,
+      }),
+    );
+    expect(res.data.costBreakdown?.liquidityDeposit?.amount).toBe("0.25");
+    expect(res.data.costBreakdown?.creatorInitialBuy?.amount).toBe("0.5");
+    expect(res.data.costBreakdown?.estimatedAccountRent.recoverable).toBe(true);
+
+    const sorted = sortTokenMints(
+      new PublicKey(res.data.tokenMintAddress),
+      new PublicKey(SOLANA_WSOL_MINT),
+    );
+    const expectedRaydium = await findRaydiumCpmmAddresses({
+      cluster: "devnet",
+      token0Mint: sorted.token0Mint,
+      token1Mint: sorted.token1Mint,
+    });
+    expect(res.data.lpMintAddress).toBe(expectedRaydium.lpMint.toBase58());
+  });
+
+  it("rejects confirmation and skips fee ledger when on-chain fee transfer is missing or insufficient, and records Devnet ledger when verified", async () => {
+    const mintPk = (await Keypair.generate()).publicKey;
+    const poolPk = (await Keypair.generate()).publicKey;
+    const launchRow = {
+      id: "launch_dev_fee_check",
+      creatorUserId: "user_1",
+      creatorWallet: creator.publicKey.toBase58(),
+      network: "solana-devnet",
+      launchMechanism: "instant_pool",
+      launchPlatform: "hafnir",
+      launchProvider: "raydium_cpmm",
+      tokenMintAddress: mintPk.toBase58(),
+      tokenName: "Hafnir Test Token",
+      tokenSymbol: "HTT",
+      decimals: 9,
+      metadataUri: "https://hafnir.app/api/launchpad/metadata/launch_dev_fee_check",
+      initialSupply: "1000000000",
+      quoteMintAddress: SOLANA_WSOL_MINT,
+      quoteSymbol: "SOL",
+      poolAddress: poolPk.toBase58(),
+      curveAddress: null,
+      creationFeeAmountWei: "10000000",
+      creationFeeEthPriceUsd: "100.00",
+      creationFeeUsdAmount: "1.00",
+      creationFeeRecipient: devnetTreasury.publicKey.toBase58(),
+      launchStatus: "awaiting_signature",
+    };
+
+    mockDb.select.mockReturnValue({
+      from: () => ({
+        where: () => ({
+          limit: async () => [launchRow],
+        }),
+      }),
+    });
+
+    const poolKeys = [
+      creator.publicKey,
+      mintPk,
+      poolPk,
+      RAYDIUM_CPMM_PROGRAM_IDS.devnet,
+    ];
+    const setupKeysNoTreasury = [creator.publicKey, mintPk];
+    mockGetTransaction
+      // First call: pool tx (txSignature)
+      .mockResolvedValueOnce({
+        blockTime: Math.floor(Date.now() / 1000),
+        meta: {
+          err: null,
+          preBalances: [2 * LAMPORTS_PER_SOL, 0, 0, 0],
+          postBalances: [1 * LAMPORTS_PER_SOL, 0, 0, 0],
+        },
+        transaction: {
+          message: {
+            header: { numRequiredSignatures: 1 },
+            isAccountSigner: (i: number) => i === 0,
+            getAccountKeys: () => ({
+              length: poolKeys.length,
+              get: (i: number) => poolKeys[i],
+            }),
+          },
+        },
+      })
+      // Second call: setup tx (setupTxSignature) WITHOUT treasury credit
+      .mockResolvedValueOnce({
+        blockTime: Math.floor(Date.now() / 1000),
+        meta: {
+          err: null,
+          preBalances: [2 * LAMPORTS_PER_SOL, 0],
+          postBalances: [2 * LAMPORTS_PER_SOL - 10_000, 0],
+        },
+        transaction: {
+          message: {
+            header: { numRequiredSignatures: 1 },
+            isAccountSigner: (i: number) => i === 0,
+            getAccountKeys: () => ({
+              length: setupKeysNoTreasury.length,
+              get: (i: number) => setupKeysNoTreasury[i],
+            }),
+          },
+        },
+      });
+    mockGetParsedAccountInfo.mockResolvedValue({
+      value: {
+        data: { parsed: { info: { mintAuthority: null, freezeAuthority: null } } },
+      },
+    });
+    mockGetAccountInfo.mockResolvedValue({
+      owner: RAYDIUM_CPMM_PROGRAM_IDS.devnet,
+      data: Buffer.alloc(637),
+    });
+
+    const ledgerInsertSpy = vi.fn().mockReturnValue({
+      onConflictDoNothing: vi.fn().mockResolvedValue(undefined),
+    });
+    mockDb.insert.mockReturnValue({ values: ledgerInsertSpy });
+
+    const failedConf = await confirmSolanaTokenLaunch("user_1", {
+      launchId: launchRow.id,
+      txSignature: "8".repeat(88),
+      setupTxSignature: "9".repeat(88),
+    });
+    expect(failedConf.ok).toBe(false);
+    expect(ledgerInsertSpy).not.toHaveBeenCalled();
+
+    // Now test successful Devnet fee verification & ledger recording
+    const setupKeysWithTreasury = [
+      creator.publicKey,
+      devnetTreasury.publicKey,
+      mintPk,
+    ];
+    mockGetTransaction
+      .mockResolvedValueOnce({
+        blockTime: Math.floor(Date.now() / 1000),
+        meta: {
+          err: null,
+          preBalances: [2 * LAMPORTS_PER_SOL, 0, 0, 0],
+          postBalances: [1 * LAMPORTS_PER_SOL, 0, 0, 0],
+        },
+        transaction: {
+          message: {
+            header: { numRequiredSignatures: 1 },
+            isAccountSigner: (i: number) => i === 0,
+            getAccountKeys: () => ({
+              length: poolKeys.length,
+              get: (i: number) => poolKeys[i],
+            }),
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        blockTime: Math.floor(Date.now() / 1000),
+        meta: {
+          err: null,
+          preBalances: [2 * LAMPORTS_PER_SOL, 0, 0],
+          postBalances: [2 * LAMPORTS_PER_SOL - 10_010_000, 10_000_000, 0],
+        },
+        transaction: {
+          message: {
+            header: { numRequiredSignatures: 1 },
+            isAccountSigner: (i: number) => i === 0,
+            getAccountKeys: () => ({
+              length: setupKeysWithTreasury.length,
+              get: (i: number) => setupKeysWithTreasury[i],
+            }),
+          },
+        },
+      });
+    mockDb.update.mockReturnValue({
+      set: () => ({
+        where: () => ({
+          returning: async () => [
+            {
+              ...launchRow,
+              launchStatus: "confirmed",
+              txSignature: "8".repeat(88),
+              setupTxSignature: "9".repeat(88),
+              confirmedAt: new Date(),
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            },
+          ],
+        }),
+      }),
+    });
+
+    const okConf = await confirmSolanaTokenLaunch("user_1", {
+      launchId: launchRow.id,
+      txSignature: "8".repeat(88),
+      setupTxSignature: "9".repeat(88),
+    });
+    expect(okConf.ok).toBe(true);
+    expect(ledgerInsertSpy).toHaveBeenCalledWith(
+      expect.objectContaining({
+        id: `fee_launch_${launchRow.id}`,
+        idempotencyKey: `launch_fee:${launchRow.id}`,
+        launchId: launchRow.id,
+        network: "solana-devnet",
+        feeRecipient: devnetTreasury.publicKey.toBase58(),
+        feeAmountRaw: "10000000",
       }),
     );
   });

@@ -158,6 +158,44 @@ export interface EvmLaunchTransactionStep {
   stepKind?: EvmLaunchStepKind;
 }
 
+export interface LaunchCostBreakdown {
+  hafnirCreationFee: {
+    usd: string;
+    nativeAmount: string;
+    nativeSymbol: "SOL" | "ETH";
+    treasuryAddress: string;
+    note: string;
+  } | null;
+  protocolPoolFee: {
+    provider: string;
+    nativeAmount: string;
+    nativeSymbol: "SOL" | "ETH";
+    recipientAddress: string;
+    note: string;
+  } | null;
+  liquidityDeposit: {
+    amount: string;
+    symbol: string;
+    note: string;
+  } | null;
+  creatorInitialBuy: {
+    amount: string;
+    symbol: string;
+    note: string;
+  } | null;
+  estimatedAccountRent: {
+    nativeAmount: string;
+    nativeSymbol: "SOL" | "ETH";
+    recoverable: boolean;
+    note: string;
+  };
+  estimatedNetworkFee: {
+    nativeAmount: string;
+    nativeSymbol: "SOL" | "ETH";
+    note: string;
+  };
+}
+
 export interface PreparedLaunchResponse {
   launchId: string;
   chainFamily: "solana" | "evm";
@@ -168,6 +206,7 @@ export interface PreparedLaunchResponse {
   tokenMintAddress: string;
   poolAddress: string | null;
   curveAddress: string | null;
+  lpMintAddress?: string | null;
   metadataUri: string;
   quoteMintAddress: string;
   quoteSymbol: "SOL" | "USDC" | "ETH";
@@ -183,6 +222,7 @@ export interface PreparedLaunchResponse {
     ethPriceUsd: string;
     treasuryAddress: string;
   };
+  costBreakdown?: LaunchCostBreakdown;
   reviewSummary: {
     tokenName: string;
     tokenSymbol: string;

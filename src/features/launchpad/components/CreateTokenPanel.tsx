@@ -564,6 +564,20 @@ export function CreateTokenPanel({
                     "—"}
                 </p>
               </div>
+              {prepared?.lpMintAddress ? (
+                <div className="sm:col-span-2 rounded-lg border border-white/[0.08] bg-white/[0.03] p-2.5">
+                  <p className="text-[#8fa3ae]">
+                    LP Token Mint (Raydium Liquidity Receipt)
+                  </p>
+                  <p className="font-mono text-[#84fbe0] break-all">
+                    {prepared.lpMintAddress}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#96aab6]">
+                    Represents your pool liquidity share (distinct from the{" "}
+                    {confirmedLaunch.tokenSymbol} project token).
+                  </p>
+                </div>
+              ) : null}
             </div>
             <div className="flex flex-wrap items-center gap-2 pt-1">
               {confirmedLaunch.txSignature ? (
@@ -641,10 +655,132 @@ export function CreateTokenPanel({
                     {prepared.reviewSummary.estimatedNetworkFee}
                   </p>
                 </div>
-                {prepared.reviewSummary.creationFeeSummary ? (
+                {prepared.costBreakdown ? (
+                  <div className="sm:col-span-2 flex flex-col gap-2 rounded-lg border border-white/[0.08] bg-white/[0.02] p-3">
+                    <p className="text-[11px] font-semibold uppercase tracking-wider text-[#8fa3ae]">
+                      Transaction Cost Breakdown
+                    </p>
+                    <div className="grid grid-cols-1 gap-1.5 text-[11px] sm:grid-cols-2">
+                      {prepared.costBreakdown.hafnirCreationFee ? (
+                        <div className="rounded-md border border-[#8fd3ff]/20 bg-[#8fd3ff]/5 p-2">
+                          <p className="font-semibold text-[#8fd3ff]">
+                            HAFNIR Fee: $
+                            {prepared.costBreakdown.hafnirCreationFee.usd} (
+                            {
+                              prepared.costBreakdown.hafnirCreationFee
+                                .nativeAmount
+                            }{" "}
+                            {
+                              prepared.costBreakdown.hafnirCreationFee
+                                .nativeSymbol
+                            }
+                            )
+                          </p>
+                          <p className="text-[#96aab6]">
+                            {prepared.costBreakdown.hafnirCreationFee.note}
+                          </p>
+                        </div>
+                      ) : null}
+                      {prepared.costBreakdown.protocolPoolFee ? (
+                        <div className="rounded-md border border-amber-400/20 bg-amber-400/5 p-2">
+                          <p className="font-semibold text-amber-200">
+                            Protocol Fee (
+                            {prepared.costBreakdown.protocolPoolFee.provider}):{" "}
+                            {
+                              prepared.costBreakdown.protocolPoolFee
+                                .nativeAmount
+                            }{" "}
+                            {
+                              prepared.costBreakdown.protocolPoolFee
+                                .nativeSymbol
+                            }
+                          </p>
+                          <p className="text-[#96aab6]">
+                            {prepared.costBreakdown.protocolPoolFee.note}
+                          </p>
+                        </div>
+                      ) : null}
+                      {prepared.costBreakdown.liquidityDeposit ? (
+                        <div className="rounded-md border border-white/[0.07] bg-white/[0.02] p-2">
+                          <p className="font-semibold text-[#84fbe0]">
+                            Liquidity Deposit:{" "}
+                            {prepared.costBreakdown.liquidityDeposit.amount}{" "}
+                            {prepared.costBreakdown.liquidityDeposit.symbol}
+                          </p>
+                          <p className="text-[#96aab6]">
+                            {prepared.costBreakdown.liquidityDeposit.note}
+                          </p>
+                        </div>
+                      ) : null}
+                      {prepared.costBreakdown.creatorInitialBuy ? (
+                        <div className="rounded-md border border-[#19e6a2]/20 bg-[#19e6a2]/5 p-2">
+                          <p className="font-semibold text-[#84fbe0]">
+                            Optional Initial Buy:{" "}
+                            {prepared.costBreakdown.creatorInitialBuy.amount}{" "}
+                            {prepared.costBreakdown.creatorInitialBuy.symbol}
+                          </p>
+                          <p className="text-[#96aab6]">
+                            {prepared.costBreakdown.creatorInitialBuy.note}
+                          </p>
+                        </div>
+                      ) : null}
+                      <div className="rounded-md border border-white/[0.07] bg-white/[0.02] p-2">
+                        <p className="font-semibold text-[#f4f8fa]">
+                          Account Rent (
+                          {prepared.costBreakdown.estimatedAccountRent.recoverable
+                            ? "Recoverable"
+                            : "Non-recoverable"}
+                          ):{" "}
+                          {
+                            prepared.costBreakdown.estimatedAccountRent
+                              .nativeAmount
+                          }{" "}
+                          {
+                            prepared.costBreakdown.estimatedAccountRent
+                              .nativeSymbol
+                          }
+                        </p>
+                        <p className="text-[#96aab6]">
+                          {prepared.costBreakdown.estimatedAccountRent.note}
+                        </p>
+                      </div>
+                      <div className="rounded-md border border-white/[0.07] bg-white/[0.02] p-2">
+                        <p className="font-semibold text-[#f4f8fa]">
+                          Network &amp; Priority Fees: ~
+                          {
+                            prepared.costBreakdown.estimatedNetworkFee
+                              .nativeAmount
+                          }{" "}
+                          {
+                            prepared.costBreakdown.estimatedNetworkFee
+                              .nativeSymbol
+                          }
+                        </p>
+                        <p className="text-[#96aab6]">
+                          {prepared.costBreakdown.estimatedNetworkFee.note}
+                        </p>
+                      </div>
+                    </div>
+                  </div>
+                ) : prepared.reviewSummary.creationFeeSummary ? (
                   <div className="sm:col-span-2 rounded-lg border border-[#8fd3ff]/25 bg-[#8fd3ff]/8 p-2.5">
                     <p className="font-semibold text-[#8fd3ff]">
                       HAFNIR Creation Fee: {prepared.reviewSummary.creationFeeSummary}
+                    </p>
+                  </div>
+                ) : null}
+                {prepared.lpMintAddress ? (
+                  <div className="sm:col-span-2 rounded-lg border border-white/[0.08] bg-white/[0.02] p-2.5">
+                    <p className="text-[#8fa3ae]">
+                      LP Token Mint (Liquidity Provider Receipt)
+                    </p>
+                    <p className="font-mono text-[#84fbe0] break-all">
+                      {prepared.lpMintAddress}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[#96aab6]">
+                      Pool initialization mints Raydium CPMM LP tokens to your
+                      wallet representing your pool liquidity share (not an
+                      extra project token).
                     </p>
                   </div>
                 ) : null}

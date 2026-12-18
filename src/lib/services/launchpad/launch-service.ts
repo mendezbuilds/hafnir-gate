@@ -49,6 +49,8 @@ import {
   METEORA_DBC_POOL_AUTHORITY,
   METEORA_DBC_PROGRAM_ID,
   MINT_ACCOUNT_SIZE,
+  RAYDIUM_CPMM_CREATE_POOL_FEE_LAMPORTS,
+  RAYDIUM_CPMM_FEE_ACCOUNTS,
   RAYDIUM_CPMM_PROGRAM_IDS,
   sortTokenMints,
 } from "./solana-instructions";
@@ -475,6 +477,7 @@ export async function prepareSolanaTokenLaunch(
   const transactionLabels: string[] = [];
   let poolAddress: string | null = null;
   let curveAddress: string | null = null;
+  let lpMintAddress: string | null = null;
   let estimatedInitialBuyTokens: string | null = null;
 
   const graduationTarget =
@@ -482,19 +485,20 @@ export async function prepareSolanaTokenLaunch(
       ? PLATFORM_GRADUATION_TARGETS[solQuoteSymbol]
       : null;
 
-  // Resolve $1.00 HAFNIR creation fee in SOL (using cluster-specific treasury)
+  // Resolve $1.00 HAFNIR creation fee in SOL (fail closed on both mainnet and devnet)
   const solTreasuryCfg = resolveSolanaLaunchTreasuryAddress(cluster);
-  const solFeeQuoteRes = solTreasuryCfg.ok
-    ? await computeOneUsdInSolLamports()
-    : null;
-  if (input.network === "solana") {
-    if (!solTreasuryCfg.ok) return solTreasuryCfg;
-    if (solFeeQuoteRes && !solFeeQuoteRes.ok) return solFeeQuoteRes;
+  if (!solTreasuryCfg.ok) return solTreasuryCfg;
+
+  const solFeeQuoteRes = await computeOneUsdInSolLamports();
+  if (!solFeeQuoteRes.ok) return solFeeQuoteRes;
+
+  const creationFeeLamports = solFeeQuoteRes.data.feeLamports;
+  if (creationFeeLamports <= BigInt(0)) {
+    return {
+      ok: false,
+      error: "Calculated $1.00 creation fee in SOL must be greater than 0.",
+    };
   }
-  const creationFeeLamports =
-    solTreasuryCfg.ok && solFeeQuoteRes?.ok
-      ? solFeeQuoteRes.data.feeLamports
-      : BigInt(0);
 
   if (launchProvider === "raydium_cpmm") {
     const creatorBaseAta = await findAssociatedTokenAddress(
@@ -616,6 +620,7 @@ export async function prepareSolanaTokenLaunch(
     });
     tx2.add(cpmm.instruction);
     poolAddress = cpmm.poolState.toBase58();
+    lpMintAddress = cpmm.lpMint.toBase58();
 
     const [rawTx1, rawTx2] = await Promise.all([
       tx1.serialize({ requireAllSignatures: false, verifySignatures: false }),
@@ -761,23 +766,28 @@ export async function prepareSolanaTokenLaunch(
     quoteSymbol: solQuoteSymbol,
     poolAddress,
     curveAddress,
-    creationFeeAmountWei:
-      creationFeeLamports > BigInt(0) ? creationFeeLamports.toString() : null,
-    creationFeeEthPriceUsd:
-      solFeeQuoteRes?.ok ? solFeeQuoteRes.data.solPriceUsd : null,
-    creationFeeUsdAmount:
-      creationFeeLamports > BigInt(0) ? "1.00" : null,
-    creationFeeRecipient:
-      solTreasuryCfg.ok && creationFeeLamports > BigInt(0)
-        ? solTreasuryCfg.address
-        : null,
+    creationFeeAmountWei: creationFeeLamports.toString(),
+    creationFeeEthPriceUsd: solFeeQuoteRes.data.solPriceUsd,
+    creationFeeUsdAmount: "1.00",
+    creationFeeRecipient: solTreasuryCfg.address,
     launchStatus: "awaiting_signature",
   });
 
-  const estimatedNetworkFeeSol =
+  const estimatedRentLamports =
     launchProvider === "raydium_cpmm"
-      ? Number(((mintRentLamports + 25_000_000) / LAMPORTS_PER_SOL).toFixed(4))
-      : 0.02;
+      ? mintRentLamports + 29_000_000
+      : mintRentLamports + 18_000_000;
+  const estimatedTxFeeLamports =
+    launchProvider === "raydium_cpmm" ? (hasInitialBuy ? 170_000 : 90_000) : 20_000;
+  const estimatedNetworkFeeSol = Number(
+    ((estimatedRentLamports + estimatedTxFeeLamports) / LAMPORTS_PER_SOL).toFixed(
+      4,
+    ),
+  );
+  const raydiumProtocolFeeLamports =
+    launchProvider === "raydium_cpmm"
+      ? RAYDIUM_CPMM_CREATE_POOL_FEE_LAMPORTS[cluster]
+      : BigInt(0);
 
   await recordIdempotentPlatformActivity({
     id: `activity_launch_${launchId}_prepared`,
@@ -811,6 +821,7 @@ export async function prepareSolanaTokenLaunch(
       tokenMintAddress: mintPubkey.toBase58(),
       poolAddress,
       curveAddress,
+      lpMintAddress,
       metadataUri,
       quoteMintAddress,
       quoteSymbol: solQuoteSymbol,
@@ -818,16 +829,61 @@ export async function prepareSolanaTokenLaunch(
       transactionLabels,
       blockhash: recentBlockhash.blockhash,
       lastValidBlockHeight: Number(recentBlockhash.lastValidBlockHeight),
-      creationFee:
-        solTreasuryCfg.ok && solFeeQuoteRes?.ok
+      creationFee: {
+        amountUsd: "1.00",
+        amountWei: solFeeQuoteRes.data.feeLamports.toString(),
+        amountEthFormatted: solFeeQuoteRes.data.feeSolFormatted,
+        ethPriceUsd: solFeeQuoteRes.data.solPriceUsd,
+        treasuryAddress: solTreasuryCfg.address,
+      },
+      costBreakdown: {
+        hafnirCreationFee: {
+          usd: "1.00",
+          nativeAmount: solFeeQuoteRes.data.feeSolFormatted,
+          nativeSymbol: "SOL",
+          treasuryAddress: solTreasuryCfg.address,
+          note: "One-time HAFNIR platform fee (charged once in Step 1).",
+        },
+        protocolPoolFee:
+          launchProvider === "raydium_cpmm"
+            ? {
+                provider: "Raydium CPMM",
+                nativeAmount: (
+                  Number(raydiumProtocolFeeLamports) / LAMPORTS_PER_SOL
+                ).toFixed(4),
+                nativeSymbol: "SOL",
+                recipientAddress:
+                  RAYDIUM_CPMM_FEE_ACCOUNTS[cluster].toBase58(),
+                note: `Required by Raydium CPMM ${cluster} AmmConfig[0] during pool initialization (Step 2).`,
+              }
+            : null,
+        liquidityDeposit:
+          input.launchMechanism === "instant_pool"
+            ? {
+                amount: input.initialQuoteLiquidity ?? "0.1",
+                symbol: solQuoteSymbol,
+                note: `Initial pool liquidity paired with ${input.initialBaseLiquidityPct}% ${input.symbol} (mints Raydium LP tokens to your wallet).`,
+              }
+            : null,
+        creatorInitialBuy: hasInitialBuy
           ? {
-              amountUsd: "1.00",
-              amountWei: solFeeQuoteRes.data.feeLamports.toString(),
-              amountEthFormatted: solFeeQuoteRes.data.feeSolFormatted,
-              ethPriceUsd: solFeeQuoteRes.data.solPriceUsd,
-              treasuryAddress: solTreasuryCfg.address,
+              amount: initialBuyAmount,
+              symbol: solQuoteSymbol,
+              note: "Optional separate swap executed in Step 3.",
             }
-          : undefined,
+          : null,
+        estimatedAccountRent: {
+          nativeAmount: (estimatedRentLamports / LAMPORTS_PER_SOL).toFixed(4),
+          nativeSymbol: "SOL",
+          recoverable: true,
+          note: "Solana account rent for mint, metadata, ATAs, and pool state (ATA rent is recoverable when closed).",
+        },
+        estimatedNetworkFee: {
+          nativeAmount: (estimatedTxFeeLamports / LAMPORTS_PER_SOL).toFixed(5),
+          nativeSymbol: "SOL",
+          note: `Base + priority network fees across ${serializedTransactions.length} transaction(s).`,
+        },
+      },
       reviewSummary: {
         tokenName: input.name,
         tokenSymbol: input.symbol,
@@ -844,10 +900,7 @@ export async function prepareSolanaTokenLaunch(
         estimatedInitialBuyTokens,
         graduationTarget,
         estimatedNetworkFee: `~${estimatedNetworkFeeSol} SOL`,
-        creationFeeSummary:
-          solTreasuryCfg.ok && solFeeQuoteRes?.ok
-            ? `$1.00 (~${solFeeQuoteRes.data.feeSolFormatted} SOL @ $${solFeeQuoteRes.data.solPriceUsd}/SOL)`
-            : undefined,
+        creationFeeSummary: `$1.00 (~${solFeeQuoteRes.data.feeSolFormatted} SOL @ $${solFeeQuoteRes.data.solPriceUsd}/SOL)`,
         authorityGuarantee:
           "Platform-enforced: Mint Authority & Freeze Authority permanently revoked on-chain",
         providerLabel:
@@ -1181,8 +1234,7 @@ export async function confirmSolanaTokenLaunch(
     ) {
       return {
         ok: false,
-        error:
-          "Solana creation fee transaction did not credit HAFNIR_SOLANA_FEE_RECIPIENT.",
+        error: `Solana creation fee transaction did not credit configured treasury (${launch.creationFeeRecipient}).`,
       };
     }
 
@@ -1270,7 +1322,7 @@ export async function confirmSolanaTokenLaunch(
     verifiedCreationFeeTxSig &&
     updated.creationFeeRecipient &&
     updated.creatorUserId &&
-    updated.network === "solana"
+    (updated.network === "solana" || updated.network === "solana-devnet")
   ) {
     let feeAssetPriceUsd: string | null = updated.creationFeeEthPriceUsd ?? null;
     let feeUsdAmount: string | null = updated.creationFeeUsdAmount ?? null;
@@ -1294,7 +1346,7 @@ export async function confirmSolanaTokenLaunch(
       .values({
         id: `fee_launch_${updated.id}`,
         idempotencyKey: `launch_fee:${updated.id}`,
-        network: "solana",
+        network: updated.network,
         chainId: null,
         productCategory: "launchpad",
         venue: updated.launchProvider,

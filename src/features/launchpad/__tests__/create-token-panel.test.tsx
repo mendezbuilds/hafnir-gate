@@ -448,4 +448,113 @@ describe("CreateTokenPanel RPC & blockheight confirmation", () => {
       expect(mockSendSolTx).toHaveBeenCalledTimes(1);
     });
   });
+
+  it("displays full transaction cost breakdown and LP token mint identification in review", async () => {
+    const blockhash = "11111111111111111111111111111111";
+    const txBase64 = await buildDummyLegacyTxBase64(blockhash);
+    const lpMint = "AdwK9jLW9GWo2vKDzMBbaNjZKkAKVPMGBhGHakoKLzkz";
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/launchpad/fee-quote")) {
+        return new Response(
+          JSON.stringify({ amountUsd: "1.00", quoteAvailable: true }),
+          { status: 200 },
+        );
+      }
+      return new Response(
+        JSON.stringify({
+          launchId: "launch_cost_breakdown_1",
+          chainFamily: "solana",
+          network: "solana-devnet",
+          cluster: "devnet",
+          launchMechanism: "instant_pool",
+          launchProvider: "raydium_cpmm",
+          tokenMintAddress: "Mint111111111111111111111111111111111111111",
+          poolAddress: "Pool111111111111111111111111111111111111111",
+          curveAddress: null,
+          lpMintAddress: lpMint,
+          metadataUri: "https://hafnir.app/meta.json",
+          quoteMintAddress: "So11111111111111111111111111111111111111112",
+          quoteSymbol: "SOL",
+          serializedTransactions: [txBase64],
+          transactionLabels: ["Step 1"],
+          blockhash,
+          lastValidBlockHeight: 777777,
+          costBreakdown: {
+            hafnirCreationFee: {
+              usd: "1.00",
+              nativeAmount: "0.010000",
+              nativeSymbol: "SOL",
+              treasuryAddress: "4G6WyKp3xPVKwyGsWwSxS7YPVCeqG5MLMn3g6GowSuSQ",
+              note: "One-time HAFNIR platform fee (charged once in Step 1).",
+            },
+            protocolPoolFee: {
+              provider: "Raydium CPMM",
+              nativeAmount: "1.0000",
+              nativeSymbol: "SOL",
+              recipientAddress: "G11FKBRaAkHAKuLCgLM6K6NUc9rTjPAznRCjZifrTQe2",
+              note: "Required by Raydium CPMM devnet AmmConfig[0] during pool initialization.",
+            },
+            liquidityDeposit: {
+              amount: "0.25",
+              symbol: "SOL",
+              note: "Initial pool liquidity paired with 80% COST.",
+            },
+            creatorInitialBuy: {
+              amount: "0.5",
+              symbol: "SOL",
+              note: "Optional separate swap executed in Step 3.",
+            },
+            estimatedAccountRent: {
+              nativeAmount: "0.0305",
+              nativeSymbol: "SOL",
+              recoverable: true,
+              note: "Solana account rent.",
+            },
+            estimatedNetworkFee: {
+              nativeAmount: "0.00017",
+              nativeSymbol: "SOL",
+              note: "Base + priority network fees.",
+            },
+          },
+          reviewSummary: {
+            tokenName: "Cost Token",
+            tokenSymbol: "COST",
+            category: "meme",
+            decimals: 9,
+            initialSupply: "1000000000",
+            initialLiquidity: "0.25 SOL + 80% COST",
+            initialBuySummary: "0.5 SOL",
+            estimatedInitialBuyTokens: null,
+            graduationTarget: null,
+            estimatedNetworkFee: "~0.0307 SOL",
+            authorityGuarantee: "Revoked",
+            providerLabel: "Raydium CPMM (Instant Pool)",
+          },
+        }),
+        { status: 201 },
+      );
+    });
+
+    renderPanel();
+
+    fireEvent.change(screen.getByPlaceholderText(/Hafnir Pepe/i), {
+      target: { value: "Cost Token" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/HPEPE/i), {
+      target: { value: "COST" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: /Review Launch Transaction/i }),
+    );
+
+    await screen.findByText(/Transaction Cost Breakdown/i);
+    expect(screen.getByText(/HAFNIR Fee: \$1\.00/i)).toBeTruthy();
+    expect(screen.getByText(/Protocol Fee \(Raydium CPMM\): 1\.0000 SOL/i)).toBeTruthy();
+    expect(screen.getByText(/Liquidity Deposit: 0\.25 SOL/i)).toBeTruthy();
+    expect(screen.getByText(/Optional Initial Buy: 0\.5 SOL/i)).toBeTruthy();
+    expect(screen.getByText(/Account Rent \(Recoverable\): 0\.0305 SOL/i)).toBeTruthy();
+    expect(screen.getByText(lpMint)).toBeTruthy();
+  });
 });
