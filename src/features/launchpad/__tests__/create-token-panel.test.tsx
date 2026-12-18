@@ -963,4 +963,124 @@ describe("CreateTokenPanel RPC & blockheight confirmation", () => {
     expect(mockSendSolTx).toHaveBeenCalledTimes(4);
     expect(prepareCalls).toBe(1);
   });
+
+  it("does not skip Step 2 (pool_init) at index 0 when resuming from fee-paid state and surfaces on-chain confirmTransaction errors", async () => {
+    window.sessionStorage.clear();
+    const blockhash = "11111111111111111111111111111111";
+    const tx1 = await buildDummyLegacyTxBase64(blockhash);
+    const tx2 = await buildDummyLegacyTxBase64(blockhash);
+    const tx3 = await buildDummyLegacyTxBase64(blockhash);
+    const sig1 = "1".repeat(88);
+    const sig2 = "2".repeat(88);
+    const sig3 = "3".repeat(88);
+
+    // Step 1 succeeds, Step 2 fails on-chain (confirmTransaction returns err)
+    mockSendSolTx
+      .mockResolvedValueOnce(sig1)
+      .mockResolvedValueOnce(sig2)
+      .mockResolvedValueOnce(sig2)
+      .mockResolvedValueOnce(sig3);
+    mockDevnetConfirm
+      .mockResolvedValueOnce({ value: { err: null } })
+      .mockResolvedValueOnce({ value: { err: { InstructionError: [0, "Custom"] } } })
+      .mockResolvedValueOnce({ value: { err: null } })
+      .mockResolvedValueOnce({ value: { err: null } });
+
+    const confirmedRecord = {
+      id: "launch_step2_resume_index_fix",
+      tokenName: "Index Fix Token",
+      tokenSymbol: "IDXF",
+      tokenMintAddress: "Mint111111111111111111111111111111111111111",
+      poolAddress: "Pool111111111111111111111111111111111111111",
+      network: "solana-devnet",
+      launchStatus: "confirmed",
+      feeStatus: "paid",
+      txSignature: sig2,
+      setupTxSignature: sig1,
+      initialBuyTxSignature: sig3,
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/launchpad/fee-quote")) {
+        return new Response(
+          JSON.stringify({ amountUsd: "1.00", quoteAvailable: true }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/launchpad/prepare")) {
+        return new Response(
+          JSON.stringify({
+            launchId: "launch_step2_resume_index_fix",
+            chainFamily: "solana",
+            network: "solana-devnet",
+            cluster: "devnet",
+            launchMechanism: "instant_pool",
+            launchProvider: "meteora_damm_v2",
+            tokenMintAddress: confirmedRecord.tokenMintAddress,
+            poolAddress: confirmedRecord.poolAddress,
+            curveAddress: null,
+            metadataUri: "https://hafnir.app/meta.json",
+            quoteMintAddress: "So11111111111111111111111111111111111111112",
+            quoteSymbol: "SOL",
+            serializedTransactions: [tx1, tx2, tx3],
+            transactionLabels: [
+              "Step 1: Create SPL Token",
+              "Step 2: Initialize Meteora DAMM v2 Pool",
+              "Step 3: Creator Initial Buy (0.1 SOL)",
+            ],
+            transactionStepKinds: ["setup", "pool_init", "initial_buy"],
+            blockhash,
+            lastValidBlockHeight: 777777,
+            reviewSummary: {
+              tokenName: "Index Fix Token",
+              tokenSymbol: "IDXF",
+              category: "meme",
+              decimals: 9,
+              initialSupply: "1000000000",
+              initialLiquidity: "0.01 SOL + 80% IDXF",
+              initialBuySummary: "0.1 SOL",
+              estimatedInitialBuyTokens: null,
+              graduationTarget: null,
+              estimatedNetworkFee: "~0.015 SOL",
+              authorityGuarantee: "Revoked",
+              providerLabel: "Meteora DAMM v2 (Instant Pool)",
+            },
+          }),
+          { status: 201 },
+        );
+      }
+      if (url.includes("/api/launchpad/reconcile")) {
+        return new Response(JSON.stringify({ launch: confirmedRecord }), {
+          status: 200,
+        });
+      }
+      if (url.includes("/api/launchpad/confirm")) {
+        return new Response(JSON.stringify({ launch: confirmedRecord }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    renderPanel();
+    fireEvent.change(screen.getByPlaceholderText(/Hafnir Pepe/i), {
+      target: { value: "Index Fix Token" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/HPEPE/i), {
+      target: { value: "IDXF" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: /Review Launch Transaction/i }),
+    );
+    fireEvent.click(await screen.findByRole("button", { name: /Sign & Launch/i }));
+
+    await screen.findByText(/failed on-chain/i);
+    expect(mockSendSolTx).toHaveBeenCalledTimes(2);
+
+    // Retry: Step 1 (setup) is skipped, Step 2 (pool_init) & Step 3 (initial_buy) both run!
+    fireEvent.click(await screen.findByRole("button", { name: /Sign & Launch/i }));
+    await screen.findByText(/Index Fix Token \(IDXF\) Confirmed On-Chain/i);
+    expect(mockSendSolTx).toHaveBeenCalledTimes(4);
+  });
 });

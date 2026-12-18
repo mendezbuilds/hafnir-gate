@@ -35,6 +35,7 @@ import {
   type LaunchMechanism,
   type NativeLaunchRecord,
   type PreparedLaunchResponse,
+  type SolanaLaunchStepKind,
 } from "@/lib/services/launchpad/types";
 
 interface CreateTokenPanelProps {
@@ -102,6 +103,18 @@ function writeStoredLaunchIntent(intent: StoredLaunchIntent | null): void {
   } catch {
     // Non-fatal
   }
+}
+
+function resolveSolanaStepKind(
+  prepared: PreparedLaunchResponse,
+  index: number,
+  label: string,
+): SolanaLaunchStepKind {
+  const explicit = prepared.transactionStepKinds?.[index];
+  if (explicit) return explicit;
+  if (/Initial Buy/i.test(label)) return "initial_buy";
+  if (/Step 1|Create SPL Token/i.test(label)) return "setup";
+  return "pool_init";
 }
 
 async function parseJsonResponse(
@@ -509,15 +522,38 @@ export function CreateTokenPanel({
           i < activePrepared.serializedTransactions.length;
           i += 1
         ) {
-          const existingStepSig = completedSignaturesRef.current[String(i)];
-          if (existingStepSig) {
-            signatures.push(existingStepSig);
-            continue;
-          }
-
           const label =
             activePrepared.transactionLabels[i] ??
             `Transaction ${i + 1}/${activePrepared.serializedTransactions.length}`;
+          const stepKind = resolveSolanaStepKind(activePrepared, i, label);
+          const existingStepSig = completedSignaturesRef.current[stepKind];
+          if (existingStepSig) {
+            if (
+              stepKind === "pool_init" &&
+              activePrepared.launchProvider === "meteora_damm_v2" &&
+              activePrepared.poolAddress &&
+              typeof connection.getAccountInfo === "function"
+            ) {
+              const poolCheck = await connection
+                .getAccountInfo(
+                  new PublicKey(activePrepared.poolAddress),
+                  "confirmed",
+                )
+                .catch(() => null);
+              if (
+                poolCheck &&
+                String(poolCheck.owner) ===
+                  "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG"
+              ) {
+                signatures.push(existingStepSig);
+                continue;
+              }
+              delete completedSignaturesRef.current[stepKind];
+            } else {
+              signatures.push(existingStepSig);
+              continue;
+            }
+          }
 
           // Before submitting Step 3 (Initial Buy) on Meteora DAMM v2, wait for the
           // newly initialized pool account to be visible & owned by cp_amm on this RPC node
@@ -525,7 +561,7 @@ export function CreateTokenPanel({
           if (
             activePrepared.launchProvider === "meteora_damm_v2" &&
             activePrepared.poolAddress &&
-            /Initial Buy/i.test(label) &&
+            stepKind === "initial_buy" &&
             typeof connection.getAccountInfo === "function"
           ) {
             setStatusMessage(
@@ -615,7 +651,7 @@ export function CreateTokenPanel({
           }
 
           setStatusMessage(`Confirming on-chain (${sig.slice(0, 10)}...)...`);
-          await connection.confirmTransaction(
+          const confResult = await connection.confirmTransaction(
             {
               signature: sig,
               blockhash: txBlockhash,
@@ -623,7 +659,13 @@ export function CreateTokenPanel({
             },
             "confirmed",
           );
-          completedSignaturesRef.current[String(i)] = sig;
+          if (confResult?.value?.err) {
+            throw new Error(
+              `${label} failed on-chain: ${JSON.stringify(confResult.value.err)}`,
+            );
+          }
+
+          completedSignaturesRef.current[stepKind] = sig;
           signaturesSubmittedCount = Object.keys(
             completedSignaturesRef.current,
           ).length;
@@ -637,7 +679,7 @@ export function CreateTokenPanel({
             });
           }
           if (
-            i === 0 &&
+            stepKind === "setup" &&
             activePrepared.serializedTransactions.length >= 2 &&
             !activePrepared.resumedFromFeePaid
           ) {
@@ -657,25 +699,12 @@ export function CreateTokenPanel({
           signatures.push(sig);
         }
 
-        const isInstantThreeStep =
-          activePrepared.launchProvider === "meteora_damm_v2" ||
-          activePrepared.launchProvider === "raydium_cpmm";
-        if (activePrepared.resumedFromFeePaid) {
-          setupSignature = undefined;
-          finalSignature = signatures[0] ?? "";
-          if (isInstantThreeStep && signatures.length > 1) {
-            initialBuySignature = signatures[1];
-          }
-        } else {
-          setupSignature = signatures[0];
-          finalSignature =
-            isInstantThreeStep && signatures.length >= 2
-              ? signatures[1]
-              : signatures[signatures.length - 1];
-          if (isInstantThreeStep && signatures.length > 2) {
-            initialBuySignature = signatures[2];
-          }
-        }
+        setupSignature = completedSignaturesRef.current.setup;
+        finalSignature =
+          completedSignaturesRef.current.pool_init ??
+          signatures[signatures.length - 1] ??
+          "";
+        initialBuySignature = completedSignaturesRef.current.initial_buy;
       }
 
       setPhase("confirming");

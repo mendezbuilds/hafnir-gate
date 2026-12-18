@@ -65,6 +65,7 @@ import {
   SOLANA_USDC_MAINNET_MINT,
   SOLANA_WSOL_MINT,
   type SolanaLaunchCluster,
+  type SolanaLaunchStepKind,
 } from "./types";
 
 const SOLANA_USD_SCALE = BigInt(100_000_000); // 1e8
@@ -539,6 +540,7 @@ export async function prepareSolanaTokenLaunch(
 
   const serializedTransactions: string[] = [];
   const transactionLabels: string[] = [];
+  const transactionStepKinds: SolanaLaunchStepKind[] = [];
   let poolAddress: string | null = null;
   let curveAddress: string | null = null;
   const lpMintAddress: string | null = null;
@@ -640,6 +642,7 @@ export async function prepareSolanaTokenLaunch(
       });
       serializedTransactions.push(Buffer.from(rawTx1).toString("base64"));
       transactionLabels.push("Step 1: Create SPL Token (Mint & Freeze Revoked)");
+      transactionStepKinds.push("setup");
     }
 
     // Transaction 2: Meteora DAMM v2 Customizable Pool Initialization (0 SOL protocol fee)
@@ -652,57 +655,77 @@ export async function prepareSolanaTokenLaunch(
       quoteDecimals,
     );
 
-    const positionNftKeypair = await Keypair.generate();
-    positionNftMintAddress = positionNftKeypair.publicKey.toBase58();
+    const existingPoolOnChain =
+      existingFeePaid && existingLaunch?.poolAddress
+        ? await connection
+            .getAccountInfo(
+              new PublicKey(existingLaunch.poolAddress),
+              "confirmed",
+            )
+            .catch(() => null)
+        : null;
+    const poolAlreadyInitialized = Boolean(
+      existingPoolOnChain &&
+        String(existingPoolOnChain.owner) ===
+          METEORA_DAMM_V2_PROGRAM_ID.toBase58(),
+    );
 
-    const tx2 = new Transaction({
-      feePayer: creatorPubkey,
-      blockhash: recentBlockhash.blockhash as never,
-      lastValidBlockHeight: recentBlockhash.lastValidBlockHeight,
-    });
+    if (poolAlreadyInitialized && existingLaunch?.poolAddress) {
+      poolAddress = existingLaunch.poolAddress;
+    } else {
+      const positionNftKeypair = await Keypair.generate();
+      positionNftMintAddress = positionNftKeypair.publicKey.toBase58();
 
-    if (solQuoteSymbol === "SOL") {
-      const creatorWsolAta = await findAssociatedTokenAddress(
-        creatorPubkey,
-        quoteMintPubkey,
-      );
-      tx2.add(
-        createAssociatedTokenAccountIdempotentInstruction({
-          payer: creatorPubkey,
-          ata: creatorWsolAta,
-          owner: creatorPubkey,
-          mint: quoteMintPubkey,
-        }),
-        SystemProgram.transfer({
-          fromPubkey: creatorPubkey,
-          toPubkey: creatorWsolAta,
-          lamports: quoteUnits,
-        }),
-        createSyncNativeInstruction(creatorWsolAta),
-      );
-    }
-
-    const dammV2 =
-      await createMeteoraDammV2InitializeCustomizablePoolInstruction({
-        creator: creatorPubkey,
-        payer: creatorPubkey,
-        positionNftMint: positionNftKeypair.publicKey,
-        tokenAMint: mintPubkey,
-        tokenBMint: quoteMintPubkey,
-        tokenAAmount: basePoolUnits,
-        tokenBAmount: quoteUnits,
+      const tx2 = new Transaction({
+        feePayer: creatorPubkey,
+        blockhash: recentBlockhash.blockhash as never,
+        lastValidBlockHeight: recentBlockhash.lastValidBlockHeight,
       });
-    tx2.add(dammV2.instruction);
-    await tx2.partialSign(positionNftKeypair);
-    poolAddress = dammV2.pool.toBase58();
 
-    const rawTx2 = await tx2.serialize({
-      requireAllSignatures: false,
-      verifySignatures: false,
-    });
+      if (solQuoteSymbol === "SOL") {
+        const creatorWsolAta = await findAssociatedTokenAddress(
+          creatorPubkey,
+          quoteMintPubkey,
+        );
+        tx2.add(
+          createAssociatedTokenAccountIdempotentInstruction({
+            payer: creatorPubkey,
+            ata: creatorWsolAta,
+            owner: creatorPubkey,
+            mint: quoteMintPubkey,
+          }),
+          SystemProgram.transfer({
+            fromPubkey: creatorPubkey,
+            toPubkey: creatorWsolAta,
+            lamports: quoteUnits,
+          }),
+          createSyncNativeInstruction(creatorWsolAta),
+        );
+      }
 
-    serializedTransactions.push(Buffer.from(rawTx2).toString("base64"));
-    transactionLabels.push("Step 2: Initialize Meteora DAMM v2 Pool");
+      const dammV2 =
+        await createMeteoraDammV2InitializeCustomizablePoolInstruction({
+          creator: creatorPubkey,
+          payer: creatorPubkey,
+          positionNftMint: positionNftKeypair.publicKey,
+          tokenAMint: mintPubkey,
+          tokenBMint: quoteMintPubkey,
+          tokenAAmount: basePoolUnits,
+          tokenBAmount: quoteUnits,
+        });
+      tx2.add(dammV2.instruction);
+      await tx2.partialSign(positionNftKeypair);
+      poolAddress = dammV2.pool.toBase58();
+
+      const rawTx2 = await tx2.serialize({
+        requireAllSignatures: false,
+        verifySignatures: false,
+      });
+
+      serializedTransactions.push(Buffer.from(rawTx2).toString("base64"));
+      transactionLabels.push("Step 2: Initialize Meteora DAMM v2 Pool");
+      transactionStepKinds.push("pool_init");
+    }
 
     if (hasInitialBuy) {
       const buyUnits = decimalStringToBaseUnits(
@@ -766,6 +789,7 @@ export async function prepareSolanaTokenLaunch(
       transactionLabels.push(
         `Step 3: Creator Initial Buy (${initialBuyAmount} ${solQuoteSymbol})`,
       );
+      transactionStepKinds.push("initial_buy");
 
       estimatedInitialBuyTokens = estimateCpmmBuyTokens(
         basePoolUnits,
@@ -813,6 +837,7 @@ export async function prepareSolanaTokenLaunch(
     });
     serializedTransactions.push(Buffer.from(rawTx1).toString("base64"));
     transactionLabels.push("Launch Meteora Dynamic Bonding Curve");
+    transactionStepKinds.push("pool_init");
   }
 
   const estimatedRentLamports =
@@ -850,6 +875,7 @@ export async function prepareSolanaTokenLaunch(
     quoteSymbol: solQuoteSymbol,
     serializedTransactions,
     transactionLabels,
+    transactionStepKinds,
     blockhash: recentBlockhash.blockhash,
     lastValidBlockHeight: Number(recentBlockhash.lastValidBlockHeight),
     creationFee: existingFeePaid

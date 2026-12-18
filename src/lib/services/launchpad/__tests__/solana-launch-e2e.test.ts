@@ -1281,4 +1281,74 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
       );
     }
   });
+
+  it("skips Step 1 and Step 2 when resuming a fee-paid launch whose pool is already initialized on-chain", async () => {
+    const mintPk = (await Keypair.generate()).publicKey;
+    const dammAddrs = await findMeteoraDammV2Addresses({
+      tokenAMint: mintPk,
+      tokenBMint: new PublicKey(SOLANA_WSOL_MINT),
+    });
+    const launchRow: Record<string, unknown> = {
+      id: "launch_pool_exists_resume",
+      creatorUserId: "user_1",
+      creatorWallet: creator.publicKey.toBase58(),
+      network: "solana-devnet",
+      launchMechanism: "instant_pool",
+      launchPlatform: "hafnir",
+      launchProvider: "meteora_damm_v2",
+      tokenMintAddress: mintPk.toBase58(),
+      tokenName: "Pool Exists Token",
+      tokenSymbol: "PEX",
+      decimals: 9,
+      metadataUri:
+        "https://hafnir.app/api/launchpad/metadata/launch_pool_exists_resume",
+      initialSupply: "1000000000",
+      quoteMintAddress: SOLANA_WSOL_MINT,
+      quoteSymbol: "SOL",
+      poolAddress: dammAddrs.pool.toBase58(),
+      curveAddress: null,
+      creationFeeAmountWei: "10000000",
+      creationFeeEthPriceUsd: "100.00",
+      creationFeeUsdAmount: "1.00",
+      creationFeeRecipient: devnetTreasury.publicKey.toBase58(),
+      idempotencyKey: "user_1:intent_pool_exists",
+      feeStatus: "paid",
+      launchStatus: "failed",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    mockDb.select.mockImplementation(() => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [launchRow],
+        }),
+      }),
+    }));
+    mockDb.update.mockImplementation(() => ({
+      set: () => ({
+        where: async () => undefined,
+      }),
+    }));
+    mockGetAccountInfo.mockResolvedValue({
+      owner: METEORA_DAMM_V2_PROGRAM_ID,
+      data: Buffer.alloc(1112),
+    });
+
+    const resumed = await prepareSolanaTokenLaunch(
+      "user_1",
+      {
+        ...baseDevnetInput(),
+        idempotencyKey: "intent_pool_exists",
+        forceRefresh: true,
+      },
+      "https://hafnir.app",
+    );
+    expect(resumed.ok).toBe(true);
+    if (!resumed.ok) return;
+    expect(resumed.data.resumedFromFeePaid).toBe(true);
+    expect(resumed.data.transactionStepKinds).toEqual(["initial_buy"]);
+    expect(resumed.data.serializedTransactions).toHaveLength(1);
+    expect(resumed.data.creationFee).toBeUndefined();
+  });
 });

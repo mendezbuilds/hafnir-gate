@@ -225,6 +225,8 @@ export interface LaunchCostBreakdown {
   };
 }
 
+export type SolanaLaunchStepKind = "setup" | "pool_init" | "initial_buy";
+
 export interface PreparedLaunchResponse {
   launchId: string;
   chainFamily: "solana" | "evm";
@@ -245,6 +247,7 @@ export interface PreparedLaunchResponse {
   serializedTransactions: string[];
   evmTransactions?: EvmLaunchTransactionStep[];
   transactionLabels: string[];
+  transactionStepKinds?: SolanaLaunchStepKind[];
   blockhash?: string;
   lastValidBlockHeight?: number;
   creationFee?: {
