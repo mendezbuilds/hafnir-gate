@@ -275,6 +275,44 @@ export interface PreparedLaunchResponse {
   };
 }
 
+export const recoverLaunchSchema = z.object({
+  launchId: z.string().trim().min(1),
+  prepareTransactions: z.boolean().optional().default(false),
+});
+
+export type RecoverLaunchInput = z.infer<typeof recoverLaunchSchema>;
+
+export type LaunchStepVerificationStatus =
+  | "confirmed"
+  | "pending"
+  | "missing"
+  | "failed"
+  | "unknown";
+
+export interface LaunchStepState {
+  kind: SolanaLaunchStepKind;
+  label: string;
+  status: LaunchStepVerificationStatus;
+  signature: string | null;
+  detail: string;
+}
+
+export type LaunchRecoveryNextAction =
+  | "none_confirmed"
+  | "reconcile_complete"
+  | "resume_setup"
+  | "resume_pool_init"
+  | "resume_initial_buy"
+  | "recovery_blocked";
+
+export interface LaunchRecoveryState {
+  launch: NativeLaunchRecord;
+  steps: LaunchStepState[];
+  nextAction: LaunchRecoveryNextAction;
+  summary: string;
+  preparedResume: PreparedLaunchResponse | null;
+}
+
 export interface NativeLaunchRecord {
   id: string;
   assetId: string | null;

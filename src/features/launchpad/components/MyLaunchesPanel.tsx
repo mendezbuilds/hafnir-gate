@@ -1,11 +1,34 @@
 "use client";
 
-import { useQuery } from "@tanstack/react-query";
-import { ArrowUpRight, ExternalLink, Loader2, Rocket } from "lucide-react";
+import { useWallet } from "@solana/wallet-adapter-react";
+import {
+  type Blockhash,
+  Connection,
+  PublicKey,
+  VersionedTransaction,
+} from "@solana/web3.js";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import {
+  AlertCircle,
+  ArrowUpRight,
+  CheckCircle2,
+  ChevronDown,
+  ExternalLink,
+  Loader2,
+  RefreshCw,
+  Rocket,
+} from "lucide-react";
 import Link from "next/link";
+import { useState } from "react";
 import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, GlassPanel } from "@/components/ui";
-import type { NativeLaunchRecord } from "@/lib/services/launchpad/types";
+import { useOptionalWalletModal } from "@/features/wallet/components/WalletModalContext";
+import { getSolanaBrowserRpcUrl } from "@/features/wallet/lib/solana-rpc";
+import type {
+  LaunchRecoveryState,
+  NativeLaunchRecord,
+  SolanaLaunchStepKind,
+} from "@/lib/services/launchpad/types";
 
 interface MyLaunchesResponse {
   launches: NativeLaunchRecord[];
@@ -91,11 +114,37 @@ export function resolveLaunchMarketDestination(
   return null;
 }
 
+function base64ToUint8Array(base64: string): Uint8Array {
+  const binary = atob(base64);
+  const bytes = new Uint8Array(binary.length);
+  for (let i = 0; i < binary.length; i += 1) {
+    bytes[i] = binary.charCodeAt(i);
+  }
+  return bytes;
+}
+
 export function MyLaunchesPanel({
   onSelectCreate,
 }: {
   onSelectCreate?: () => void;
 }) {
+  const queryClient = useQueryClient();
+  const {
+    publicKey,
+    connected: solConnected,
+    signTransaction: signSolTx,
+    sendTransaction: sendSolTx,
+  } = useWallet();
+  const walletModal = useOptionalWalletModal();
+
+  const [recoveryById, setRecoveryById] = useState<
+    Record<string, LaunchRecoveryState>
+  >({});
+  const [expandedIds, setExpandedIds] = useState<Record<string, boolean>>({});
+  const [activeLaunchId, setActiveLaunchId] = useState<string | null>(null);
+  const [statusById, setStatusById] = useState<Record<string, string>>({});
+  const [errorById, setErrorById] = useState<Record<string, string>>({});
+
   const { data, isLoading, error } = useQuery<MyLaunchesResponse>({
     queryKey: ["my-launches"],
     queryFn: async () => {
@@ -134,6 +183,302 @@ export function MyLaunchesPanel({
   }
 
   const launches = data?.launches ?? [];
+
+  async function handleReconcile(
+    launch: NativeLaunchRecord,
+    prepareTransactions = false,
+  ): Promise<LaunchRecoveryState | null> {
+    setActiveLaunchId(launch.id);
+    setErrorById((prev) => {
+      const next = { ...prev };
+      delete next[launch.id];
+      return next;
+    });
+    setStatusById((prev) => ({
+      ...prev,
+      [launch.id]: prepareTransactions
+        ? "Reconciling on-chain state & preparing missing steps..."
+        : "Reconciling on-chain state...",
+    }));
+
+    try {
+      const res = await fetch("/api/launchpad/recover", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          launchId: launch.id,
+          prepareTransactions,
+        }),
+      });
+      const raw = await res.text();
+      const payload = raw ? (JSON.parse(raw) as { recovery?: LaunchRecoveryState; error?: string }) : {};
+      if (!res.ok || !payload.recovery) {
+        throw new Error(payload.error ?? `Recovery failed (HTTP ${res.status})`);
+      }
+
+      const recovery = payload.recovery;
+      setRecoveryById((prev) => ({ ...prev, [launch.id]: recovery }));
+      setExpandedIds((prev) => ({ ...prev, [launch.id]: true }));
+
+      if (
+        recovery.nextAction === "reconcile_complete" ||
+        recovery.nextAction === "none_confirmed"
+      ) {
+        setStatusById((prev) => ({
+          ...prev,
+          [launch.id]: recovery.summary,
+        }));
+        await queryClient.invalidateQueries({ queryKey: ["my-launches"] });
+        await queryClient.invalidateQueries({
+          queryKey: ["launchpad-discovery"],
+        });
+      } else {
+        setStatusById((prev) => {
+          const next = { ...prev };
+          delete next[launch.id];
+          return next;
+        });
+      }
+      return recovery;
+    } catch (err) {
+      setErrorById((prev) => ({
+        ...prev,
+        [launch.id]:
+          err instanceof Error ? err.message : "Failed to reconcile launch",
+      }));
+      setStatusById((prev) => {
+        const next = { ...prev };
+        delete next[launch.id];
+        return next;
+      });
+      return null;
+    } finally {
+      if (!prepareTransactions) {
+        setActiveLaunchId(null);
+      }
+    }
+  }
+
+  async function handleResumeLaunch(launch: NativeLaunchRecord) {
+    if (activeLaunchId) return;
+    const recovery = await handleReconcile(launch, true);
+    if (!recovery) {
+      setActiveLaunchId(null);
+      return;
+    }
+
+    if (
+      recovery.nextAction === "reconcile_complete" ||
+      recovery.nextAction === "none_confirmed"
+    ) {
+      setActiveLaunchId(null);
+      return;
+    }
+
+    if (
+      recovery.nextAction === "recovery_blocked" ||
+      !recovery.preparedResume
+    ) {
+      setErrorById((prev) => ({
+        ...prev,
+        [launch.id]: recovery.summary,
+      }));
+      setActiveLaunchId(null);
+      return;
+    }
+
+    if (
+      !solConnected ||
+      !publicKey ||
+      publicKey.toBase58() !== launch.creatorWallet
+    ) {
+      setErrorById((prev) => ({
+        ...prev,
+        [launch.id]: `Connect creator wallet ${launch.creatorWallet.slice(0, 6)}...${launch.creatorWallet.slice(-4)} to resume.`,
+      }));
+      walletModal?.openWalletModal({ mode: "link" });
+      setActiveLaunchId(null);
+      return;
+    }
+
+    const prepared = recovery.preparedResume;
+    if (
+      typeof prepared.lastValidBlockHeight !== "number" ||
+      !Number.isFinite(prepared.lastValidBlockHeight) ||
+      prepared.lastValidBlockHeight <= 0
+    ) {
+      setErrorById((prev) => ({
+        ...prev,
+        [launch.id]: "Prepared recovery payload is missing blockheight metadata.",
+      }));
+      setActiveLaunchId(null);
+      return;
+    }
+
+    try {
+      const connection = new Connection(
+        getSolanaBrowserRpcUrl(
+          prepared.cluster === "devnet" ? "devnet" : "mainnet-beta",
+        ),
+        "confirmed",
+      );
+      const lastValidBlockHeight = BigInt(prepared.lastValidBlockHeight);
+
+      const stepSigs: Partial<Record<SolanaLaunchStepKind, string>> = {};
+      for (const s of recovery.steps) {
+        if (s.status === "confirmed" && s.signature) {
+          stepSigs[s.kind] = s.signature;
+        }
+      }
+
+      for (let i = 0; i < prepared.serializedTransactions.length; i += 1) {
+        const label =
+          prepared.transactionLabels[i] ??
+          `Step ${i + 1}/${prepared.serializedTransactions.length}`;
+        const kind: SolanaLaunchStepKind =
+          prepared.transactionStepKinds?.[i] ??
+          (/Initial Buy/i.test(label)
+            ? "initial_buy"
+            : /Step 1|Create SPL Token/i.test(label)
+              ? "setup"
+              : "pool_init");
+
+        if (
+          prepared.launchProvider === "meteora_damm_v2" &&
+          prepared.poolAddress &&
+          kind === "initial_buy" &&
+          typeof connection.getAccountInfo === "function"
+        ) {
+          setStatusById((prev) => ({
+            ...prev,
+            [launch.id]: "Verifying Meteora DAMM v2 pool state before initial buy...",
+          }));
+          const expectedOwner = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG";
+          const poolPk = new PublicKey(prepared.poolAddress);
+          let poolReady = false;
+          for (let attempt = 0; attempt < 8; attempt += 1) {
+            const info = await connection
+              .getAccountInfo(poolPk, "confirmed")
+              .catch(() => null);
+            if (info && String(info.owner) === expectedOwner) {
+              poolReady = true;
+              break;
+            }
+            await new Promise((r) => setTimeout(r, 1000));
+          }
+          if (!poolReady) {
+            throw new Error(
+              `Pool ${prepared.poolAddress} is not yet owned by cp_amm on Devnet RPC. Click Retry Step to resume Step 3.`,
+            );
+          }
+        }
+
+        setStatusById((prev) => ({
+          ...prev,
+          [launch.id]: `Awaiting wallet signature: ${label}...`,
+        }));
+        const tx = VersionedTransaction.deserialize(
+          base64ToUint8Array(prepared.serializedTransactions[i]),
+        );
+        const txBlockhash =
+          tx.message.recentBlockhash ??
+          (prepared.blockhash as Blockhash | undefined);
+        if (!txBlockhash) {
+          throw new Error("Prepared recovery transaction is missing blockhash.");
+        }
+
+        let sig: string;
+        if (signSolTx) {
+          const signed = await signSolTx(tx);
+          setStatusById((prev) => ({
+            ...prev,
+            [launch.id]: `Submitting ${label} to Solana...`,
+          }));
+          sig = await connection.sendRawTransaction(signed.serialize(), {
+            skipPreflight: false,
+            maxRetries: BigInt(2),
+          });
+        } else if (sendSolTx) {
+          sig = await sendSolTx(tx, connection, { skipPreflight: false });
+        } else {
+          throw new Error("Connected Solana wallet cannot sign transactions.");
+        }
+
+        setStatusById((prev) => ({
+          ...prev,
+          [launch.id]: `Confirming ${label} (${sig.slice(0, 10)}...)...`,
+        }));
+        const conf = await connection.confirmTransaction(
+          { signature: sig, blockhash: txBlockhash, lastValidBlockHeight },
+          "confirmed",
+        );
+        if (conf?.value?.err) {
+          throw new Error(
+            `${label} failed on-chain: ${JSON.stringify(conf.value.err)}`,
+          );
+        }
+
+        stepSigs[kind] = sig;
+        if (kind === "setup" && prepared.serializedTransactions.length >= 2) {
+          fetch("/api/launchpad/reconcile", {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: JSON.stringify({
+              action: "record_setup_fee",
+              launchId: launch.id,
+              setupTxSignature: sig,
+            }),
+          }).catch(() => {});
+        }
+      }
+
+      setStatusById((prev) => ({
+        ...prev,
+        [launch.id]: "Confirming launch record...",
+      }));
+      const confirmRes = await fetch("/api/launchpad/confirm", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          launchId: launch.id,
+          txSignature: stepSigs.pool_init ?? launch.txSignature ?? "",
+          setupTxSignature: stepSigs.setup,
+          initialBuyTxSignature: stepSigs.initial_buy,
+        }),
+      });
+      const rawConfirm = await confirmRes.text();
+      const confirmPayload = rawConfirm
+        ? (JSON.parse(rawConfirm) as { error?: string })
+        : {};
+      if (!confirmRes.ok) {
+        throw new Error(
+          confirmPayload.error ?? `Confirmation failed (HTTP ${confirmRes.status})`,
+        );
+      }
+
+      setStatusById((prev) => ({
+        ...prev,
+        [launch.id]: "Launch resumed and confirmed on-chain!",
+      }));
+      await queryClient.invalidateQueries({ queryKey: ["my-launches"] });
+      await queryClient.invalidateQueries({
+        queryKey: ["launchpad-discovery"],
+      });
+    } catch (err) {
+      setErrorById((prev) => ({
+        ...prev,
+        [launch.id]:
+          err instanceof Error ? err.message : "Failed to resume launch",
+      }));
+      setStatusById((prev) => {
+        const next = { ...prev };
+        delete next[launch.id];
+        return next;
+      });
+    } finally {
+      setActiveLaunchId(null);
+    }
+  }
   if (launches.length === 0) {
     return (
       <GlassPanel padding="lg" className="flex flex-col items-start gap-3">
@@ -164,6 +509,12 @@ export function MyLaunchesPanel({
         const isConfirmed =
           launch.launchStatus === "confirmed" ||
           launch.launchStatus === "graduated";
+        const isRecoverable = !isConfirmed && launch.network !== "robinhood";
+        const recovery = recoveryById[launch.id];
+        const isExpanded = Boolean(expandedIds[launch.id]);
+        const isWorking = activeLaunchId === launch.id;
+        const launchStatusMsg = statusById[launch.id];
+        const launchErrMsg = errorById[launch.id];
         const profileHref = `/launchpad/tokens/${launch.network}/${encodeURIComponent(launch.tokenMintAddress)}`;
 
         return (
@@ -300,7 +651,114 @@ export function MyLaunchesPanel({
                   {destination.label}
                 </Link>
               )}
+
+              {isRecoverable && (
+                <>
+                  <button
+                    type="button"
+                    disabled={Boolean(activeLaunchId)}
+                    onClick={() => handleResumeLaunch(launch)}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-[#19e6a2]/45 bg-[#19e6a2]/16 px-2.5 py-1 text-[11px] font-semibold text-[#84fbe0] hover:bg-[#19e6a2]/24 disabled:opacity-50"
+                  >
+                    {isWorking ? (
+                      <Loader2 className="h-3 w-3 animate-spin" />
+                    ) : (
+                      <Rocket className="h-3 w-3" />
+                    )}
+                    {launch.launchStatus === "failed" ||
+                    launch.feeStatus === "recovery_required"
+                      ? "Retry Step"
+                      : "Resume Launch"}
+                  </button>
+                  <button
+                    type="button"
+                    disabled={Boolean(activeLaunchId)}
+                    onClick={() => handleReconcile(launch, false)}
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/[0.12] bg-white/[0.04] px-2.5 py-1 text-[11px] text-[#d7e2e8] hover:border-[#8fd3ff]/40 disabled:opacity-50"
+                  >
+                    <RefreshCw className="h-3 w-3" />
+                    Reconcile Launch
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      setExpandedIds((prev) => ({
+                        ...prev,
+                        [launch.id]: !prev[launch.id],
+                      }))
+                    }
+                    className="inline-flex cursor-pointer items-center gap-1 rounded-lg border border-white/[0.08] bg-white/[0.02] px-2.5 py-1 text-[11px] text-[#96aab6] hover:text-[#f4f8fa]"
+                  >
+                    View Details
+                    <ChevronDown
+                      className={`h-3 w-3 transition-transform ${
+                        isExpanded ? "rotate-180" : ""
+                      }`}
+                    />
+                  </button>
+                </>
+              )}
             </div>
+
+            {launchStatusMsg && (
+              <div className="flex items-center gap-2 rounded-lg border border-[#19e6a2]/25 bg-[#19e6a2]/10 px-3 py-2 text-[11px] text-[#84fbe0]">
+                <Loader2 className="h-3.5 w-3.5 animate-spin shrink-0" />
+                <span>{launchStatusMsg}</span>
+              </div>
+            )}
+
+            {launchErrMsg && (
+              <div className="flex items-start gap-2 rounded-lg border border-rose-500/30 bg-rose-500/10 px-3 py-2 text-[11px] text-rose-200">
+                <AlertCircle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-rose-400" />
+                <span>{launchErrMsg}</span>
+              </div>
+            )}
+
+            {isExpanded && (
+              <div className="flex flex-col gap-2 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3 text-[11px]">
+                <div className="flex items-center justify-between text-[#8fa3ae]">
+                  <span>Launch ID: {launch.id}</span>
+                  <span>Fee State: {launch.feeStatus ?? "unpaid"}</span>
+                </div>
+                {launch.errorMessage && (
+                  <p className="text-rose-300">
+                    Last Error: {launch.errorMessage}
+                  </p>
+                )}
+                {recovery ? (
+                  <div className="flex flex-col gap-1.5 border-t border-white/[0.06] pt-2">
+                    <p className="font-medium text-[#d7e2e8]">
+                      {recovery.summary}
+                    </p>
+                    {recovery.steps.map((step) => (
+                      <div
+                        key={step.kind}
+                        className="flex items-center justify-between gap-2 rounded-md border border-white/[0.05] bg-black/20 px-2.5 py-1.5"
+                      >
+                        <div className="flex items-center gap-1.5">
+                          {step.status === "confirmed" ? (
+                            <CheckCircle2 className="h-3.5 w-3.5 text-[#19e6a2]" />
+                          ) : (
+                            <AlertCircle className="h-3.5 w-3.5 text-amber-400" />
+                          )}
+                          <span className="font-medium text-[#f4f8fa]">
+                            {step.label}
+                          </span>
+                        </div>
+                        <span className="font-mono text-[10px] uppercase text-[#96aab6]">
+                          {step.status}
+                        </span>
+                      </div>
+                    ))}
+                  </div>
+                ) : (
+                  <p className="text-[#8fa3ae]">
+                    Click Reconcile Launch to verify on-chain step status for{" "}
+                    {launch.tokenMintAddress}.
+                  </p>
+                )}
+              </div>
+            )}
           </GlassPanel>
         );
       })}

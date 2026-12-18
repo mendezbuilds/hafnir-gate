@@ -45,6 +45,7 @@ import {
   createRevokeAuthorityInstruction,
   createSyncNativeInstruction,
   findAssociatedTokenAddress,
+  findMeteoraDammV2Addresses,
   findMeteoraDbcAddresses,
   METEORA_DAMM_V2_PROGRAM_ID,
   METEORA_DBC_POOL_AUTHORITY,
@@ -56,11 +57,14 @@ import {
   type ConfirmLaunchInput,
   type FeeStatus,
   type LaunchProvider,
+  type LaunchRecoveryState,
+  type LaunchStepState,
   type NativeLaunchRecord,
   PLATFORM_GRADUATION_TARGETS,
   type PrepareLaunchInput,
   type PreparedLaunchResponse,
   type ReconcileLaunchInput,
+  type RecoverLaunchInput,
   SOLANA_USDC_DEVNET_MINT,
   SOLANA_USDC_MAINNET_MINT,
   SOLANA_WSOL_MINT,
@@ -1744,6 +1748,482 @@ export async function reconcileSolanaLaunch(
     .returning();
 
   return { ok: true, data: serializeLaunchRecord(updated) };
+}
+
+export async function inspectAndPrepareLaunchRecovery(
+  userId: string,
+  input: RecoverLaunchInput,
+  appOrigin: string,
+): Promise<
+  { ok: true; data: LaunchRecoveryState } | { ok: false; error: string }
+> {
+  const authz = await requireTokenCreationCapability(userId);
+  if (!authz.ok) {
+    return { ok: false, error: authz.error };
+  }
+
+  const db = getDb();
+  const rows = await db
+    .select()
+    .from(nativeTokenLaunch)
+    .where(eq(nativeTokenLaunch.id, input.launchId))
+    .limit(1);
+
+  let launch = rows[0];
+  if (!launch) {
+    return { ok: false, error: "Launch record not found" };
+  }
+  if (launch.creatorUserId && launch.creatorUserId !== userId) {
+    return { ok: false, error: "Forbidden: launch belongs to another user" };
+  }
+
+  const hasInitialBuy = Boolean(
+    launch.initialBuyAmount && Number(launch.initialBuyAmount) > 0,
+  );
+
+  if (
+    launch.launchStatus === "confirmed" ||
+    launch.launchStatus === "graduated"
+  ) {
+    const steps: LaunchStepState[] = [
+      {
+        kind: "setup",
+        label: "Step 1: Token Mint & $1 Fee",
+        status: "confirmed",
+        signature: launch.setupTxSignature ?? launch.creationFeeTxHash ?? null,
+        detail: "Confirmed on-chain.",
+      },
+      {
+        kind: "pool_init",
+        label: "Step 2: Pool Initialization & Liquidity",
+        status: "confirmed",
+        signature: launch.txSignature ?? null,
+        detail: "Confirmed on-chain.",
+      },
+    ];
+    if (hasInitialBuy) {
+      steps.push({
+        kind: "initial_buy",
+        label: "Step 3: Creator Initial Buy",
+        status: "confirmed",
+        signature: launch.initialBuyTxSignature ?? null,
+        detail: "Confirmed on-chain.",
+      });
+    }
+    return {
+      ok: true,
+      data: {
+        launch: serializeLaunchRecord(launch),
+        steps,
+        nextAction: "none_confirmed",
+        summary: "Launch is already confirmed on-chain.",
+        preparedResume: null,
+      },
+    };
+  }
+
+  if (launch.network === "robinhood") {
+    return {
+      ok: true,
+      data: {
+        launch: serializeLaunchRecord(launch),
+        steps: [
+          {
+            kind: "setup",
+            label: "Deploy Token & Pool",
+            status: "unknown",
+            signature: launch.txSignature ?? null,
+            detail: "EVM launch recovery is not supported via Solana recovery.",
+          },
+        ],
+        nextAction: "recovery_blocked",
+        summary: "Robinhood EVM recovery is not available in this flow.",
+        preparedResume: null,
+      },
+    };
+  }
+
+  const cluster = resolveLaunchCluster(
+    launch.network === "solana" ? "solana" : "solana-devnet",
+  );
+  const connection = new Connection(getSolanaLaunchRpcUrl(cluster), "confirmed");
+
+  // 1. Independently verify Step 1 (setup: mint + $1 fee)
+  let setupSig: string | null =
+    launch.setupTxSignature ?? launch.creationFeeTxHash ?? null;
+  let setupConfirmed = false;
+  let setupFailed = false;
+  let setupDetail = "Not yet submitted on-chain.";
+
+  let mintExists = false;
+  try {
+    const mintInfo = await connection.getParsedAccountInfo(
+      new PublicKey(launch.tokenMintAddress),
+      "confirmed",
+    );
+    mintExists = Boolean(mintInfo.value);
+  } catch {
+    return {
+      ok: true,
+      data: {
+        launch: serializeLaunchRecord(launch),
+        steps: [
+          {
+            kind: "setup",
+            label: "Step 1: Token Mint & $1 Fee",
+            status: "unknown",
+            signature: setupSig,
+            detail: `Unable to reach Solana ${cluster} RPC to verify mint state.`,
+          },
+        ],
+        nextAction: "recovery_blocked",
+        summary: `Solana ${cluster} RPC is currently unreachable; cannot safely verify on-chain state.`,
+        preparedResume: null,
+      },
+    };
+  }
+
+  const verifyFeeTxOnChain = async (sig: string) => {
+    const tx = await connection
+      .getTransaction(sig, {
+        commitment: "confirmed",
+        maxSupportedTransactionVersion: 0,
+      })
+      .catch(() => null);
+    if (!tx) return { found: false as const, ok: false, err: null, delta: BigInt(0) };
+    if (tx.meta?.err) {
+      return { found: true as const, ok: false, err: tx.meta.err, delta: BigInt(0) };
+    }
+    if (!launch.creationFeeRecipient || !launch.creationFeeAmountWei) {
+      return { found: true as const, ok: true, err: null, delta: BigInt(0) };
+    }
+    const keys = tx.transaction.message.getAccountKeys({
+      accountKeysFromLookups: tx.meta?.loadedAddresses,
+    });
+    let idx = -1;
+    for (let i = 0; i < keys.length; i += 1) {
+      if (keys.get(i)?.toBase58() === launch.creationFeeRecipient) {
+        idx = i;
+        break;
+      }
+    }
+    if (idx < 0 || !tx.meta?.preBalances || !tx.meta?.postBalances) {
+      return { found: true as const, ok: false, err: "Treasury not credited", delta: BigInt(0) };
+    }
+    const delta =
+      BigInt(tx.meta.postBalances[idx]) - BigInt(tx.meta.preBalances[idx]);
+    const minAcceptable =
+      (BigInt(launch.creationFeeAmountWei) *
+        BigInt(10_000 - SOL_FEE_TOLERANCE_BPS)) /
+      BigInt(10_000);
+    return {
+      found: true as const,
+      ok: delta >= minAcceptable && delta > BigInt(0),
+      err: delta < minAcceptable ? "Fee below tolerance" : null,
+      delta,
+    };
+  };
+
+  if (setupSig) {
+    const check = await verifyFeeTxOnChain(setupSig);
+    if (check.found && check.ok && mintExists) {
+      setupConfirmed = true;
+      setupDetail = "Token mint created and $1 creation fee verified on-chain.";
+    } else if (check.found && !check.ok) {
+      setupFailed = true;
+      setupDetail = `Setup transaction failed or did not credit treasury (${JSON.stringify(check.err)}).`;
+    } else if (!check.found && mintExists) {
+      setupConfirmed = true;
+      setupDetail = "Token mint verified on-chain.";
+    }
+  } else if (
+    mintExists &&
+    typeof connection.getSignaturesForAddress === "function"
+  ) {
+    const mintSigs = await connection
+      .getSignaturesForAddress(new PublicKey(launch.tokenMintAddress), {
+        limit: 5,
+      })
+      .catch(() => []);
+    for (const s of mintSigs) {
+      if (s.err) continue;
+      const check = await verifyFeeTxOnChain(s.signature);
+      if (check.found && check.ok) {
+        setupSig = s.signature;
+        setupConfirmed = true;
+        setupDetail =
+          "Recovered setup transaction and verified $1 creation fee on-chain.";
+        break;
+      }
+    }
+  }
+
+  // Persist verified setup fee in DB if newly discovered
+  if (setupConfirmed && setupSig && launch.feeStatus !== "paid") {
+    const [updatedSetup] = await db
+      .update(nativeTokenLaunch)
+      .set({
+        setupTxSignature: setupSig,
+        creationFeeTxHash: setupSig,
+        feeStatus: "paid",
+      })
+      .where(eq(nativeTokenLaunch.id, launch.id))
+      .returning();
+    if (updatedSetup) launch = updatedSetup;
+  }
+
+  // 2. Independently verify Step 2 (pool_init)
+  let poolSig: string | null = launch.txSignature ?? null;
+  let poolConfirmed = false;
+  let poolFailed = false;
+  let poolDetail = "Pool not yet initialized on-chain.";
+
+  const expectedPoolProgram =
+    launch.launchProvider === "meteora_damm_v2"
+      ? METEORA_DAMM_V2_PROGRAM_ID.toBase58()
+      : launch.launchProvider === "raydium_cpmm"
+        ? RAYDIUM_CPMM_PROGRAM_IDS[cluster].toBase58()
+        : METEORA_DBC_PROGRAM_ID.toBase58();
+
+  const targetPoolAddr = launch.poolAddress ?? launch.curveAddress;
+  let poolExistsOnChain = false;
+  if (targetPoolAddr) {
+    const poolInfo = await connection
+      .getAccountInfo(new PublicKey(targetPoolAddr), "confirmed")
+      .catch(() => null);
+    poolExistsOnChain = Boolean(
+      poolInfo && String(poolInfo.owner) === expectedPoolProgram,
+    );
+  }
+
+  if (poolSig) {
+    const poolTx = await connection
+      .getTransaction(poolSig, {
+        commitment: "confirmed",
+        maxSupportedTransactionVersion: 0,
+      })
+      .catch(() => null);
+    if (poolTx && !poolTx.meta?.err && poolExistsOnChain) {
+      poolConfirmed = true;
+      poolDetail = "Pool initialized and initial liquidity deposited on-chain.";
+    } else if (poolTx?.meta?.err) {
+      poolFailed = true;
+      poolSig = null;
+      poolDetail = `Pool initialization failed on-chain: ${JSON.stringify(poolTx.meta.err)}.`;
+    } else if (poolExistsOnChain) {
+      poolConfirmed = true;
+      poolDetail = "Pool account verified on-chain.";
+    }
+  } else if (poolExistsOnChain && targetPoolAddr) {
+    if (typeof connection.getSignaturesForAddress === "function") {
+      const poolSigs = await connection
+        .getSignaturesForAddress(new PublicKey(targetPoolAddr), { limit: 5 })
+        .catch(() => []);
+      const okSig = poolSigs.find((s) => !s.err);
+      if (okSig) poolSig = okSig.signature;
+    }
+    poolConfirmed = true;
+    poolDetail = "Recovered existing on-chain pool.";
+  }
+
+  // 3. Independently verify Step 3 (initial_buy, if configured)
+  let buySig: string | null = launch.initialBuyTxSignature ?? null;
+  let buyConfirmed = false;
+  let buyFailed = false;
+  let buyDetail = "Creator initial buy not yet executed.";
+
+  if (hasInitialBuy) {
+    if (buySig) {
+      const buyTx = await connection
+        .getTransaction(buySig, {
+          commitment: "confirmed",
+          maxSupportedTransactionVersion: 0,
+        })
+        .catch(() => null);
+      if (buyTx && !buyTx.meta?.err) {
+        buyConfirmed = true;
+        buyDetail = "Creator initial buy confirmed on-chain.";
+      } else if (buyTx?.meta?.err) {
+        buyFailed = true;
+        buySig = null;
+        buyDetail = `Creator initial buy failed on-chain: ${JSON.stringify(buyTx.meta.err)}.`;
+      }
+    } else if (
+      poolConfirmed &&
+      targetPoolAddr &&
+      typeof connection.getSignaturesForAddress === "function"
+    ) {
+      const poolSigs = await connection
+        .getSignaturesForAddress(new PublicKey(targetPoolAddr), { limit: 10 })
+        .catch(() => []);
+      for (const s of poolSigs) {
+        if (s.err || s.signature === poolSig) continue;
+        const tx = await connection
+          .getTransaction(s.signature, {
+            commitment: "confirmed",
+            maxSupportedTransactionVersion: 0,
+          })
+          .catch(() => null);
+        if (!tx || tx.meta?.err) continue;
+        const keys = tx.transaction.message.getAccountKeys({
+          accountKeysFromLookups: tx.meta?.loadedAddresses,
+        });
+        const firstKey = keys.get(0)?.toBase58();
+        if (firstKey === launch.creatorWallet) {
+          buySig = s.signature;
+          buyConfirmed = true;
+          buyDetail = "Recovered creator initial buy transaction on-chain.";
+          break;
+        }
+      }
+    }
+  }
+
+  const steps: LaunchStepState[] = [
+    {
+      kind: "setup",
+      label: "Step 1: Token Mint & $1 Fee",
+      status: setupConfirmed ? "confirmed" : setupFailed ? "failed" : "missing",
+      signature: setupSig,
+      detail: setupDetail,
+    },
+    {
+      kind: "pool_init",
+      label: "Step 2: Pool Initialization & Liquidity",
+      status: poolConfirmed ? "confirmed" : poolFailed ? "failed" : "missing",
+      signature: poolSig,
+      detail: poolDetail,
+    },
+  ];
+  if (hasInitialBuy) {
+    steps.push({
+      kind: "initial_buy",
+      label: "Step 3: Creator Initial Buy",
+      status: buyConfirmed ? "confirmed" : buyFailed ? "failed" : "missing",
+      signature: buySig,
+      detail: buyDetail,
+    });
+  }
+
+  // All required steps already succeeded on-chain -> reconcile and mark confirmed!
+  if (
+    setupConfirmed &&
+    poolConfirmed &&
+    poolSig &&
+    (!hasInitialBuy || buyConfirmed)
+  ) {
+    const conf = await confirmSolanaTokenLaunch(userId, {
+      launchId: launch.id,
+      txSignature: poolSig,
+      setupTxSignature: setupSig ?? undefined,
+      initialBuyTxSignature: buySig ?? undefined,
+    });
+    if (conf.ok) {
+      return {
+        ok: true,
+        data: {
+          launch: conf.data,
+          steps,
+          nextAction: "reconcile_complete",
+          summary:
+            "All on-chain steps verified; launch reconciled and marked confirmed.",
+          preparedResume: null,
+        },
+      };
+    }
+    return {
+      ok: true,
+      data: {
+        launch: serializeLaunchRecord(launch),
+        steps,
+        nextAction: "recovery_blocked",
+        summary: conf.error,
+        preparedResume: null,
+      },
+    };
+  }
+
+  const nextAction = !setupConfirmed
+    ? "resume_setup"
+    : !poolConfirmed
+      ? "resume_pool_init"
+      : "resume_initial_buy";
+
+  const summary =
+    nextAction === "resume_setup"
+      ? "Step 1 ($1 fee & token mint) has not landed on-chain. Resume from Step 1 using the existing launch intent."
+      : nextAction === "resume_pool_init"
+        ? "Step 1 ($1 fee & token mint) is confirmed on-chain. Resume from Step 2 (Pool Initialization) without paying the $1 fee again."
+        : "Token mint, $1 fee, and pool initialization are confirmed on-chain. Resume Step 3 (Creator Initial Buy) only without re-paying the fee or liquidity.";
+
+  let preparedResume: PreparedLaunchResponse | null = null;
+  if (input.prepareTransactions) {
+    let rawKey = launch.idempotencyKey?.startsWith(`${userId}:`)
+      ? launch.idempotencyKey.slice(userId.length + 1)
+      : launch.idempotencyKey;
+    if (!rawKey) {
+      rawKey = `recover_${launch.id}`;
+      await db
+        .update(nativeTokenLaunch)
+        .set({ idempotencyKey: `${userId}:${rawKey}` })
+        .where(eq(nativeTokenLaunch.id, launch.id));
+    }
+
+    const prep = await prepareSolanaTokenLaunch(
+      userId,
+      {
+        network: launch.network as "solana" | "solana-devnet",
+        creatorWallet: launch.creatorWallet,
+        launchMechanism: launch.launchMechanism as
+          | "bonding_curve"
+          | "instant_pool",
+        category: launch.category as PrepareLaunchInput["category"],
+        name: launch.tokenName,
+        symbol: launch.tokenSymbol,
+        decimals: launch.decimals,
+        initialSupply: launch.initialSupply,
+        description: launch.description ?? "",
+        imageUrl: launch.imageUrl ?? "",
+        websiteUrl: launch.websiteUrl ?? "",
+        xUrl: launch.xUrl ?? "",
+        telegramUrl: launch.telegramUrl ?? "",
+        discordUrl: launch.discordUrl ?? "",
+        quoteSymbol: (launch.quoteSymbol === "USDC" ? "USDC" : "SOL") as
+          | "SOL"
+          | "USDC",
+        initialQuoteLiquidity: launch.initialLiquidity ?? undefined,
+        initialBaseLiquidityPct: 80,
+        initialBuyAmount: launch.initialBuyAmount ?? "",
+        idempotencyKey: rawKey,
+        forceRefresh: true,
+      },
+      appOrigin,
+    );
+    if (!prep.ok) {
+      return {
+        ok: true,
+        data: {
+          launch: serializeLaunchRecord(launch),
+          steps,
+          nextAction: "recovery_blocked",
+          summary: prep.error,
+          preparedResume: null,
+        },
+      };
+    }
+    preparedResume = prep.data;
+  }
+
+  return {
+    ok: true,
+    data: {
+      launch: serializeLaunchRecord(launch),
+      steps,
+      nextAction,
+      summary,
+      preparedResume,
+    },
+  };
 }
 
 export async function listUserLaunches(

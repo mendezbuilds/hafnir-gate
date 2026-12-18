@@ -17,6 +17,7 @@ const {
   mockGetAccountInfo,
   mockGetTransaction,
   mockGetParsedAccountInfo,
+  mockGetSignaturesForAddress,
 } = vi.hoisted(() => ({
   mockGetMarketDataSnapshot: vi.fn(),
   mockRequireTokenCreationCapability: vi.fn(),
@@ -30,6 +31,7 @@ const {
   mockGetAccountInfo: vi.fn(),
   mockGetTransaction: vi.fn(),
   mockGetParsedAccountInfo: vi.fn(),
+  mockGetSignaturesForAddress: vi.fn(),
   mockDb: {
     select: vi.fn(),
     insert: vi.fn(),
@@ -83,6 +85,7 @@ vi.mock("@solana/web3.js", async () => {
       getAccountInfo = mockGetAccountInfo;
       getTransaction = mockGetTransaction;
       getParsedAccountInfo = mockGetParsedAccountInfo;
+      getSignaturesForAddress = mockGetSignaturesForAddress;
     },
   };
 });
@@ -90,6 +93,7 @@ vi.mock("@solana/web3.js", async () => {
 import {
   computeOneUsdInSolLamports,
   confirmSolanaTokenLaunch,
+  inspectAndPrepareLaunchRecovery,
   prepareSolanaTokenLaunch,
   reconcileSolanaLaunch,
   resolveSolanaLaunchTreasuryAddress,
@@ -138,6 +142,7 @@ describe("Solana Launchpad E2E ($1 Fee, Instant Pool, Bonding Curve, Graduation)
       lastValidBlockHeight: BigInt(999999),
     });
     mockGetMinimumBalanceForRentExemption.mockResolvedValue(1_461_600);
+    mockGetSignaturesForAddress.mockResolvedValue([]);
     mockUpsertMarketAsset.mockResolvedValue({ id: "asset_sol_1" });
     mockUpsertMarketPool.mockResolvedValue({ id: "pool_sol_1" });
     mockVerifyAndAssessAsset.mockResolvedValue({});
@@ -1350,5 +1355,516 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
     expect(resumed.data.transactionStepKinds).toEqual(["initial_buy"]);
     expect(resumed.data.serializedTransactions).toHaveLength(1);
     expect(resumed.data.creationFee).toBeUndefined();
+  });
+
+  it("inspectAndPrepareLaunchRecovery: resumes pool_init after fee+mint without duplicate $1 fee (gm gm scenario)", async () => {
+    const mintPk = (await Keypair.generate()).publicKey;
+    const dammAddrs = await findMeteoraDammV2Addresses({
+      tokenAMint: mintPk,
+      tokenBMint: new PublicKey(SOLANA_WSOL_MINT),
+    });
+    const launchRow: Record<string, unknown> = {
+      id: "launch_gmgm_recover",
+      creatorUserId: "user_1",
+      creatorWallet: creator.publicKey.toBase58(),
+      network: "solana-devnet",
+      launchMechanism: "instant_pool",
+      launchPlatform: "hafnir",
+      launchProvider: "meteora_damm_v2",
+      tokenMintAddress: mintPk.toBase58(),
+      tokenName: "gm gm",
+      tokenSymbol: "GMGM",
+      decimals: 9,
+      metadataUri:
+        "https://hafnir.app/api/launchpad/metadata/launch_gmgm_recover",
+      initialSupply: "1000000000",
+      initialLiquidity: "0.2",
+      initialBuyAmount: "0.1",
+      quoteMintAddress: SOLANA_WSOL_MINT,
+      quoteSymbol: "SOL",
+      poolAddress: dammAddrs.pool.toBase58(),
+      curveAddress: null,
+      creationFeeAmountWei: "10000000",
+      creationFeeEthPriceUsd: "100.00",
+      creationFeeUsdAmount: "1.00",
+      creationFeeRecipient: devnetTreasury.publicKey.toBase58(),
+      setupTxSignature: "2".repeat(88),
+      txSignature: null,
+      initialBuyTxSignature: null,
+      idempotencyKey: null, // legacy row backfill check
+      feeStatus: "paid",
+      launchStatus: "awaiting_signature",
+      preparedPayloadJson: JSON.stringify({
+        launchMechanism: "instant_pool",
+        launchProvider: "meteora_damm_v2",
+        authoritiesRevoked: true,
+        decimals: 9,
+        initialSupply: "1000000000",
+        initialLiquiditySol: "0.2",
+        initialBuySol: "0.1",
+      }),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    mockDb.select.mockImplementation(() => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [launchRow],
+        }),
+      }),
+    }));
+    mockDb.update.mockImplementation(() => ({
+      set: (patch: Record<string, unknown>) => ({
+        where: async () => {
+          Object.assign(launchRow, patch);
+          return undefined;
+        },
+      }),
+    }));
+
+    const setupKeys = [creator.publicKey, devnetTreasury.publicKey, mintPk];
+    mockGetTransaction.mockResolvedValue({
+      blockTime: Math.floor(Date.now() / 1000),
+      meta: {
+        err: null,
+        preBalances: [2 * LAMPORTS_PER_SOL, 0, 0],
+        postBalances: [2 * LAMPORTS_PER_SOL - 10_010_000, 10_000_000, 0],
+      },
+      transaction: {
+        message: {
+          header: { numRequiredSignatures: 1 },
+          isAccountSigner: (i: number) => i === 0,
+          getAccountKeys: () => ({
+            length: setupKeys.length,
+            get: (i: number) => setupKeys[i],
+          }),
+        },
+      },
+    });
+
+    // Mint exists on-chain, pool is uninitialized
+    mockGetParsedAccountInfo.mockImplementation(async (pk: PublicKey) => {
+      if (pk.equals(mintPk)) {
+        return {
+          value: {
+            owner: SPL_TOKEN_PROGRAM_ID,
+            data: { parsed: { info: { decimals: 9 } } },
+          },
+        };
+      }
+      return { value: null };
+    });
+    mockGetAccountInfo.mockImplementation(async (pk: PublicKey) => {
+      if (pk.equals(mintPk)) {
+        return {
+          owner: SPL_TOKEN_PROGRAM_ID,
+          data: Buffer.alloc(82),
+        };
+      }
+      return null;
+    });
+
+    const res = await inspectAndPrepareLaunchRecovery(
+      "user_1",
+      { launchId: "launch_gmgm_recover", prepareTransactions: true },
+      "https://hafnir.app",
+    );
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.data.nextAction).toBe("resume_pool_init");
+    expect(res.data.launch.idempotencyKey).toBe(
+      "user_1:recover_launch_gmgm_recover",
+    );
+    expect(res.data.steps.find((s) => s.kind === "setup")?.status).toBe(
+      "confirmed",
+    );
+    expect(res.data.steps.find((s) => s.kind === "pool_init")?.status).toBe(
+      "missing",
+    );
+    expect(res.data.steps.find((s) => s.kind === "initial_buy")?.status).toBe(
+      "missing",
+    );
+    expect(res.data.preparedResume).toBeTruthy();
+    expect(res.data.preparedResume?.launchId).toBe("launch_gmgm_recover");
+    expect(res.data.preparedResume?.resumedFromFeePaid).toBe(true);
+    expect(res.data.preparedResume?.creationFee).toBeUndefined();
+    expect(res.data.preparedResume?.transactionStepKinds).toEqual([
+      "pool_init",
+      "initial_buy",
+    ]);
+  });
+
+  it("inspectAndPrepareLaunchRecovery: resumes ONLY initial_buy when pool_init succeeded on-chain", async () => {
+    const mintPk = (await Keypair.generate()).publicKey;
+    const dammAddrs = await findMeteoraDammV2Addresses({
+      tokenAMint: mintPk,
+      tokenBMint: new PublicKey(SOLANA_WSOL_MINT),
+    });
+    const launchRow: Record<string, unknown> = {
+      id: "launch_step3_recover",
+      creatorUserId: "user_1",
+      creatorWallet: creator.publicKey.toBase58(),
+      network: "solana-devnet",
+      launchMechanism: "instant_pool",
+      launchPlatform: "hafnir",
+      launchProvider: "meteora_damm_v2",
+      tokenMintAddress: mintPk.toBase58(),
+      tokenName: "Step3 Recover",
+      tokenSymbol: "S3R",
+      decimals: 9,
+      metadataUri:
+        "https://hafnir.app/api/launchpad/metadata/launch_step3_recover",
+      initialSupply: "1000000000",
+      initialLiquidity: "0.2",
+      initialBuyAmount: "0.1",
+      quoteMintAddress: SOLANA_WSOL_MINT,
+      quoteSymbol: "SOL",
+      poolAddress: dammAddrs.pool.toBase58(),
+      curveAddress: null,
+      creationFeeAmountWei: "10000000",
+      creationFeeEthPriceUsd: "100.00",
+      creationFeeUsdAmount: "1.00",
+      creationFeeRecipient: devnetTreasury.publicKey.toBase58(),
+      setupTxSignature: "2".repeat(88),
+      txSignature: "3".repeat(88),
+      initialBuyTxSignature: null,
+      idempotencyKey: "user_1:intent_step3_recover",
+      feeStatus: "paid",
+      launchStatus: "failed",
+      preparedPayloadJson: JSON.stringify({
+        launchMechanism: "instant_pool",
+        launchProvider: "meteora_damm_v2",
+        authoritiesRevoked: true,
+        decimals: 9,
+        initialSupply: "1000000000",
+        initialLiquiditySol: "0.2",
+        initialBuySol: "0.1",
+      }),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    mockDb.select.mockImplementation(() => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [launchRow],
+        }),
+      }),
+    }));
+    mockDb.update.mockImplementation(() => ({
+      set: (patch: Record<string, unknown>) => ({
+        where: async () => {
+          Object.assign(launchRow, patch);
+          return undefined;
+        },
+      }),
+    }));
+
+    const setupKeys = [creator.publicKey, devnetTreasury.publicKey, mintPk];
+    mockGetTransaction.mockImplementation(async (sig: string) => {
+      if (sig === "2".repeat(88)) {
+        return {
+          blockTime: Math.floor(Date.now() / 1000),
+          meta: {
+            err: null,
+            preBalances: [2 * LAMPORTS_PER_SOL, 0, 0],
+            postBalances: [2 * LAMPORTS_PER_SOL - 10_010_000, 10_000_000, 0],
+          },
+          transaction: {
+            message: {
+              header: { numRequiredSignatures: 1 },
+              isAccountSigner: (i: number) => i === 0,
+              getAccountKeys: () => ({
+                length: setupKeys.length,
+                get: (i: number) => setupKeys[i],
+              }),
+            },
+          },
+        };
+      }
+      return {
+        blockTime: Math.floor(Date.now() / 1000),
+        meta: { err: null },
+        transaction: {
+          message: {
+            header: { numRequiredSignatures: 1 },
+            isAccountSigner: (i: number) => i === 0,
+            getAccountKeys: () => ({
+              length: setupKeys.length,
+              get: (i: number) => setupKeys[i],
+            }),
+          },
+        },
+      };
+    });
+
+    mockGetParsedAccountInfo.mockImplementation(async (pk: PublicKey) => {
+      if (pk.equals(mintPk)) {
+        return {
+          value: {
+            owner: SPL_TOKEN_PROGRAM_ID,
+            data: { parsed: { info: { decimals: 9 } } },
+          },
+        };
+      }
+      return { value: null };
+    });
+    mockGetAccountInfo.mockImplementation(async (pk: PublicKey) => {
+      if (pk.equals(mintPk)) {
+        return { owner: SPL_TOKEN_PROGRAM_ID, data: Buffer.alloc(82) };
+      }
+      if (pk.equals(dammAddrs.pool)) {
+        return { owner: METEORA_DAMM_V2_PROGRAM_ID, data: Buffer.alloc(1112) };
+      }
+      return null;
+    });
+
+    const res = await inspectAndPrepareLaunchRecovery(
+      "user_1",
+      { launchId: "launch_step3_recover", prepareTransactions: true },
+      "https://hafnir.app",
+    );
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.data.nextAction).toBe("resume_initial_buy");
+    expect(res.data.steps.find((s) => s.kind === "setup")?.status).toBe(
+      "confirmed",
+    );
+    expect(res.data.steps.find((s) => s.kind === "pool_init")?.status).toBe(
+      "confirmed",
+    );
+    expect(res.data.steps.find((s) => s.kind === "initial_buy")?.status).toBe(
+      "missing",
+    );
+    expect(res.data.preparedResume?.transactionStepKinds).toEqual([
+      "initial_buy",
+    ]);
+    expect(res.data.preparedResume?.creationFee).toBeUndefined();
+  });
+
+  it("inspectAndPrepareLaunchRecovery: reconciles & marks confirmed when all on-chain steps succeeded despite missing DB confirmation", async () => {
+    const mintPk = (await Keypair.generate()).publicKey;
+    const dammAddrs = await findMeteoraDammV2Addresses({
+      tokenAMint: mintPk,
+      tokenBMint: new PublicKey(SOLANA_WSOL_MINT),
+    });
+    const launchRow: Record<string, unknown> = {
+      id: "launch_timeout_reconcile",
+      creatorUserId: "user_1",
+      creatorWallet: creator.publicKey.toBase58(),
+      network: "solana-devnet",
+      launchMechanism: "instant_pool",
+      launchPlatform: "hafnir",
+      launchProvider: "meteora_damm_v2",
+      tokenMintAddress: mintPk.toBase58(),
+      tokenName: "Timeout Token",
+      tokenSymbol: "TOT",
+      decimals: 9,
+      metadataUri:
+        "https://hafnir.app/api/launchpad/metadata/launch_timeout_reconcile",
+      initialSupply: "1000000000",
+      initialLiquidity: "0.2",
+      initialBuyAmount: null,
+      quoteMintAddress: SOLANA_WSOL_MINT,
+      quoteSymbol: "SOL",
+      poolAddress: dammAddrs.pool.toBase58(),
+      curveAddress: null,
+      creationFeeAmountWei: "10000000",
+      creationFeeEthPriceUsd: "100.00",
+      creationFeeUsdAmount: "1.00",
+      creationFeeRecipient: devnetTreasury.publicKey.toBase58(),
+      setupTxSignature: null, // unrecorded! Should be recovered via getSignaturesForAddress
+      txSignature: null, // unrecorded! Should be recovered via getSignaturesForAddress
+      initialBuyTxSignature: null,
+      idempotencyKey: "user_1:intent_timeout",
+      feeStatus: "awaiting_signature",
+      launchStatus: "awaiting_signature",
+      preparedPayloadJson: JSON.stringify({
+        launchMechanism: "instant_pool",
+        launchProvider: "meteora_damm_v2",
+        authoritiesRevoked: true,
+        decimals: 9,
+        initialSupply: "1000000000",
+        initialLiquiditySol: "0.2",
+      }),
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    mockDb.select.mockImplementation(() => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [launchRow],
+        }),
+      }),
+    }));
+    mockDb.update.mockImplementation(() => ({
+      set: (patch: Record<string, unknown>) => ({
+        where: () => {
+          Object.assign(launchRow, patch);
+          return {
+            returning: async () => [launchRow],
+          };
+        },
+      }),
+    }));
+
+    const recoveredSetupSig = "5".repeat(88);
+    const recoveredPoolSig = "6".repeat(88);
+    mockGetSignaturesForAddress.mockImplementation(async (pk: PublicKey) => {
+      if (pk.equals(mintPk)) {
+        return [{ signature: recoveredSetupSig, err: null }];
+      }
+      if (pk.equals(dammAddrs.pool)) {
+        return [{ signature: recoveredPoolSig, err: null }];
+      }
+      return [];
+    });
+
+    const setupKeys = [creator.publicKey, devnetTreasury.publicKey, mintPk];
+    const poolKeys = [
+      creator.publicKey,
+      dammAddrs.pool,
+      mintPk,
+      METEORA_DAMM_V2_PROGRAM_ID,
+    ];
+    mockGetTransaction.mockImplementation(async (sig: string) => {
+      if (sig === recoveredSetupSig) {
+        return {
+          blockTime: Math.floor(Date.now() / 1000),
+          meta: {
+            err: null,
+            preBalances: [2 * LAMPORTS_PER_SOL, 0, 0],
+            postBalances: [2 * LAMPORTS_PER_SOL - 10_010_000, 10_000_000, 0],
+          },
+          transaction: {
+            message: {
+              header: { numRequiredSignatures: 1 },
+              isAccountSigner: (i: number) => i === 0,
+              getAccountKeys: () => ({
+                length: setupKeys.length,
+                get: (i: number) => setupKeys[i],
+              }),
+            },
+          },
+        };
+      }
+      return {
+        blockTime: Math.floor(Date.now() / 1000),
+        meta: { err: null },
+        transaction: {
+          message: {
+            header: { numRequiredSignatures: 1 },
+            isAccountSigner: (i: number) => i === 0,
+            getAccountKeys: () => ({
+              length: poolKeys.length,
+              get: (i: number) => poolKeys[i],
+            }),
+          },
+        },
+      };
+    });
+
+    mockGetParsedAccountInfo.mockImplementation(async (pk: PublicKey) => {
+      if (pk.equals(mintPk)) {
+        return {
+          value: {
+            owner: SPL_TOKEN_PROGRAM_ID,
+            data: { parsed: { info: { decimals: 9 } } },
+          },
+        };
+      }
+      return { value: null };
+    });
+    mockGetAccountInfo.mockImplementation(async (pk: PublicKey) => {
+      if (pk.equals(mintPk)) {
+        return { owner: SPL_TOKEN_PROGRAM_ID, data: Buffer.alloc(82) };
+      }
+      if (pk.equals(dammAddrs.pool)) {
+        return { owner: METEORA_DAMM_V2_PROGRAM_ID, data: Buffer.alloc(1112) };
+      }
+      return null;
+    });
+
+    const res = await inspectAndPrepareLaunchRecovery(
+      "user_1",
+      { launchId: "launch_timeout_reconcile", prepareTransactions: false },
+      "https://hafnir.app",
+    );
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.data.nextAction).toBe("reconcile_complete");
+    expect(res.data.launch.launchStatus).toBe("confirmed");
+    expect(res.data.launch.feeStatus).toBe("paid");
+    expect(res.data.steps.find((s) => s.kind === "setup")?.signature).toBe(
+      recoveredSetupSig,
+    );
+    expect(res.data.steps.find((s) => s.kind === "pool_init")?.signature).toBe(
+      recoveredPoolSig,
+    );
+    expect(res.data.preparedResume).toBeNull();
+  });
+
+  it("inspectAndPrepareLaunchRecovery: returns recovery_blocked when RPC verification fails", async () => {
+    const mintPk = (await Keypair.generate()).publicKey;
+    const launchRow: Record<string, unknown> = {
+      id: "launch_rpc_down",
+      creatorUserId: "user_1",
+      creatorWallet: creator.publicKey.toBase58(),
+      network: "solana-devnet",
+      launchMechanism: "instant_pool",
+      launchPlatform: "hafnir",
+      launchProvider: "meteora_damm_v2",
+      tokenMintAddress: mintPk.toBase58(),
+      tokenName: "RPC Down",
+      tokenSymbol: "RPCD",
+      decimals: 9,
+      metadataUri:
+        "https://hafnir.app/api/launchpad/metadata/launch_rpc_down",
+      initialSupply: "1000000000",
+      initialLiquidity: "0.2",
+      initialBuyAmount: null,
+      quoteMintAddress: SOLANA_WSOL_MINT,
+      quoteSymbol: "SOL",
+      poolAddress: null,
+      curveAddress: null,
+      creationFeeAmountWei: "10000000",
+      creationFeeEthPriceUsd: "100.00",
+      creationFeeUsdAmount: "1.00",
+      creationFeeRecipient: devnetTreasury.publicKey.toBase58(),
+      setupTxSignature: null,
+      txSignature: null,
+      initialBuyTxSignature: null,
+      idempotencyKey: "user_1:intent_rpc_down",
+      feeStatus: "awaiting_signature",
+      launchStatus: "awaiting_signature",
+      createdAt: new Date(),
+      updatedAt: new Date(),
+    };
+
+    mockDb.select.mockImplementation(() => ({
+      from: () => ({
+        where: () => ({
+          limit: async () => [launchRow],
+        }),
+      }),
+    }));
+    mockGetParsedAccountInfo.mockRejectedValue(new Error("RPC 503 unavailable"));
+    mockGetAccountInfo.mockRejectedValue(new Error("RPC 503 unavailable"));
+
+    const res = await inspectAndPrepareLaunchRecovery(
+      "user_1",
+      { launchId: "launch_rpc_down", prepareTransactions: true },
+      "https://hafnir.app",
+    );
+
+    expect(res.ok).toBe(true);
+    if (!res.ok) return;
+    expect(res.data.nextAction).toBe("recovery_blocked");
+    expect(res.data.preparedResume).toBeNull();
   });
 });
