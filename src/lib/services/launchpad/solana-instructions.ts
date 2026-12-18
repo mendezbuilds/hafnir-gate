@@ -55,6 +55,23 @@ export const METEORA_DBC_POOL_AUTHORITY = new PublicKey(
   "FhVo3mqL8PW5pH5U2CN4XE33DokiyZnUwuGpH2hmHLuM",
 );
 
+// ---------------------------------------------------------------------------
+// Meteora DAMM v2 (cp_amm) Constants
+// ---------------------------------------------------------------------------
+export const METEORA_DAMM_V2_PROGRAM_ID = new PublicKey(
+  "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG",
+);
+export const METEORA_DAMM_V2_POOL_AUTHORITY = new PublicKey(
+  "HLnpSz9h2S4hiLQ43rnSD9XkcUThA7B8hQMKmDaiTLcC",
+);
+export const TOKEN_2022_PROGRAM_ID = new PublicKey(
+  "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb",
+);
+export const METEORA_DAMM_V2_MIN_SQRT_PRICE = BigInt("4295048016");
+export const METEORA_DAMM_V2_MAX_SQRT_PRICE = BigInt(
+  "79226673521066979257578248091",
+);
+
 export const MINT_ACCOUNT_SIZE = 82;
 
 function anchorDiscriminator(instructionSnakeName: string): Buffer {
@@ -75,6 +92,28 @@ function encodeU64LE(value: bigint): Buffer {
   const buf = Buffer.alloc(8);
   buf.writeBigUInt64LE(value, 0);
   return buf;
+}
+
+function encodeU128LE(value: bigint): Buffer {
+  const buf = Buffer.alloc(16);
+  const mask64 = BigInt("0xffffffffffffffff");
+  buf.writeBigUInt64LE(value & mask64, 0);
+  buf.writeBigUInt64LE((value >> BigInt(64)) & mask64, 8);
+  return buf;
+}
+
+function bigIntSqrt(n: bigint): bigint {
+  if (n < BigInt(0)) {
+    throw new Error("Square root of negative number");
+  }
+  if (n < BigInt(2)) return n;
+  let x = n;
+  let y = (x + BigInt(1)) >> BigInt(1);
+  while (y < x) {
+    x = y;
+    y = (x + n / x) >> BigInt(1);
+  }
+  return x;
 }
 
 export async function findAssociatedTokenAddress(
@@ -561,4 +600,275 @@ export async function createMeteoraDbcInitializeVirtualPoolInstruction(params: {
     baseVault: addrs.baseVault,
     quoteVault: addrs.quoteVault,
   };
+}
+
+// ---------------------------------------------------------------------------
+// Meteora DAMM v2 (cp_amm) Instruction & PDA Builders
+// ---------------------------------------------------------------------------
+
+export async function findMeteoraDammV2Addresses(params: {
+  tokenAMint: PublicKey;
+  tokenBMint: PublicKey;
+  positionNftMint?: PublicKey;
+}) {
+  const bufA = Buffer.from(params.tokenAMint.toBytes());
+  const bufB = Buffer.from(params.tokenBMint.toBytes());
+  const cmp = Buffer.compare(bufA, bufB);
+  const firstKey = cmp === 1 ? bufA : bufB;
+  const secondKey = cmp === 1 ? bufB : bufA;
+
+  const [pool] = await PublicKey.findProgramAddress(
+    [Buffer.from("cpool"), firstKey, secondKey],
+    METEORA_DAMM_V2_PROGRAM_ID,
+  );
+  const [tokenAVault] = await PublicKey.findProgramAddress(
+    [Buffer.from("token_vault"), bufA, pool.toBytes()],
+    METEORA_DAMM_V2_PROGRAM_ID,
+  );
+  const [tokenBVault] = await PublicKey.findProgramAddress(
+    [Buffer.from("token_vault"), bufB, pool.toBytes()],
+    METEORA_DAMM_V2_PROGRAM_ID,
+  );
+  const [eventAuthority] = await PublicKey.findProgramAddress(
+    [Buffer.from("__event_authority")],
+    METEORA_DAMM_V2_PROGRAM_ID,
+  );
+
+  let position: PublicKey | null = null;
+  let positionNftAccount: PublicKey | null = null;
+  if (params.positionNftMint) {
+    const [pos] = await PublicKey.findProgramAddress(
+      [Buffer.from("position"), params.positionNftMint.toBytes()],
+      METEORA_DAMM_V2_PROGRAM_ID,
+    );
+    const [posNftAcc] = await PublicKey.findProgramAddress(
+      [
+        Buffer.from("position_nft_account"),
+        params.positionNftMint.toBytes(),
+      ],
+      METEORA_DAMM_V2_PROGRAM_ID,
+    );
+    position = pos;
+    positionNftAccount = posNftAcc;
+  }
+
+  return {
+    pool,
+    tokenAVault,
+    tokenBVault,
+    position,
+    positionNftAccount,
+    eventAuthority,
+  };
+}
+
+export function computeMeteoraDammV2FullRangePoolParams(params: {
+  tokenAAmount: bigint;
+  tokenBAmount: bigint;
+}): {
+  sqrtMinPrice: bigint;
+  sqrtMaxPrice: bigint;
+  sqrtPrice: bigint;
+  liquidity: bigint;
+} {
+  if (params.tokenAAmount <= BigInt(0) || params.tokenBAmount <= BigInt(0)) {
+    throw new Error(
+      "Both tokenA and tokenB amounts must be greater than 0 for Meteora DAMM v2 pool initialization.",
+    );
+  }
+  const sqrtMinPrice = METEORA_DAMM_V2_MIN_SQRT_PRICE;
+  const sqrtMaxPrice = METEORA_DAMM_V2_MAX_SQRT_PRICE;
+
+  // Q64.64 sqrt(tokenB / tokenA) = isqrt((tokenBAmount << 128) / tokenAAmount)
+  const ratioQ128 = (params.tokenBAmount << BigInt(128)) / params.tokenAAmount;
+  let sqrtPrice = bigIntSqrt(ratioQ128);
+  if (sqrtPrice <= sqrtMinPrice) sqrtPrice = sqrtMinPrice + BigInt(1);
+  if (sqrtPrice >= sqrtMaxPrice) sqrtPrice = sqrtMaxPrice - BigInt(1);
+
+  const liqFromA =
+    (params.tokenAAmount * sqrtPrice * sqrtMaxPrice) /
+    (sqrtMaxPrice - sqrtPrice);
+  const liqFromB =
+    (params.tokenBAmount << BigInt(128)) / (sqrtPrice - sqrtMinPrice);
+  const liquidity = liqFromA < liqFromB ? liqFromA : liqFromB;
+  if (liquidity <= BigInt(0)) {
+    throw new Error("Calculated Meteora DAMM v2 liquidity must be greater than 0.");
+  }
+
+  return {
+    sqrtMinPrice,
+    sqrtMaxPrice,
+    sqrtPrice,
+    liquidity,
+  };
+}
+
+function encodeMeteoraDammV2PoolFeeParameters(tradeFeeBps = 25): Buffer {
+  // BaseFeeParameters: 27-byte BorshFeeTimeScheduler
+  // cliff_fee_numerator (u64) = bps * 100_000 (FEE_DENOMINATOR = 1e9)
+  const cliffFeeNumerator = BigInt(tradeFeeBps) * BigInt(100_000);
+  const baseFeeData = Buffer.alloc(27);
+  baseFeeData.writeBigUInt64LE(cliffFeeNumerator, 0);
+  // number_of_period (u16 = 0), period_frequency (u64 = 0), reduction_factor (u64 = 0), base_fee_mode (u8 = 0)
+
+  const compoundingFeeBps = Buffer.alloc(2); // 0 (u16 LE)
+  const padding = Buffer.from([0]); // u8
+  const dynamicFeeNone = Buffer.from([0]); // Option::None
+
+  return Buffer.concat([
+    baseFeeData,
+    compoundingFeeBps,
+    padding,
+    dynamicFeeNone,
+  ]);
+}
+
+export async function createMeteoraDammV2InitializeCustomizablePoolInstruction(params: {
+  creator: PublicKey;
+  payer: PublicKey;
+  positionNftMint: PublicKey;
+  tokenAMint: PublicKey;
+  tokenBMint: PublicKey;
+  tokenAAmount: bigint;
+  tokenBAmount: bigint;
+  tradeFeeBps?: number;
+}): Promise<{
+  instruction: TransactionInstruction;
+  pool: PublicKey;
+  position: PublicKey;
+  positionNftAccount: PublicKey;
+  tokenAVault: PublicKey;
+  tokenBVault: PublicKey;
+}> {
+  const addrs = await findMeteoraDammV2Addresses({
+    tokenAMint: params.tokenAMint,
+    tokenBMint: params.tokenBMint,
+    positionNftMint: params.positionNftMint,
+  });
+
+  const payerTokenA = await findAssociatedTokenAddress(
+    params.payer,
+    params.tokenAMint,
+  );
+  const payerTokenB = await findAssociatedTokenAddress(
+    params.payer,
+    params.tokenBMint,
+  );
+
+  const poolParams = computeMeteoraDammV2FullRangePoolParams({
+    tokenAAmount: params.tokenAAmount,
+    tokenBAmount: params.tokenBAmount,
+  });
+
+  const data = Buffer.concat([
+    Buffer.from([20, 161, 241, 24, 189, 221, 180, 2]), // initialize_customizable_pool
+    encodeMeteoraDammV2PoolFeeParameters(params.tradeFeeBps ?? 25),
+    encodeU128LE(poolParams.sqrtMinPrice),
+    encodeU128LE(poolParams.sqrtMaxPrice),
+    Buffer.from([0]), // has_alpha_vault = false
+    encodeU128LE(poolParams.liquidity),
+    encodeU128LE(poolParams.sqrtPrice),
+    Buffer.from([0]), // activation_type = Slot (0)
+    Buffer.from([0]), // collect_fee_mode = BothToken (0)
+    Buffer.from([0]), // activation_point = None
+  ]);
+
+  const instruction = new TransactionInstruction({
+    programId: METEORA_DAMM_V2_PROGRAM_ID,
+    keys: [
+      { pubkey: params.creator, isSigner: false, isWritable: false },
+      { pubkey: params.positionNftMint, isSigner: true, isWritable: true },
+      {
+        pubkey: addrs.positionNftAccount!,
+        isSigner: false,
+        isWritable: true,
+      },
+      { pubkey: params.payer, isSigner: true, isWritable: true },
+      {
+        pubkey: METEORA_DAMM_V2_POOL_AUTHORITY,
+        isSigner: false,
+        isWritable: false,
+      },
+      { pubkey: addrs.pool, isSigner: false, isWritable: true },
+      { pubkey: addrs.position!, isSigner: false, isWritable: true },
+      { pubkey: params.tokenAMint, isSigner: false, isWritable: false },
+      { pubkey: params.tokenBMint, isSigner: false, isWritable: false },
+      { pubkey: addrs.tokenAVault, isSigner: false, isWritable: true },
+      { pubkey: addrs.tokenBVault, isSigner: false, isWritable: true },
+      { pubkey: payerTokenA, isSigner: false, isWritable: true },
+      { pubkey: payerTokenB, isSigner: false, isWritable: true },
+      { pubkey: SPL_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: SPL_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: TOKEN_2022_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: SystemProgram.programId, isSigner: false, isWritable: false },
+      { pubkey: addrs.eventAuthority, isSigner: false, isWritable: false },
+      { pubkey: METEORA_DAMM_V2_PROGRAM_ID, isSigner: false, isWritable: false },
+    ],
+    data,
+  });
+
+  return {
+    instruction,
+    pool: addrs.pool,
+    position: addrs.position!,
+    positionNftAccount: addrs.positionNftAccount!,
+    tokenAVault: addrs.tokenAVault,
+    tokenBVault: addrs.tokenBVault,
+  };
+}
+
+export async function createMeteoraDammV2SwapInstruction(params: {
+  payer: PublicKey;
+  tokenAMint: PublicKey;
+  tokenBMint: PublicKey;
+  inputMint: PublicKey;
+  outputMint: PublicKey;
+  amountIn: bigint;
+  minimumAmountOut: bigint;
+}): Promise<TransactionInstruction> {
+  const addrs = await findMeteoraDammV2Addresses({
+    tokenAMint: params.tokenAMint,
+    tokenBMint: params.tokenBMint,
+  });
+
+  const inputTokenAccount = await findAssociatedTokenAddress(
+    params.payer,
+    params.inputMint,
+  );
+  const outputTokenAccount = await findAssociatedTokenAddress(
+    params.payer,
+    params.outputMint,
+  );
+
+  const data = Buffer.concat([
+    Buffer.from([248, 198, 158, 145, 225, 117, 135, 200]), // swap
+    encodeU64LE(params.amountIn),
+    encodeU64LE(params.minimumAmountOut),
+  ]);
+
+  return new TransactionInstruction({
+    programId: METEORA_DAMM_V2_PROGRAM_ID,
+    keys: [
+      {
+        pubkey: METEORA_DAMM_V2_POOL_AUTHORITY,
+        isSigner: false,
+        isWritable: false,
+      },
+      { pubkey: addrs.pool, isSigner: false, isWritable: true },
+      { pubkey: inputTokenAccount, isSigner: false, isWritable: true },
+      { pubkey: outputTokenAccount, isSigner: false, isWritable: true },
+      { pubkey: addrs.tokenAVault, isSigner: false, isWritable: true },
+      { pubkey: addrs.tokenBVault, isSigner: false, isWritable: true },
+      { pubkey: params.tokenAMint, isSigner: false, isWritable: false },
+      { pubkey: params.tokenBMint, isSigner: false, isWritable: false },
+      { pubkey: params.payer, isSigner: true, isWritable: false },
+      { pubkey: SPL_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: SPL_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      // Optional referral_token_account omitted using programId
+      { pubkey: METEORA_DAMM_V2_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: addrs.eventAuthority, isSigner: false, isWritable: false },
+      { pubkey: METEORA_DAMM_V2_PROGRAM_ID, isSigner: false, isWritable: false },
+    ],
+    data,
+  });
 }

@@ -372,15 +372,15 @@ export function CreateTokenPanel({
           signatures.push(sig);
         }
 
+        const isInstantThreeStep =
+          prepared.launchProvider === "meteora_damm_v2" ||
+          prepared.launchProvider === "raydium_cpmm";
         setupSignature = signatures[0];
         finalSignature =
-          prepared.launchProvider === "raydium_cpmm" && signatures.length >= 2
+          isInstantThreeStep && signatures.length >= 2
             ? signatures[1]
             : signatures[signatures.length - 1];
-        if (
-          prepared.launchProvider === "raydium_cpmm" &&
-          signatures.length > 2
-        ) {
+        if (isInstantThreeStep && signatures.length > 2) {
           initialBuySignature = signatures[2];
         }
       }
@@ -564,7 +564,21 @@ export function CreateTokenPanel({
                     "—"}
                 </p>
               </div>
-              {prepared?.lpMintAddress ? (
+              {prepared?.positionNftMintAddress ? (
+                <div className="sm:col-span-2 rounded-lg border border-white/[0.08] bg-white/[0.03] p-2.5">
+                  <p className="text-[#8fa3ae]">
+                    Position NFT Mint (Meteora DAMM v2 Liquidity Receipt)
+                  </p>
+                  <p className="font-mono text-[#84fbe0] break-all">
+                    {prepared.positionNftMintAddress}
+                  </p>
+                  <p className="mt-0.5 text-[11px] text-[#96aab6]">
+                    Noncustodial Position NFT representing your pool liquidity
+                    share (distinct from the {confirmedLaunch.tokenSymbol}{" "}
+                    project token).
+                  </p>
+                </div>
+              ) : prepared?.lpMintAddress ? (
                 <div className="sm:col-span-2 rounded-lg border border-white/[0.08] bg-white/[0.03] p-2.5">
                   <p className="text-[#8fa3ae]">
                     LP Token Mint (Raydium Liquidity Receipt)
@@ -699,6 +713,16 @@ export function CreateTokenPanel({
                             {prepared.costBreakdown.protocolPoolFee.note}
                           </p>
                         </div>
+                      ) : prepared.launchProvider === "meteora_damm_v2" ? (
+                        <div className="rounded-md border border-[#19e6a2]/20 bg-[#19e6a2]/5 p-2">
+                          <p className="font-semibold text-[#84fbe0]">
+                            Protocol Fee (Meteora DAMM v2): 0 SOL
+                          </p>
+                          <p className="text-[#96aab6]">
+                            Permissionless pool initialization with zero
+                            protocol pool-creation fee.
+                          </p>
+                        </div>
                       ) : null}
                       {prepared.costBreakdown.liquidityDeposit ? (
                         <div className="rounded-md border border-white/[0.07] bg-white/[0.02] p-2">
@@ -769,7 +793,21 @@ export function CreateTokenPanel({
                     </p>
                   </div>
                 ) : null}
-                {prepared.lpMintAddress ? (
+                {prepared.positionNftMintAddress ? (
+                  <div className="sm:col-span-2 rounded-lg border border-white/[0.08] bg-white/[0.02] p-2.5">
+                    <p className="text-[#8fa3ae]">
+                      Position NFT Mint (Liquidity Provider Receipt)
+                    </p>
+                    <p className="font-mono text-[#84fbe0] break-all">
+                      {prepared.positionNftMintAddress}
+                    </p>
+                    <p className="mt-0.5 text-[11px] text-[#96aab6]">
+                      Pool initialization mints a noncustodial Meteora DAMM v2
+                      Position NFT to your wallet representing your pool
+                      liquidity share (not an extra project token).
+                    </p>
+                  </div>
+                ) : prepared.lpMintAddress ? (
                   <div className="sm:col-span-2 rounded-lg border border-white/[0.08] bg-white/[0.02] p-2.5">
                     <p className="text-[#8fa3ae]">
                       LP Token Mint (Liquidity Provider Receipt)
@@ -1241,7 +1279,7 @@ export function CreateTokenPanel({
                   {launchMechanism === "instant_pool"
                     ? isEvm
                       ? "Uniswap v3 Pool"
-                      : "Raydium CPMM"
+                      : "Meteora DAMM v2"
                     : "Meteora DBC"}
                 </p>
               </div>

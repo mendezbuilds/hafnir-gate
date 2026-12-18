@@ -63,6 +63,8 @@ export const RAYDIUM_CPMM_PROGRAM_ID =
   "CPMMoo8L3F4NbTegBCKVNunggL7H1ZpdTHKxQB5qKP1C";
 export const METEORA_DLMM_PROGRAM_ID =
   "LBUZKhRxPF3XUpBCjp4YzTKgLccjZhTSDM9YuVaPwxo";
+export const METEORA_DAMM_V2_PROGRAM_ID =
+  "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG";
 
 const VERIFIED_SOLANA_PROGRAMS = new Map<string, AssetOrigin>([
   [PUMP_FUN_PROGRAM_ID.toBase58(), "pumpfun"],
@@ -70,6 +72,7 @@ const VERIFIED_SOLANA_PROGRAMS = new Map<string, AssetOrigin>([
   [RAYDIUM_AMM_PROGRAM_ID, "raydium"],
   [RAYDIUM_CPMM_PROGRAM_ID, "raydium"],
   [METEORA_DLMM_PROGRAM_ID, "meteora"],
+  [METEORA_DAMM_V2_PROGRAM_ID, "meteora"],
 ]);
 
 /** Standard EVM DEX factory events prepared for Robinhood Chain log indexing via viem */

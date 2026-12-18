@@ -38,21 +38,19 @@ import {
   createAssociatedTokenAccountIdempotentInstruction,
   createInitializeMint2Instruction,
   createMetadataAccountV3Instruction,
+  createMeteoraDammV2InitializeCustomizablePoolInstruction,
+  createMeteoraDammV2SwapInstruction,
   createMeteoraDbcInitializeVirtualPoolInstruction,
   createMintToInstruction,
-  createRaydiumCpmmInitializeInstruction,
-  createRaydiumCpmmSwapBaseInputInstruction,
   createRevokeAuthorityInstruction,
   createSyncNativeInstruction,
   findAssociatedTokenAddress,
   findMeteoraDbcAddresses,
+  METEORA_DAMM_V2_PROGRAM_ID,
   METEORA_DBC_POOL_AUTHORITY,
   METEORA_DBC_PROGRAM_ID,
   MINT_ACCOUNT_SIZE,
-  RAYDIUM_CPMM_CREATE_POOL_FEE_LAMPORTS,
-  RAYDIUM_CPMM_FEE_ACCOUNTS,
   RAYDIUM_CPMM_PROGRAM_IDS,
-  sortTokenMints,
 } from "./solana-instructions";
 import {
   type ConfirmLaunchInput,
@@ -390,7 +388,9 @@ export async function prepareSolanaTokenLaunch(
   }
 
   const launchProvider: LaunchProvider =
-    input.launchMechanism === "bonding_curve" ? "meteora_dbc" : "raydium_cpmm";
+    input.launchMechanism === "bonding_curve"
+      ? "meteora_dbc"
+      : "meteora_damm_v2";
 
   const quoteMintAddress = resolveQuoteMintAddress(cluster, solQuoteSymbol);
   const quoteMintPubkey = new PublicKey(quoteMintAddress);
@@ -477,7 +477,8 @@ export async function prepareSolanaTokenLaunch(
   const transactionLabels: string[] = [];
   let poolAddress: string | null = null;
   let curveAddress: string | null = null;
-  let lpMintAddress: string | null = null;
+  const lpMintAddress: string | null = null;
+  let positionNftMintAddress: string | null = null;
   let estimatedInitialBuyTokens: string | null = null;
 
   const graduationTarget =
@@ -500,7 +501,7 @@ export async function prepareSolanaTokenLaunch(
     };
   }
 
-  if (launchProvider === "raydium_cpmm") {
+  if (launchProvider === "meteora_damm_v2") {
     const creatorBaseAta = await findAssociatedTokenAddress(
       creatorPubkey,
       mintPubkey,
@@ -569,7 +570,7 @@ export async function prepareSolanaTokenLaunch(
 
     await tx1.partialSign(mintKeypair);
 
-    // Transaction 2: Raydium CPMM Initialize Pool
+    // Transaction 2: Meteora DAMM v2 Customizable Pool Initialization (0 SOL protocol fee)
     const basePoolUnits =
       (totalSupplyUnits * BigInt(Math.round(input.initialBaseLiquidityPct))) /
       BigInt(100);
@@ -579,9 +580,8 @@ export async function prepareSolanaTokenLaunch(
       quoteDecimals,
     );
 
-    const sorted = sortTokenMints(mintPubkey, quoteMintPubkey);
-    const initAmount0 = sorted.aIsToken0 ? basePoolUnits : quoteUnits;
-    const initAmount1 = sorted.aIsToken0 ? quoteUnits : basePoolUnits;
+    const positionNftKeypair = await Keypair.generate();
+    positionNftMintAddress = positionNftKeypair.publicKey.toBase58();
 
     const tx2 = new Transaction({
       feePayer: creatorPubkey,
@@ -610,17 +610,19 @@ export async function prepareSolanaTokenLaunch(
       );
     }
 
-    const cpmm = await createRaydiumCpmmInitializeInstruction({
-      cluster,
-      creator: creatorPubkey,
-      token0Mint: sorted.token0Mint,
-      token1Mint: sorted.token1Mint,
-      initAmount0,
-      initAmount1,
-    });
-    tx2.add(cpmm.instruction);
-    poolAddress = cpmm.poolState.toBase58();
-    lpMintAddress = cpmm.lpMint.toBase58();
+    const dammV2 =
+      await createMeteoraDammV2InitializeCustomizablePoolInstruction({
+        creator: creatorPubkey,
+        payer: creatorPubkey,
+        positionNftMint: positionNftKeypair.publicKey,
+        tokenAMint: mintPubkey,
+        tokenBMint: quoteMintPubkey,
+        tokenAAmount: basePoolUnits,
+        tokenBAmount: quoteUnits,
+      });
+    tx2.add(dammV2.instruction);
+    await tx2.partialSign(positionNftKeypair);
+    poolAddress = dammV2.pool.toBase58();
 
     const [rawTx1, rawTx2] = await Promise.all([
       tx1.serialize({ requireAllSignatures: false, verifySignatures: false }),
@@ -633,7 +635,7 @@ export async function prepareSolanaTokenLaunch(
     );
     transactionLabels.push(
       "Step 1: Create SPL Token (Mint & Freeze Revoked)",
-      "Step 2: Initialize Raydium CPMM Pool",
+      "Step 2: Initialize Meteora DAMM v2 Pool",
     );
 
     if (hasInitialBuy) {
@@ -669,9 +671,10 @@ export async function prepareSolanaTokenLaunch(
       }
 
       tx3.add(
-        await createRaydiumCpmmSwapBaseInputInstruction({
-          cluster,
+        await createMeteoraDammV2SwapInstruction({
           payer: creatorPubkey,
+          tokenAMint: mintPubkey,
+          tokenBMint: quoteMintPubkey,
           inputMint: quoteMintPubkey,
           outputMint: mintPubkey,
           amountIn: buyUnits,
@@ -774,20 +777,20 @@ export async function prepareSolanaTokenLaunch(
   });
 
   const estimatedRentLamports =
-    launchProvider === "raydium_cpmm"
-      ? mintRentLamports + 29_000_000
+    launchProvider === "meteora_damm_v2"
+      ? mintRentLamports + 15_000_000
       : mintRentLamports + 18_000_000;
   const estimatedTxFeeLamports =
-    launchProvider === "raydium_cpmm" ? (hasInitialBuy ? 170_000 : 90_000) : 20_000;
+    launchProvider === "meteora_damm_v2"
+      ? hasInitialBuy
+        ? 170_000
+        : 90_000
+      : 20_000;
   const estimatedNetworkFeeSol = Number(
     ((estimatedRentLamports + estimatedTxFeeLamports) / LAMPORTS_PER_SOL).toFixed(
       4,
     ),
   );
-  const raydiumProtocolFeeLamports =
-    launchProvider === "raydium_cpmm"
-      ? RAYDIUM_CPMM_CREATE_POOL_FEE_LAMPORTS[cluster]
-      : BigInt(0);
 
   await recordIdempotentPlatformActivity({
     id: `activity_launch_${launchId}_prepared`,
@@ -822,6 +825,7 @@ export async function prepareSolanaTokenLaunch(
       poolAddress,
       curveAddress,
       lpMintAddress,
+      positionNftMintAddress,
       metadataUri,
       quoteMintAddress,
       quoteSymbol: solQuoteSymbol,
@@ -844,25 +848,13 @@ export async function prepareSolanaTokenLaunch(
           treasuryAddress: solTreasuryCfg.address,
           note: "One-time HAFNIR platform fee (charged once in Step 1).",
         },
-        protocolPoolFee:
-          launchProvider === "raydium_cpmm"
-            ? {
-                provider: "Raydium CPMM",
-                nativeAmount: (
-                  Number(raydiumProtocolFeeLamports) / LAMPORTS_PER_SOL
-                ).toFixed(4),
-                nativeSymbol: "SOL",
-                recipientAddress:
-                  RAYDIUM_CPMM_FEE_ACCOUNTS[cluster].toBase58(),
-                note: `Required by Raydium CPMM ${cluster} AmmConfig[0] during pool initialization (Step 2).`,
-              }
-            : null,
+        protocolPoolFee: null,
         liquidityDeposit:
           input.launchMechanism === "instant_pool"
             ? {
                 amount: input.initialQuoteLiquidity ?? "0.1",
                 symbol: solQuoteSymbol,
-                note: `Initial pool liquidity paired with ${input.initialBaseLiquidityPct}% ${input.symbol} (mints Raydium LP tokens to your wallet).`,
+                note: `Initial pool liquidity paired with ${input.initialBaseLiquidityPct}% ${input.symbol} (mints a noncustodial Meteora Position NFT to your wallet).`,
               }
             : null,
         creatorInitialBuy: hasInitialBuy
@@ -895,7 +887,7 @@ export async function prepareSolanaTokenLaunch(
             ? `${input.initialQuoteLiquidity} ${solQuoteSymbol} + ${input.initialBaseLiquidityPct}% ${input.symbol}`
             : `Bonding Curve -> ${graduationTarget} graduation`,
         initialBuySummary: hasInitialBuy
-          ? `${initialBuyAmount} ${solQuoteSymbol} (separate wallet tx via Raydium CPMM)`
+          ? `${initialBuyAmount} ${solQuoteSymbol} (separate wallet tx via Meteora DAMM v2)`
           : null,
         estimatedInitialBuyTokens,
         graduationTarget,
@@ -904,8 +896,8 @@ export async function prepareSolanaTokenLaunch(
         authorityGuarantee:
           "Platform-enforced: Mint Authority & Freeze Authority permanently revoked on-chain",
         providerLabel:
-          launchProvider === "raydium_cpmm"
-            ? "Raydium CPMM (Instant Pool)"
+          launchProvider === "meteora_damm_v2"
+            ? "Meteora DAMM v2 (Instant Pool)"
             : "Meteora Dynamic Bonding Curve",
       },
     },
@@ -1079,7 +1071,37 @@ export async function confirmSolanaTokenLaunch(
   const authoritiesRevoked =
     mintAuthority === null && freezeAuthority === null;
 
-  if (launch.launchProvider === "raydium_cpmm") {
+  if (launch.launchProvider === "meteora_damm_v2") {
+    const expectedProgram = METEORA_DAMM_V2_PROGRAM_ID.toBase58();
+    if (!accountKeys.includes(expectedProgram)) {
+      return {
+        ok: false,
+        error:
+          "Transaction did not invoke the expected Meteora DAMM v2 program.",
+      };
+    }
+    if (!launch.poolAddress || !accountKeys.includes(launch.poolAddress)) {
+      return {
+        ok: false,
+        error:
+          "Meteora DAMM v2 pool initialization transaction does not reference the expected pool address.",
+      };
+    }
+
+    const poolAccountInfo = await connection
+      .getAccountInfo(new PublicKey(launch.poolAddress), "confirmed")
+      .catch(() => null);
+    if (
+      !poolAccountInfo ||
+      String(poolAccountInfo.owner) !== expectedProgram
+    ) {
+      return {
+        ok: false,
+        error:
+          "On-chain Meteora DAMM v2 pool account is missing or not owned by the expected Meteora DAMM v2 program.",
+      };
+    }
+  } else if (launch.launchProvider === "raydium_cpmm") {
     if (!authoritiesRevoked) {
       return {
         ok: false,

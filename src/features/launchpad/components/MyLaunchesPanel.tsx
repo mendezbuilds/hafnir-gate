@@ -63,7 +63,8 @@ export function resolveLaunchMarketDestination(
   const isGraduatedOrInstant =
     launch.launchStatus === "graduated" ||
     (launch.launchStatus === "confirmed" &&
-      (launch.launchProvider === "raydium_cpmm" ||
+      (launch.launchProvider === "meteora_damm_v2" ||
+        launch.launchProvider === "raydium_cpmm" ||
         launch.launchProvider === "uniswap_v3"));
 
   if (isMainnet && isGraduatedOrInstant) {
@@ -193,9 +194,11 @@ export function MyLaunchesPanel({
                     <p className="mt-0.5 text-[11px] text-[#8fa3ae]">
                       {launch.launchProvider === "uniswap_v3"
                         ? "Uniswap v3 · Instant Pool"
-                        : launch.launchProvider === "raydium_cpmm"
-                          ? "Raydium CPMM · Instant Pool"
-                          : "Meteora DBC · Bonding Curve"}{" "}
+                        : launch.launchProvider === "meteora_damm_v2"
+                          ? "Meteora DAMM v2 · Instant Pool"
+                          : launch.launchProvider === "raydium_cpmm"
+                            ? "Raydium CPMM · Instant Pool"
+                            : "Meteora DBC · Bonding Curve"}{" "}
                       · {launch.network === "robinhood" ? "Robinhood (4663)" : launch.network}
                     </p>
                   </div>

@@ -18,6 +18,7 @@ export type LaunchStatus = (typeof LAUNCH_STATUSES)[number];
 
 export const LAUNCH_PROVIDERS = [
   "meteora_dbc",
+  "meteora_damm_v2",
   "raydium_cpmm",
   "uniswap_v3",
   "hafnir_bonding_v1",
@@ -207,6 +208,7 @@ export interface PreparedLaunchResponse {
   poolAddress: string | null;
   curveAddress: string | null;
   lpMintAddress?: string | null;
+  positionNftMintAddress?: string | null;
   metadataUri: string;
   quoteMintAddress: string;
   quoteSymbol: "SOL" | "USDC" | "ETH";

@@ -95,12 +95,11 @@ import {
   syncSolanaBondingGraduation,
 } from "../launch-service";
 import {
+  findMeteoraDammV2Addresses,
   findMeteoraDbcAddresses,
-  findRaydiumCpmmAddresses,
+  METEORA_DAMM_V2_PROGRAM_ID,
   METEORA_DBC_PROGRAM_ID,
-  RAYDIUM_CPMM_FEE_ACCOUNTS,
   RAYDIUM_CPMM_PROGRAM_IDS,
-  sortTokenMints,
 } from "../solana-instructions";
 
 describe("Solana Launchpad E2E ($1 Fee, Instant Pool, Bonding Curve, Graduation)", () => {
@@ -157,7 +156,7 @@ describe("Solana Launchpad E2E ($1 Fee, Instant Pool, Bonding Curve, Graduation)
     }
   });
 
-  it("prepares Solana Instant Pool (Raydium CPMM) with $1 SOL creation fee transfer", async () => {
+  it("prepares Solana Instant Pool (Meteora DAMM v2) with $1 SOL creation fee transfer and 0 SOL protocol fee", async () => {
     mockDb.insert.mockReturnValue({
       values: vi.fn().mockResolvedValue(undefined),
     });
@@ -190,11 +189,13 @@ describe("Solana Launchpad E2E ($1 Fee, Instant Pool, Bonding Curve, Graduation)
     expect(res.ok).toBe(true);
     if (!res.ok) return;
 
-    expect(res.data.launchProvider).toBe("raydium_cpmm");
+    expect(res.data.launchProvider).toBe("meteora_damm_v2");
     expect(res.data.creationFee?.amountWei).toBe("10000000");
     expect(res.data.creationFee?.treasuryAddress).toBe(
       treasury.publicKey.toBase58(),
     );
+    expect(res.data.positionNftMintAddress).toBeTruthy();
+    expect(res.data.costBreakdown?.protocolPoolFee).toBeNull();
     const tx1 = Transaction.from(
       Buffer.from(res.data.serializedTransactions[0], "base64"),
     );
@@ -503,7 +504,7 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
     }
   });
 
-  it("attaches exactly one HAFNIR creation fee to tx1 only, identifies Raydium 1 SOL fee, LP mint, and cost breakdown", async () => {
+  it("attaches exactly one HAFNIR creation fee to tx1 only, uses Meteora DAMM v2 (0 SOL protocol fee), Position NFT, and cost breakdown", async () => {
     mockDb.insert.mockReturnValue({
       values: vi.fn().mockResolvedValue(undefined),
     });
@@ -516,6 +517,7 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
     expect(res.ok).toBe(true);
     if (!res.ok) return;
 
+    expect(res.data.launchProvider).toBe("meteora_damm_v2");
     expect(res.data.serializedTransactions).toHaveLength(3);
     expect(res.data.creationFee?.treasuryAddress).toBe(
       devnetTreasury.publicKey.toBase58(),
@@ -532,15 +534,34 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
     });
     expect(txHasTreasury).toEqual([true, false, false]);
 
-    // Verify Raydium protocol fee & LP mint
-    expect(res.data.costBreakdown?.protocolPoolFee).toEqual(
-      expect.objectContaining({
-        provider: "Raydium CPMM",
-        nativeAmount: "1.0000",
-        nativeSymbol: "SOL",
-        recipientAddress: RAYDIUM_CPMM_FEE_ACCOUNTS.devnet.toBase58(),
-      }),
+    // Verify tx2 invokes Meteora DAMM v2 initialize_customizable_pool (107 bytes, 19 keys) with positionNft partial signature
+    const tx2 = Transaction.from(
+      Buffer.from(res.data.serializedTransactions[1], "base64"),
     );
+    const dammInitIx = tx2.instructions.find(
+      (ix) =>
+        ix.programId.toBase58() === METEORA_DAMM_V2_PROGRAM_ID.toBase58(),
+    );
+    expect(dammInitIx).toBeDefined();
+    expect(dammInitIx!.data.length).toBe(107);
+    expect(dammInitIx!.keys.length).toBe(19);
+    expect(tx2.signatures.length).toBe(2);
+    expect(tx2.signatures[1].signature).not.toBeNull();
+
+    // Verify tx3 invokes Meteora DAMM v2 swap (24 bytes, 14 keys)
+    const tx3 = Transaction.from(
+      Buffer.from(res.data.serializedTransactions[2], "base64"),
+    );
+    const dammSwapIx = tx3.instructions.find(
+      (ix) =>
+        ix.programId.toBase58() === METEORA_DAMM_V2_PROGRAM_ID.toBase58(),
+    );
+    expect(dammSwapIx).toBeDefined();
+    expect(dammSwapIx!.data.length).toBe(24);
+    expect(dammSwapIx!.keys.length).toBe(14);
+
+    // Verify 0 SOL protocol pool fee & Position NFT mint
+    expect(res.data.costBreakdown?.protocolPoolFee).toBeNull();
     expect(res.data.costBreakdown?.hafnirCreationFee).toEqual(
       expect.objectContaining({
         usd: "1.00",
@@ -551,16 +572,13 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
     expect(res.data.costBreakdown?.creatorInitialBuy?.amount).toBe("0.5");
     expect(res.data.costBreakdown?.estimatedAccountRent.recoverable).toBe(true);
 
-    const sorted = sortTokenMints(
-      new PublicKey(res.data.tokenMintAddress),
-      new PublicKey(SOLANA_WSOL_MINT),
-    );
-    const expectedRaydium = await findRaydiumCpmmAddresses({
-      cluster: "devnet",
-      token0Mint: sorted.token0Mint,
-      token1Mint: sorted.token1Mint,
+    const expectedDamm = await findMeteoraDammV2Addresses({
+      tokenAMint: new PublicKey(res.data.tokenMintAddress),
+      tokenBMint: new PublicKey(SOLANA_WSOL_MINT),
+      positionNftMint: new PublicKey(res.data.positionNftMintAddress!),
     });
-    expect(res.data.lpMintAddress).toBe(expectedRaydium.lpMint.toBase58());
+    expect(res.data.poolAddress).toBe(expectedDamm.pool.toBase58());
+    expect(res.data.positionNftMintAddress).toBeTruthy();
   });
 
   it("rejects confirmation and skips fee ledger when on-chain fee transfer is missing or insufficient, and records Devnet ledger when verified", async () => {
@@ -745,5 +763,129 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
         feeAmountRaw: "10000000",
       }),
     );
+  });
+
+  it("verifies Meteora DAMM v2 pool ownership during confirmSolanaTokenLaunch", async () => {
+    const mintPk = (await Keypair.generate()).publicKey;
+    const poolPk = (await Keypair.generate()).publicKey;
+    const launchRow = {
+      id: "launch_damm_v2_confirm",
+      creatorUserId: "user_1",
+      creatorWallet: creator.publicKey.toBase58(),
+      network: "solana-devnet",
+      launchMechanism: "instant_pool",
+      launchPlatform: "hafnir",
+      launchProvider: "meteora_damm_v2",
+      tokenMintAddress: mintPk.toBase58(),
+      tokenName: "DAMM v2 Token",
+      tokenSymbol: "DAMM2",
+      decimals: 9,
+      metadataUri: "https://hafnir.app/api/launchpad/metadata/launch_damm_v2_confirm",
+      initialSupply: "1000000000",
+      quoteMintAddress: SOLANA_WSOL_MINT,
+      quoteSymbol: "SOL",
+      poolAddress: poolPk.toBase58(),
+      curveAddress: null,
+      creationFeeAmountWei: "10000000",
+      creationFeeEthPriceUsd: "100.00",
+      creationFeeUsdAmount: "1.00",
+      creationFeeRecipient: devnetTreasury.publicKey.toBase58(),
+      launchStatus: "awaiting_signature",
+    };
+
+    mockDb.select.mockReturnValue({
+      from: () => ({
+        where: () => ({
+          limit: async () => [launchRow],
+        }),
+      }),
+    });
+
+    const poolKeys = [
+      creator.publicKey,
+      mintPk,
+      poolPk,
+      METEORA_DAMM_V2_PROGRAM_ID,
+    ];
+    const setupKeys = [creator.publicKey, devnetTreasury.publicKey, mintPk];
+    mockGetTransaction
+      .mockResolvedValueOnce({
+        blockTime: Math.floor(Date.now() / 1000),
+        meta: {
+          err: null,
+          preBalances: [2 * LAMPORTS_PER_SOL, 0, 0, 0],
+          postBalances: [1985_000_000, 0, 0, 0],
+        },
+        transaction: {
+          message: {
+            header: { numRequiredSignatures: 1 },
+            isAccountSigner: (i: number) => i === 0,
+            getAccountKeys: () => ({
+              length: poolKeys.length,
+              get: (i: number) => poolKeys[i],
+            }),
+          },
+        },
+      })
+      .mockResolvedValueOnce({
+        blockTime: Math.floor(Date.now() / 1000),
+        meta: {
+          err: null,
+          preBalances: [2 * LAMPORTS_PER_SOL, 0, 0],
+          postBalances: [2 * LAMPORTS_PER_SOL - 10_010_000, 10_000_000, 0],
+        },
+        transaction: {
+          message: {
+            header: { numRequiredSignatures: 1 },
+            isAccountSigner: (i: number) => i === 0,
+            getAccountKeys: () => ({
+              length: setupKeys.length,
+              get: (i: number) => setupKeys[i],
+            }),
+          },
+        },
+      });
+    mockGetParsedAccountInfo.mockResolvedValue({
+      value: {
+        data: { parsed: { info: { mintAuthority: null, freezeAuthority: null } } },
+      },
+    });
+    mockGetAccountInfo.mockResolvedValue({
+      owner: METEORA_DAMM_V2_PROGRAM_ID,
+      data: Buffer.alloc(1112),
+    });
+    mockDb.insert.mockReturnValue({
+      values: vi.fn().mockReturnValue({
+        onConflictDoNothing: vi.fn().mockResolvedValue(undefined),
+      }),
+    });
+    mockDb.update.mockReturnValue({
+      set: () => ({
+        where: () => ({
+          returning: async () => [
+            {
+              ...launchRow,
+              launchStatus: "confirmed",
+              txSignature: "6".repeat(88),
+              setupTxSignature: "7".repeat(88),
+              confirmedAt: new Date(),
+              createdAt: new Date(),
+              updatedAt: new Date(),
+            },
+          ],
+        }),
+      }),
+    });
+
+    const conf = await confirmSolanaTokenLaunch("user_1", {
+      launchId: launchRow.id,
+      txSignature: "6".repeat(88),
+      setupTxSignature: "7".repeat(88),
+    });
+    expect(conf.ok).toBe(true);
+    if (conf.ok) {
+      expect(conf.data.launchProvider).toBe("meteora_damm_v2");
+      expect(conf.data.poolAddress).toBe(poolPk.toBase58());
+    }
   });
 });
