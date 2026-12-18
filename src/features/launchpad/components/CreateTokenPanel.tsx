@@ -37,6 +37,12 @@ import {
   type PreparedLaunchResponse,
   type SolanaLaunchStepKind,
 } from "@/lib/services/launchpad/types";
+import {
+  classifyLaunchOutcomeError,
+  LaunchOutcomeNotification,
+  type LaunchAlertDetails,
+  type LaunchSuccessDetails,
+} from "./LaunchOutcomeNotification";
 
 interface CreateTokenPanelProps {
   onLaunchConfirmed: (launch: NativeLaunchRecord) => void;
@@ -117,6 +123,27 @@ function resolveSolanaStepKind(
   return "pool_init";
 }
 
+async function fetchWithTimeout(
+  input: RequestInfo | URL,
+  init?: RequestInit,
+  timeoutMs = 20_000,
+): Promise<Response> {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    return await fetch(input, { ...init, signal: controller.signal });
+  } catch (err) {
+    if (err instanceof Error && err.name === "AbortError") {
+      throw new Error(
+        `Request timed out after ${Math.round(timeoutMs / 1000)}s. On-chain transactions may still be confirming — reconcile before retrying.`,
+      );
+    }
+    throw err;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
 async function parseJsonResponse(
   res: Response,
   fallbackLabel: string,
@@ -187,7 +214,11 @@ export function CreateTokenPanel({
 
   const [phase, setPhase] = useState<StepPhase>("configure");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
-  const [errorMessage, setErrorMessage] = useState<string | null>(null);
+  const [outcomeAlert, setOutcomeAlert] = useState<LaunchAlertDetails | null>(
+    null,
+  );
+  const [launchSuccess, setLaunchSuccess] =
+    useState<LaunchSuccessDetails | null>(null);
   const [isBusy, setIsBusy] = useState(false);
   const inFlightRef = useRef(false);
   const [launchIntentKey, setLaunchIntentKey] = useState<string>(() => {
@@ -242,6 +273,15 @@ export function CreateTokenPanel({
         if (!match || cancelled) return;
         if (match.launchStatus === "confirmed") {
           setConfirmedLaunch(match);
+          setLaunchSuccess({
+            variant: "recovered",
+            launch: match,
+            previouslyCompletedSteps: [
+              "Step 1: Setup & $1 Fee",
+              "Step 2: Pool Initialization",
+            ],
+            recoveredSteps: [],
+          });
           setPhase("done");
           writeStoredLaunchIntent(null);
         } else if (
@@ -249,9 +289,19 @@ export function CreateTokenPanel({
           match.feeStatus === "recovery_required"
         ) {
           setLaunchIntentKey(stored.launchIntentKey);
-          setErrorMessage(
-            `Recovered launch ${match.tokenSymbol} (${match.id}): $1 creation fee is already paid on-chain. Review and resume deployment without paying the fee again.`,
-          );
+          setOutcomeAlert({
+            id: `warn:${match.id}:recovered_fee_paid`,
+            severity: "warning",
+            title: "Recovered Existing Launch",
+            message: `Recovered launch ${match.tokenSymbol} (${match.id}): $1 creation fee is already paid on-chain. Review and resume deployment without paying the fee again.`,
+            affectedStep: "Step 2: Pool Initialization",
+            safety: {
+              token: "safe",
+              fee: "safe",
+              pool: match.poolAddress ? "unknown" : "not_started",
+              liquidity: "not_started",
+            },
+          });
         }
       } catch {
         // Non-fatal recovery check
@@ -288,7 +338,8 @@ export function CreateTokenPanel({
 
   function handleSelectNetwork(next: "solana-devnet" | "solana" | "robinhood") {
     setNetwork(next);
-    setErrorMessage(null);
+    setOutcomeAlert(null);
+    setLaunchSuccess(null);
     if (next === "robinhood") {
       setInitialQuoteLiquidity("0.02");
     } else {
@@ -392,7 +443,8 @@ export function CreateTokenPanel({
   async function handlePrepare(e: React.FormEvent) {
     e.preventDefault();
     if (inFlightRef.current || isBusy) return;
-    setErrorMessage(null);
+    setOutcomeAlert(null);
+    setLaunchSuccess(null);
 
     if (!walletConnected || !walletAddress) {
       openWalletModal({ mode: "link" });
@@ -409,9 +461,13 @@ export function CreateTokenPanel({
       setStatusMessage(null);
     } catch (err) {
       console.error("[Launchpad][prepare]", err);
-      setErrorMessage(
-        err instanceof Error ? err.message : "Failed to prepare launch",
-      );
+      setOutcomeAlert({
+        id: `err:prepare:${Date.now()}`,
+        severity: "error",
+        title: "Launch Preparation Failed",
+        message:
+          err instanceof Error ? err.message : "Failed to prepare launch",
+      });
       setStatusMessage(null);
     } finally {
       inFlightRef.current = false;
@@ -422,20 +478,29 @@ export function CreateTokenPanel({
   async function handleSignAndSubmit() {
     if (inFlightRef.current || isBusy) return;
     if (!prepared) {
-      setErrorMessage("Prepare a launch transaction before signing.");
+      setOutcomeAlert({
+        id: "warn:no_prepared",
+        severity: "warning",
+        title: "Launch Not Prepared",
+        message: "Prepare a launch transaction before signing.",
+      });
       return;
     }
     if (!walletConnected || !walletAddress) {
-      setErrorMessage(
-        isEvm
-          ? "Connect your EVM wallet before signing and launching."
-          : "Connect your Phantom or Solflare wallet before signing and launching.",
+      setOutcomeAlert(
+        classifyLaunchOutcomeError({
+          launchId: prepared.launchId,
+          error: new Error("Wallet is not connected"),
+          affectedStep: "Wallet Connection",
+          walletConnected: false,
+        }),
       );
       openWalletModal({ mode: "link" });
       return;
     }
     inFlightRef.current = true;
-    setErrorMessage(null);
+    setOutcomeAlert(null);
+    setLaunchSuccess(null);
     setIsBusy(true);
     setPhase("signing");
 
@@ -443,6 +508,8 @@ export function CreateTokenPanel({
     let signaturesSubmittedCount = Object.keys(
       completedSignaturesRef.current,
     ).length;
+    let currentStepLabel = "Launch Execution";
+    let currentTxSubmitted = false;
 
     try {
       if (
@@ -592,6 +659,8 @@ export function CreateTokenPanel({
           }
 
           setStatusMessage(`Awaiting wallet signature: ${label}...`);
+          currentStepLabel = label;
+          currentTxSubmitted = false;
 
           const rawBytes = base64ToUint8Array(
             activePrepared.serializedTransactions[i],
@@ -651,6 +720,7 @@ export function CreateTokenPanel({
           }
 
           setStatusMessage(`Confirming on-chain (${sig.slice(0, 10)}...)...`);
+          currentTxSubmitted = true;
           const confResult = await connection.confirmTransaction(
             {
               signature: sig,
@@ -718,12 +788,17 @@ export function CreateTokenPanel({
         creationFeeTxHash,
       });
 
+      currentStepLabel = "Launch Confirmation";
       const attemptConfirm = async (): Promise<NativeLaunchRecord> => {
-        const confirmRes = await fetch("/api/launchpad/confirm", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: confirmBody,
-        });
+        const confirmRes = await fetchWithTimeout(
+          "/api/launchpad/confirm",
+          {
+            method: "POST",
+            headers: { "Content-Type": "application/json" },
+            body: confirmBody,
+          },
+          20_000,
+        );
         const confirmPayload = await parseJsonResponse(
           confirmRes,
           "Launch confirmation",
@@ -746,9 +821,11 @@ export function CreateTokenPanel({
           launch = await attemptConfirm();
         } catch (secondConfirmErr) {
           // Check if the launch was already confirmed in DB despite HTTP timeout / parse failure
-          const listRes = await fetch("/api/launchpad/my-launches").catch(
-            () => null,
-          );
+          const listRes = await fetchWithTimeout(
+            "/api/launchpad/my-launches",
+            undefined,
+            12_000,
+          ).catch(() => null);
           if (listRes && listRes.ok) {
             const listData = await parseJsonResponse(
               listRes,
@@ -774,20 +851,49 @@ export function CreateTokenPanel({
       setConfirmedLaunch(launch);
       setPhase("done");
       setStatusMessage(null);
+      setOutcomeAlert(null);
       writeStoredLaunchIntent(null);
+      inFlightRef.current = false;
+      setIsBusy(false);
+
+      setLaunchSuccess({
+        variant: activePrepared.resumedFromFeePaid ? "recovered" : "created",
+        launch,
+        previouslyCompletedSteps: activePrepared.resumedFromFeePaid
+          ? ["Step 1: Token Setup & $1 Fee"]
+          : undefined,
+        recoveredSteps: activePrepared.resumedFromFeePaid
+          ? (activePrepared.transactionLabels ?? ["Pool Initialization"])
+          : undefined,
+      });
 
       try {
-        await queryClient.invalidateQueries({ queryKey: ["my-launches"] });
-        await queryClient.invalidateQueries({
-          queryKey: ["launchpad-discovery"],
-        });
         onLaunchConfirmed(launch);
-      } catch (refreshErr) {
+      } catch (cbErr) {
+        console.warn("[Launchpad][confirm:onLaunchConfirmed_nonfatal]", cbErr);
+      }
+
+      // Refresh history & discovery in the background without blocking success or loading state
+      void Promise.all([
+        queryClient.invalidateQueries({ queryKey: ["my-launches"] }),
+        queryClient.invalidateQueries({
+          queryKey: ["launchpad-discovery"],
+        }),
+      ]).catch((refreshErr) => {
         console.error(
           "[Launchpad][confirm:post_success_refresh_nonfatal]",
           refreshErr,
         );
-      }
+        setLaunchSuccess((prev) =>
+          prev
+            ? {
+                ...prev,
+                secondaryNotice:
+                  "Launch confirmed on-chain, but refreshing launch history failed. Your token and pool are safe.",
+              }
+            : prev,
+        );
+      });
     } catch (err) {
       console.error("[Launchpad][handleSignAndSubmit]", err);
       const rawMsg =
@@ -811,11 +917,47 @@ export function CreateTokenPanel({
           }),
         }).catch(() => {});
       }
-      setErrorMessage(
-        isExpired
-          ? "Transaction expired before confirmation (blockhash not found / expired). Click Sign & Launch to prepare a fresh blockhash and retry."
-          : rawMsg,
-      );
+      const classified = classifyLaunchOutcomeError({
+        launchId: activePrepared.launchId,
+        error: isExpired
+          ? new Error(
+              "Transaction expired before confirmation (blockhash not found / expired). Click Sign & Launch to prepare a fresh blockhash and retry.",
+            )
+          : err,
+        affectedStep: currentStepLabel,
+        txSubmitted: currentTxSubmitted,
+        setupConfirmed:
+          Boolean(completedSignaturesRef.current.setup) ||
+          Boolean(activePrepared.resumedFromFeePaid),
+        poolConfirmed: Boolean(completedSignaturesRef.current.pool_init),
+        liquidityConfigured: Number(initialQuoteLiquidity || 0) > 0,
+        walletConnected,
+      });
+      setOutcomeAlert({
+        ...classified,
+        actions: [
+          ...(classified.id.includes("wallet_disconnected")
+            ? [
+                {
+                  id: "reconnect" as const,
+                  label: "Reconnect Wallet",
+                  onClick: () => openWalletModal({ mode: "link" }),
+                },
+              ]
+            : [
+                {
+                  id: "retry" as const,
+                  label: "Retry Step",
+                  onClick: () => void handleSignAndSubmit(),
+                },
+              ]),
+          {
+            id: "dismiss" as const,
+            label: "Dismiss",
+            onClick: () => setOutcomeAlert(null),
+          },
+        ],
+      });
       setPhase("review");
       setStatusMessage(null);
     } finally {
@@ -828,7 +970,8 @@ export function CreateTokenPanel({
     setPhase("configure");
     setPrepared(null);
     setConfirmedLaunch(null);
-    setErrorMessage(null);
+    setOutcomeAlert(null);
+    setLaunchSuccess(null);
     setStatusMessage(null);
     completedSignaturesRef.current = {};
     preparedAtRef.current = 0;
@@ -920,12 +1063,12 @@ export function CreateTokenPanel({
           </div>
         </div>
 
-        {errorMessage ? (
-          <div className="flex items-start gap-2 rounded-xl border border-rose-500/30 bg-rose-500/10 px-3.5 py-2.5 text-xs text-rose-200">
-            <AlertCircle className="mt-0.5 h-4 w-4 shrink-0 text-rose-400" />
-            <span>{errorMessage}</span>
-          </div>
-        ) : null}
+        <LaunchOutcomeNotification
+          success={launchSuccess}
+          alert={outcomeAlert}
+          onDismissSuccess={() => setLaunchSuccess(null)}
+          onDismissAlert={() => setOutcomeAlert(null)}
+        />
 
         {statusMessage ? (
           <div className="flex items-center gap-2 rounded-xl border border-[#19e6a2]/30 bg-[#19e6a2]/10 px-3.5 py-2.5 text-xs text-[#84fbe0]">
