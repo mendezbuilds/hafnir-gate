@@ -118,7 +118,7 @@ function resolveSolanaStepKind(
 ): SolanaLaunchStepKind {
   const explicit = prepared.transactionStepKinds?.[index];
   if (explicit) return explicit;
-  if (/Initial Buy/i.test(label)) return "initial_buy";
+  if (/Initial Buy|Creator Buy/i.test(label)) return "initial_buy";
   if (/Step 1|Create SPL Token/i.test(label)) return "setup";
   return "pool_init";
 }
@@ -210,6 +210,7 @@ export function CreateTokenPanel({
     activeNetwork === "robinhood" ? "0.02" : "0.25",
   );
   const [initialBuyAmount, setInitialBuyAmount] = useState("");
+  const [dbcCreatorBuyEnabled, setDbcCreatorBuyEnabled] = useState(false);
   const [slippageBps, setSlippageBps] = useState<number>(500);
 
   const [phase, setPhase] = useState<StepPhase>("configure");
@@ -409,7 +410,7 @@ export function CreateTokenPanel({
             : undefined,
         initialBaseLiquidityPct: platformPoolPct,
         initialBuyAmount:
-          !isEvm && launchMechanism === "bonding_curve"
+          !isEvm && launchMechanism === "bonding_curve" && !dbcCreatorBuyEnabled
             ? undefined
             : initialBuyAmount,
         slippageBps,
@@ -600,10 +601,15 @@ export function CreateTokenPanel({
           if (existingStepSig) {
             if (
               stepKind === "pool_init" &&
-              activePrepared.launchProvider === "meteora_damm_v2" &&
+              (activePrepared.launchProvider === "meteora_damm_v2" ||
+                activePrepared.launchProvider === "meteora_dbc") &&
               activePrepared.poolAddress &&
               typeof connection.getAccountInfo === "function"
             ) {
+              const expectedPoolOwner =
+                activePrepared.launchProvider === "meteora_damm_v2"
+                  ? "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG"
+                  : "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN";
               const poolCheck = await connection
                 .getAccountInfo(
                   new PublicKey(activePrepared.poolAddress),
@@ -612,8 +618,7 @@ export function CreateTokenPanel({
                 .catch(() => null);
               if (
                 poolCheck &&
-                String(poolCheck.owner) ===
-                  "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG"
+                String(poolCheck.owner) === expectedPoolOwner
               ) {
                 signatures.push(existingStepSig);
                 continue;
@@ -625,19 +630,27 @@ export function CreateTokenPanel({
             }
           }
 
-          // Before submitting Step 3 (Initial Buy) on Meteora DAMM v2, wait for the
-          // newly initialized pool account to be visible & owned by cp_amm on this RPC node
+          // Before submitting Creator Buy (initial_buy), wait for the newly initialized
+          // pool/curve account to be visible & owned by the Meteora program on this RPC node
           // to prevent Anchor 3007 (AccountOwnedByWrongProgram) during preflight simulation.
           if (
-            activePrepared.launchProvider === "meteora_damm_v2" &&
+            (activePrepared.launchProvider === "meteora_damm_v2" ||
+              activePrepared.launchProvider === "meteora_dbc") &&
             activePrepared.poolAddress &&
             stepKind === "initial_buy" &&
             typeof connection.getAccountInfo === "function"
           ) {
+            const expectedOwner =
+              activePrepared.launchProvider === "meteora_damm_v2"
+                ? "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG"
+                : "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN";
+            const providerTitle =
+              activePrepared.launchProvider === "meteora_damm_v2"
+                ? "Meteora DAMM v2 pool"
+                : "Meteora DBC curve";
             setStatusMessage(
-              "Verifying Meteora DAMM v2 pool state before initial buy...",
+              `Verifying ${providerTitle} state before creator buy...`,
             );
-            const expectedOwner = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG";
             const poolPk = new PublicKey(activePrepared.poolAddress);
             let actualOwner = "uninitialized";
             let poolReady = false;
@@ -752,7 +765,9 @@ export function CreateTokenPanel({
             });
           }
           if (
-            stepKind === "setup" &&
+            (stepKind === "setup" ||
+              (activePrepared.launchProvider === "meteora_dbc" &&
+                stepKind === "pool_init")) &&
             activePrepared.serializedTransactions.length >= 2 &&
             !activePrepared.resumedFromFeePaid
           ) {
@@ -1489,6 +1504,7 @@ export function CreateTokenPanel({
                     onClick={() => {
                       setLaunchMechanism("bonding_curve");
                       if (!isEvm) {
+                        setDbcCreatorBuyEnabled(false);
                         setInitialBuyAmount("");
                       }
                     }}
@@ -1647,8 +1663,8 @@ export function CreateTokenPanel({
               ) : null}
             </div>
 
-            {/* Clearly Separated Optional Creator Initial Buy (not shown for Solana DBC) */}
-            {(isEvm || launchMechanism === "instant_pool") && (
+            {/* Clearly Separated Optional Creator Buy */}
+            {isEvm || launchMechanism === "instant_pool" ? (
               <div className="flex flex-col gap-2 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5">
                 <div className="flex items-center justify-between gap-2">
                   <label className="text-[11px] font-semibold text-[#f4f8fa]">
@@ -1683,6 +1699,39 @@ export function CreateTokenPanel({
                   {isEvm
                     ? "Routed through the HAFNIR Fee Router with non-zero slippage protection immediately after pool creation."
                     : "Purchases tokens for your wallet as a separate swap immediately after pool creation."}
+                </p>
+              </div>
+            ) : (
+              <div className="flex flex-col gap-2 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="flex items-center gap-2 text-[11px] font-semibold text-[#f4f8fa] cursor-pointer">
+                    <input
+                      type="checkbox"
+                      checked={dbcCreatorBuyEnabled}
+                      onChange={(e) => {
+                        const checked = e.target.checked;
+                        setDbcCreatorBuyEnabled(checked);
+                        if (!checked) {
+                          setInitialBuyAmount("");
+                        }
+                      }}
+                      className="h-3.5 w-3.5 accent-[#19e6a2] rounded cursor-pointer"
+                    />
+                    Optional Creator Buy ({quoteSymbol})
+                  </label>
+                  <span className="text-[10px] text-[#7f94a0]">
+                    Separate swap · not initial liquidity
+                  </span>
+                </div>
+                {dbcCreatorBuyEnabled && (
+                  <Input
+                    value={initialBuyAmount}
+                    onChange={(e) => setInitialBuyAmount(e.target.value)}
+                    placeholder={`0.0 ${quoteSymbol} (optional)`}
+                  />
+                )}
+                <p className="text-[11px] text-[#7f94a0]">
+                  Optional: buy tokens into your wallet in a separate swap transaction immediately after the Meteora DBC curve is initialized.
                 </p>
               </div>
             )}

@@ -602,6 +602,80 @@ export async function createMeteoraDbcInitializeVirtualPoolInstruction(params: {
   };
 }
 
+/**
+ * Builds a Meteora Dynamic Bonding Curve `swap` instruction matching the
+ * on-chain Anchor IDL (`dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN`).
+ */
+export async function createMeteoraDbcSwapInstruction(params: {
+  config: PublicKey;
+  baseMint: PublicKey;
+  quoteMint: PublicKey;
+  inputMint: PublicKey;
+  outputMint: PublicKey;
+  payer: PublicKey;
+  amountIn: bigint;
+  minimumAmountOut: bigint;
+}): Promise<TransactionInstruction> {
+  const isQuoteToBase =
+    params.inputMint.toBase58() === params.quoteMint.toBase58() &&
+    params.outputMint.toBase58() === params.baseMint.toBase58();
+  const isBaseToQuote =
+    params.inputMint.toBase58() === params.baseMint.toBase58() &&
+    params.outputMint.toBase58() === params.quoteMint.toBase58();
+
+  if (!isQuoteToBase && !isBaseToQuote) {
+    throw new Error(
+      "Invalid Meteora DBC swap mints: inputMint and outputMint must be distinct pool mints (baseMint and quoteMint).",
+    );
+  }
+
+  const addrs = await findMeteoraDbcAddresses({
+    config: params.config,
+    baseMint: params.baseMint,
+    quoteMint: params.quoteMint,
+  });
+
+  const inputTokenAccount = await findAssociatedTokenAddress(
+    params.payer,
+    params.inputMint,
+    SPL_TOKEN_PROGRAM_ID,
+  );
+  const outputTokenAccount = await findAssociatedTokenAddress(
+    params.payer,
+    params.outputMint,
+    SPL_TOKEN_PROGRAM_ID,
+  );
+
+  const data = Buffer.concat([
+    anchorDiscriminator("swap"),
+    encodeU64LE(params.amountIn),
+    encodeU64LE(params.minimumAmountOut),
+  ]);
+
+  return new TransactionInstruction({
+    programId: METEORA_DBC_PROGRAM_ID,
+    keys: [
+      { pubkey: METEORA_DBC_POOL_AUTHORITY, isSigner: false, isWritable: false },
+      { pubkey: params.config, isSigner: false, isWritable: false },
+      { pubkey: addrs.pool, isSigner: false, isWritable: true },
+      { pubkey: inputTokenAccount, isSigner: false, isWritable: true },
+      { pubkey: outputTokenAccount, isSigner: false, isWritable: true },
+      { pubkey: addrs.baseVault, isSigner: false, isWritable: true },
+      { pubkey: addrs.quoteVault, isSigner: false, isWritable: true },
+      { pubkey: params.baseMint, isSigner: false, isWritable: false },
+      { pubkey: params.quoteMint, isSigner: false, isWritable: false },
+      { pubkey: params.payer, isSigner: true, isWritable: false },
+      { pubkey: SPL_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: SPL_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      // Optional referral_token_account omitted using programId
+      { pubkey: METEORA_DBC_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: addrs.eventAuthority, isSigner: false, isWritable: false },
+      { pubkey: METEORA_DBC_PROGRAM_ID, isSigner: false, isWritable: false },
+    ],
+    data,
+  });
+}
+
 // ---------------------------------------------------------------------------
 // Meteora DAMM v2 (cp_amm) Instruction & PDA Builders
 // ---------------------------------------------------------------------------

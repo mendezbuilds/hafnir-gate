@@ -41,6 +41,7 @@ import {
   createMeteoraDammV2InitializeCustomizablePoolInstruction,
   createMeteoraDammV2SwapInstruction,
   createMeteoraDbcInitializeVirtualPoolInstruction,
+  createMeteoraDbcSwapInstruction,
   createMintToInstruction,
   createRevokeAuthorityInstruction,
   createSyncNativeInstruction,
@@ -445,13 +446,6 @@ export async function prepareSolanaTokenLaunch(
   const initialBuyAmount = input.initialBuyAmount?.trim() || "";
   const hasInitialBuy =
     Boolean(initialBuyAmount) && Number(initialBuyAmount) > 0;
-  if (hasInitialBuy && launchProvider === "meteora_dbc") {
-    return {
-      ok: false,
-      error:
-        "Creator initial buy on Meteora DBC bonding curve is not yet supported without an atomic swap instruction. Leave Initial Buy blank or use Instant Pool (Meteora DAMM v2).",
-    };
-  }
 
   const totalSupplyUnits = decimalStringToBaseUnits(
     input.initialSupply,
@@ -514,12 +508,20 @@ export async function prepareSolanaTokenLaunch(
         existingLaunch.feeStatus === "recovery_required" ||
         Boolean(existingLaunch.creationFeeTxHash)),
   );
+  const existingInitialBuyPaid = Boolean(
+    existingLaunch?.initialBuyTxSignature,
+  );
+
+  // Resolve $1.00 HAFNIR creation fee recipient synchronously before RPC/feed calls
+  const solTreasuryCfg = resolveSolanaLaunchTreasuryAddress(cluster);
+  if (!solTreasuryCfg.ok) return solTreasuryCfg;
 
   const launchId = existingLaunch?.id ?? `launch_${randomUUID()}`;
   const mintKeypair = await Keypair.generate();
-  const mintPubkey = existingFeePaid && existingLaunch
-    ? new PublicKey(existingLaunch.tokenMintAddress)
-    : mintKeypair.publicKey;
+  const mintPubkey =
+    existingFeePaid && existingLaunch
+      ? new PublicKey(existingLaunch.tokenMintAddress)
+      : mintKeypair.publicKey;
   const cleanOrigin = appOrigin.replace(/\/$/, "");
   const metadataUri =
     existingLaunch?.metadataUri ??
@@ -527,35 +529,45 @@ export async function prepareSolanaTokenLaunch(
 
   const connection = new Connection(getSolanaLaunchRpcUrl(cluster), "confirmed");
 
-  if (dbcConfigPubkey) {
-    const configCheck = await verifyMeteoraDbcConfigOnChain(
-      connection,
-      dbcConfigPubkey,
-      cluster,
-      quoteMintPubkey,
-    );
-    if (!configCheck.ok) {
-      return configCheck;
-    }
-  }
-
-  let recentBlockhash: { blockhash: string; lastValidBlockHeight: bigint };
-  let mintRentLamports: number;
-  try {
-    const [bh, rent] = await Promise.all([
+  const [configCheck, rpcMeta, solFeeQuoteRes] = await Promise.all([
+    dbcConfigPubkey
+      ? verifyMeteoraDbcConfigOnChain(
+          connection,
+          dbcConfigPubkey,
+          cluster,
+          quoteMintPubkey,
+        )
+      : Promise.resolve({ ok: true } as const),
+    Promise.all([
       connection.getLatestBlockhash("confirmed"),
       connection.getMinimumBalanceForRentExemption(MINT_ACCOUNT_SIZE),
-    ]);
-    recentBlockhash = bh;
-    mintRentLamports = Number(rent);
-  } catch (err) {
-    return {
-      ok: false,
-      error: `Failed to connect to Solana ${cluster} RPC: ${
-        err instanceof Error ? err.message : "Unknown RPC error"
-      }`,
-    };
+    ])
+      .then(([bh, rent]) => ({
+        ok: true as const,
+        blockhash: bh,
+        mintRentLamports: Number(rent),
+      }))
+      .catch((err) => ({
+        ok: false as const,
+        error: `Failed to connect to Solana ${cluster} RPC: ${
+          err instanceof Error ? err.message : "Unknown RPC error"
+        }`,
+      })),
+    computeOneUsdInSolLamports(),
+  ]);
+
+  if (!configCheck.ok) {
+    return configCheck;
   }
+  if (!rpcMeta.ok) {
+    return rpcMeta;
+  }
+  if (!solFeeQuoteRes.ok) {
+    return solFeeQuoteRes;
+  }
+
+  const recentBlockhash = rpcMeta.blockhash;
+  const mintRentLamports = rpcMeta.mintRentLamports;
 
   const serializedTransactions: string[] = [];
   const transactionLabels: string[] = [];
@@ -571,13 +583,6 @@ export async function prepareSolanaTokenLaunch(
       ? PLATFORM_GRADUATION_TARGETS[solQuoteSymbol]
       : null;
 
-  // Resolve $1.00 HAFNIR creation fee in SOL (fail closed on both mainnet and devnet)
-  const solTreasuryCfg = resolveSolanaLaunchTreasuryAddress(cluster);
-  if (!solTreasuryCfg.ok) return solTreasuryCfg;
-
-  const solFeeQuoteRes = await computeOneUsdInSolLamports();
-  if (!solFeeQuoteRes.ok) return solFeeQuoteRes;
-
   const creationFeeLamports = solFeeQuoteRes.data.feeLamports;
   if (creationFeeLamports <= BigInt(0)) {
     return {
@@ -585,6 +590,8 @@ export async function prepareSolanaTokenLaunch(
       error: "Calculated $1.00 creation fee in SOL must be greater than 0.",
     };
   }
+
+  const quoteDecimals = solQuoteSymbol === "SOL" ? 9 : 6;
 
   if (launchProvider === "meteora_damm_v2") {
     if (!existingFeePaid) {
@@ -668,7 +675,6 @@ export async function prepareSolanaTokenLaunch(
     const basePoolUnits =
       (totalSupplyUnits * BigInt(Math.round(input.initialBaseLiquidityPct))) /
       BigInt(100);
-    const quoteDecimals = solQuoteSymbol === "SOL" ? 9 : 6;
     const quoteUnits = decimalStringToBaseUnits(
       input.initialQuoteLiquidity ?? "0.1",
       quoteDecimals,
@@ -746,7 +752,7 @@ export async function prepareSolanaTokenLaunch(
       transactionStepKinds.push("pool_init");
     }
 
-    if (hasInitialBuy) {
+    if (hasInitialBuy && !existingInitialBuyPaid) {
       const buyUnits = decimalStringToBaseUnits(
         initialBuyAmount,
         quoteDecimals,
@@ -819,44 +825,126 @@ export async function prepareSolanaTokenLaunch(
     }
   } else {
     // Meteora Dynamic Bonding Curve
-    const tx1 = new Transaction({
-      feePayer: creatorPubkey,
-      blockhash: recentBlockhash.blockhash as never,
-      lastValidBlockHeight: recentBlockhash.lastValidBlockHeight,
-    });
-
-    const dbc = await createMeteoraDbcInitializeVirtualPoolInstruction({
+    const dbcAddrs = await findMeteoraDbcAddresses({
       config: dbcConfigPubkey!,
-      creator: creatorPubkey,
       baseMint: mintPubkey,
       quoteMint: quoteMintPubkey,
-      payer: creatorPubkey,
-      name: input.name,
-      symbol: input.symbol,
-      uri: metadataUri,
     });
+    curveAddress = existingLaunch?.curveAddress ?? dbcAddrs.pool.toBase58();
+    poolAddress = existingLaunch?.poolAddress ?? dbcAddrs.pool.toBase58();
 
-    if (solTreasuryCfg.ok && creationFeeLamports > BigInt(0)) {
-      tx1.add(
-        SystemProgram.transfer({
-          fromPubkey: creatorPubkey,
-          toPubkey: solTreasuryCfg.pubkey,
-          lamports: creationFeeLamports,
+    if (!existingFeePaid) {
+      const tx1 = new Transaction({
+        feePayer: creatorPubkey,
+        blockhash: recentBlockhash.blockhash as never,
+        lastValidBlockHeight: recentBlockhash.lastValidBlockHeight,
+      });
+
+      const dbc = await createMeteoraDbcInitializeVirtualPoolInstruction({
+        config: dbcConfigPubkey!,
+        creator: creatorPubkey,
+        baseMint: mintPubkey,
+        quoteMint: quoteMintPubkey,
+        payer: creatorPubkey,
+        name: input.name,
+        symbol: input.symbol,
+        uri: metadataUri,
+      });
+
+      if (solTreasuryCfg.ok && creationFeeLamports > BigInt(0)) {
+        tx1.add(
+          SystemProgram.transfer({
+            fromPubkey: creatorPubkey,
+            toPubkey: solTreasuryCfg.pubkey,
+            lamports: creationFeeLamports,
+          }),
+        );
+      }
+      tx1.add(dbc.instruction);
+      await tx1.partialSign(mintKeypair);
+      curveAddress = dbc.pool.toBase58();
+      poolAddress = dbc.pool.toBase58();
+
+      const rawTx1 = await tx1.serialize({
+        requireAllSignatures: false,
+        verifySignatures: false,
+      });
+      serializedTransactions.push(Buffer.from(rawTx1).toString("base64"));
+      transactionLabels.push(
+        hasInitialBuy && !existingInitialBuyPaid
+          ? "Step 1: Launch Meteora Dynamic Bonding Curve"
+          : "Launch Meteora Dynamic Bonding Curve",
+      );
+      transactionStepKinds.push("pool_init");
+    }
+
+    if (hasInitialBuy && !existingInitialBuyPaid) {
+      const buyUnits = decimalStringToBaseUnits(
+        initialBuyAmount,
+        quoteDecimals,
+      );
+      const tx2 = new Transaction({
+        feePayer: creatorPubkey,
+        blockhash: recentBlockhash.blockhash as never,
+        lastValidBlockHeight: recentBlockhash.lastValidBlockHeight,
+      });
+
+      if (solQuoteSymbol === "SOL") {
+        const creatorWsolAta = await findAssociatedTokenAddress(
+          creatorPubkey,
+          quoteMintPubkey,
+        );
+        tx2.add(
+          createAssociatedTokenAccountIdempotentInstruction({
+            payer: creatorPubkey,
+            ata: creatorWsolAta,
+            owner: creatorPubkey,
+            mint: quoteMintPubkey,
+          }),
+          SystemProgram.transfer({
+            fromPubkey: creatorPubkey,
+            toPubkey: creatorWsolAta,
+            lamports: buyUnits,
+          }),
+          createSyncNativeInstruction(creatorWsolAta),
+        );
+      }
+
+      const creatorOutputAta = await findAssociatedTokenAddress(
+        creatorPubkey,
+        mintPubkey,
+      );
+      tx2.add(
+        createAssociatedTokenAccountIdempotentInstruction({
+          payer: creatorPubkey,
+          ata: creatorOutputAta,
+          owner: creatorPubkey,
+          mint: mintPubkey,
+        }),
+        await createMeteoraDbcSwapInstruction({
+          config: dbcConfigPubkey!,
+          baseMint: mintPubkey,
+          quoteMint: quoteMintPubkey,
+          inputMint: quoteMintPubkey,
+          outputMint: mintPubkey,
+          payer: creatorPubkey,
+          amountIn: buyUnits,
+          minimumAmountOut: BigInt(1),
         }),
       );
-    }
-    tx1.add(dbc.instruction);
-    await tx1.partialSign(mintKeypair);
-    curveAddress = dbc.pool.toBase58();
-    poolAddress = dbc.pool.toBase58();
 
-    const rawTx1 = await tx1.serialize({
-      requireAllSignatures: false,
-      verifySignatures: false,
-    });
-    serializedTransactions.push(Buffer.from(rawTx1).toString("base64"));
-    transactionLabels.push("Launch Meteora Dynamic Bonding Curve");
-    transactionStepKinds.push("pool_init");
+      const rawTx2 = await tx2.serialize({
+        requireAllSignatures: false,
+        verifySignatures: false,
+      });
+      serializedTransactions.push(Buffer.from(rawTx2).toString("base64"));
+      transactionLabels.push(
+        existingFeePaid
+          ? `Creator Buy (${initialBuyAmount} ${solQuoteSymbol})`
+          : `Step 2: Creator Buy (${initialBuyAmount} ${solQuoteSymbol})`,
+      );
+      transactionStepKinds.push("initial_buy");
+    }
   }
 
   const estimatedRentLamports =
@@ -868,7 +956,9 @@ export async function prepareSolanaTokenLaunch(
       ? hasInitialBuy
         ? 170_000
         : 90_000
-      : 20_000;
+      : hasInitialBuy
+        ? 60_000
+        : 20_000;
   const estimatedNetworkFeeSol = Number(
     ((estimatedRentLamports + estimatedTxFeeLamports) / LAMPORTS_PER_SOL).toFixed(
       4,
@@ -929,7 +1019,10 @@ export async function prepareSolanaTokenLaunch(
         ? {
             amount: initialBuyAmount,
             symbol: solQuoteSymbol,
-            note: "Optional separate swap executed in Step 3.",
+            note:
+              launchProvider === "meteora_damm_v2"
+                ? "Optional separate swap executed in Step 3 (not initial liquidity)."
+                : "Optional separate swap executed after curve initialization (not initial liquidity).",
           }
         : null,
       estimatedAccountRent: {
@@ -955,7 +1048,7 @@ export async function prepareSolanaTokenLaunch(
           ? `${input.initialQuoteLiquidity} ${solQuoteSymbol} + ${input.initialBaseLiquidityPct}% ${input.symbol}`
           : `Bonding Curve -> ${graduationTarget} graduation`,
       initialBuySummary: hasInitialBuy
-        ? `${initialBuyAmount} ${solQuoteSymbol} (separate wallet tx via Meteora DAMM v2)`
+        ? `${initialBuyAmount} ${solQuoteSymbol} (separate wallet swap via ${launchProvider === "meteora_damm_v2" ? "Meteora DAMM v2" : "Meteora DBC"})`
         : null,
       estimatedInitialBuyTokens,
       graduationTarget,

@@ -2091,7 +2091,7 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
       }
       expect(mockDb.insert).not.toHaveBeenCalled();
 
-      // Valid WSOL PoolConfig on Devnet -> prepares DBC launch cleanly
+      // Valid WSOL PoolConfig on Devnet -> prepares 1-step DBC launch cleanly without Creator Buy
       const validConfig = Buffer.alloc(72);
       createHash("sha256")
         .update("account:PoolConfig")
@@ -2127,9 +2127,17 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
       if (okRes.ok) {
         expect(okRes.data.launchProvider).toBe("meteora_dbc");
         expect(okRes.data.cluster).toBe("devnet");
+        expect(okRes.data.transactionStepKinds).toEqual(["pool_init"]);
+        expect(okRes.data.costBreakdown?.liquidityDeposit).toBeNull();
+        expect(okRes.data.costBreakdown?.creatorInitialBuy).toBeNull();
       }
 
-      // Explicitly requested nonzero initialBuyAmount on DBC must be rejected before charging $1 or creating mint
+      // Explicit DBC Creator Buy prepares 2-step launch (pool_init + initial_buy swap),
+      // keeping Creator Buy separate from initial liquidity
+      mockGetAccountInfo.mockResolvedValueOnce({
+        owner: METEORA_DBC_PROGRAM_ID,
+        data: validConfig,
+      });
       mockDb.insert.mockClear();
       const explicitBuyRes = await prepareSolanaTokenLaunch(
         "user_1",
@@ -2142,13 +2150,87 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
         },
         "https://hafnir.app",
       );
-      expect(explicitBuyRes.ok).toBe(false);
-      if (!explicitBuyRes.ok) {
-        expect(explicitBuyRes.error).toMatch(
-          /Creator initial buy on Meteora DBC bonding curve is not yet supported/i,
+      expect(explicitBuyRes.ok).toBe(true);
+      if (explicitBuyRes.ok) {
+        expect(explicitBuyRes.data.transactionStepKinds).toEqual([
+          "pool_init",
+          "initial_buy",
+        ]);
+        expect(explicitBuyRes.data.serializedTransactions).toHaveLength(2);
+        expect(explicitBuyRes.data.costBreakdown?.liquidityDeposit).toBeNull();
+        expect(explicitBuyRes.data.costBreakdown?.creatorInitialBuy).toEqual(
+          expect.objectContaining({
+            amount: "0.1",
+            symbol: "SOL",
+          }),
         );
       }
-      expect(mockDb.insert).not.toHaveBeenCalled();
+
+      // Retries/recovery when initialBuyTxSignature is already recorded must NEVER emit initial_buy twice
+      mockGetAccountInfo.mockResolvedValueOnce({
+        owner: METEORA_DBC_PROGRAM_ID,
+        data: validConfig,
+      });
+      const noDupRow = {
+        id: "launch_dbc_no_dup_buy",
+        creatorUserId: "user_1",
+        creatorWallet: baseDevnetInput().creatorWallet,
+        network: "solana-devnet",
+        launchMechanism: "bonding_curve",
+        launchPlatform: "hafnir",
+        launchProvider: "meteora_dbc",
+        tokenMintAddress: (await Keypair.generate()).publicKey.toBase58(),
+        tokenName: "Hafnir Devnet",
+        tokenSymbol: "HDVN",
+        decimals: 9,
+        metadataUri:
+          "https://hafnir.app/api/launchpad/metadata/launch_dbc_no_dup_buy",
+        initialSupply: "1000000000",
+        initialLiquidity: null,
+        initialBuyAmount: "0.1",
+        quoteMintAddress: SOLANA_WSOL_MINT,
+        quoteSymbol: "SOL",
+        poolAddress: (await Keypair.generate()).publicKey.toBase58(),
+        curveAddress: (await Keypair.generate()).publicKey.toBase58(),
+        feeStatus: "paid",
+        creationFeeTxHash: "sig_fee_paid_1",
+        setupTxSignature: "sig_fee_paid_1",
+        txSignature: "sig_fee_paid_1",
+        initialBuyTxSignature: "sig_buy_already_done",
+        launchStatus: "awaiting_signature",
+        idempotencyKey: "user_1:intent_dbc_devnet_no_dup",
+        createdAt: new Date(),
+        updatedAt: new Date(),
+      };
+      mockDb.select.mockImplementation(() => ({
+        from: () => ({
+          where: () => ({
+            limit: async () => [noDupRow],
+          }),
+        }),
+      }));
+      mockDb.update = vi.fn().mockReturnValue({
+        set: vi.fn().mockReturnValue({
+          where: vi.fn().mockResolvedValue(undefined),
+        }),
+      });
+      const noDupRes = await prepareSolanaTokenLaunch(
+        "user_1",
+        {
+          ...baseDevnetInput(),
+          launchMechanism: "bonding_curve",
+          initialQuoteLiquidity: "0",
+          initialBuyAmount: "0.1",
+          idempotencyKey: "intent_dbc_devnet_no_dup",
+          forceRefresh: true,
+        },
+        "https://hafnir.app",
+      );
+      expect(noDupRes.ok).toBe(true);
+      if (noDupRes.ok) {
+        expect(noDupRes.data.transactionStepKinds).toEqual([]);
+        expect(noDupRes.data.serializedTransactions).toHaveLength(0);
+      }
     } finally {
       if (prevDevnetDbc === undefined) {
         delete process.env.METEORA_DBC_CONFIG_DEVNET;

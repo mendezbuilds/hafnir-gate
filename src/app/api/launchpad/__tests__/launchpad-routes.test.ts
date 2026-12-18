@@ -125,4 +125,31 @@ describe("Phase C Launchpad API routes", () => {
     const body = await res.json();
     expect(body.error).toContain("METEORA_DBC_CONFIG_DEVNET");
   });
+
+  it("returns structured JSON HTTP 500 instead of empty body when an unexpected error occurs", async () => {
+    getServerSessionMock.mockResolvedValue({ user: { id: "user_1" } });
+    getDbMock.mockImplementation(() => {
+      throw new Error("Simulated Neon connection timeout secret_token_123");
+    });
+
+    const res = await preparePost(
+      new NextRequest("http://localhost:3000/api/launchpad/prepare", {
+        method: "POST",
+        body: JSON.stringify({
+          network: "solana-devnet",
+          creatorWallet: (await Keypair.generate()).publicKey.toBase58(),
+          launchMechanism: "bonding_curve",
+          name: "Hafnir Curve",
+          symbol: "HFNC",
+          initialSupply: "1000000000",
+        }),
+      }),
+    );
+
+    expect(res.status).toBe(500);
+    const body = await res.json();
+    expect(typeof body.error).toBe("string");
+    expect(body.error.length).toBeGreaterThan(0);
+    expect(body.error).not.toContain("secret_token_123");
+  });
 });
