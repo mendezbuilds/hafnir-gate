@@ -87,7 +87,9 @@ async function main() {
     lastValidBlockHeight: bh1.lastValidBlockHeight,
   });
 
-  const devnetTreasury = process.env.HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT?.trim();
+  const devnetTreasury =
+    process.env.HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT?.trim() ||
+    process.env.HAFNIR_SOLANA_FEE_RECIPIENT?.trim();
   if (devnetTreasury) {
     tx1.add(
       SystemProgram.transfer({

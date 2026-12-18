@@ -74,13 +74,16 @@ const SOL_FEE_TOLERANCE_BPS = 500; // 5%
 export function resolveSolanaLaunchTreasuryAddress(
   cluster: SolanaLaunchCluster = "mainnet-beta",
 ):
-  | { ok: true; pubkey: PublicKey; address: string }
+  | { ok: true; pubkey: PublicKey; address: string; sourceEnv: string }
   | { ok: false; error: string } {
-  const envVarName =
+  const devnetOverride =
     cluster === "devnet"
-      ? "HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT"
-      : "HAFNIR_SOLANA_FEE_RECIPIENT";
-  const raw = process.env[envVarName]?.trim();
+      ? process.env.HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT?.trim()
+      : undefined;
+  const envVarName = devnetOverride
+    ? "HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT"
+    : "HAFNIR_SOLANA_FEE_RECIPIENT";
+  const raw = devnetOverride || process.env.HAFNIR_SOLANA_FEE_RECIPIENT?.trim();
   if (!raw) {
     return {
       ok: false,
@@ -99,7 +102,7 @@ export function resolveSolanaLaunchTreasuryAddress(
         error: `${envVarName} cannot be SystemProgram or WSOL.`,
       };
     }
-    return { ok: true, pubkey, address: addr };
+    return { ok: true, pubkey, address: addr, sourceEnv: envVarName };
   } catch {
     return {
       ok: false,
