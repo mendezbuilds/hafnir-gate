@@ -4,12 +4,17 @@ import {
   erc20Abi,
   fallback,
   formatUnits,
+  getAddress,
   http,
   isAddress,
+  parseAbi,
+  zeroAddress,
+  type Address,
 } from "viem";
 import type { TokenMetadataProvider } from "../interfaces";
 import type {
   ChainNetworkId,
+  DexPool,
   MarketResult,
   SpotTokenMetadata,
 } from "../types";
@@ -17,6 +22,24 @@ import type {
 export const ROBINHOOD_CHAIN_ID = 4663;
 const DEFAULT_ROBINHOOD_RPC_URL = "https://rpc.mainnet.chain.robinhood.com";
 const RPC_TIMEOUT_MS = 6_000;
+
+export const ROBINHOOD_UNISWAP_V3_CORE = {
+  factory: "0x1f7d7550b1b028f7571e69a784071f0205fd2efa" as Address,
+  weth9: "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73" as Address,
+  defaultFeeTier: 3000,
+} as const;
+
+const UNISWAP_V3_FACTORY_READ_ABI = parseAbi([
+  "function getPool(address tokenA, address tokenB, uint24 fee) view returns (address pool)",
+]);
+
+const UNISWAP_V3_POOL_READ_ABI = parseAbi([
+  "function token0() view returns (address)",
+  "function token1() view returns (address)",
+  "function fee() view returns (uint24)",
+  "function liquidity() view returns (uint128)",
+  "function slot0() view returns (uint160 sqrtPriceX96, int24 tick, uint16 observationIndex, uint16 observationCardinality, uint16 observationCardinalityNext, uint8 feeProtocol, bool unlocked)",
+]);
 
 export const robinhoodChain = defineChain({
   id: ROBINHOOD_CHAIN_ID,
@@ -53,6 +76,54 @@ export interface RobinhoodBlockMetadata {
   blockHash: string | null;
   timestamp: number;
   transactionCount: number;
+}
+
+export interface RobinhoodUniswapV3PoolState {
+  poolAddress: Address;
+  tokenAddress: Address;
+  wethAddress: Address;
+  feeTier: number;
+  token0: Address;
+  token1: Address;
+  sqrtPriceX96: string;
+  tick: number;
+  liquidity: string;
+  tokenDecimals: number;
+  tokenSymbol: string;
+  tokenName: string;
+  totalSupplyFormatted: string;
+  tokenBalanceRaw: string;
+  tokenBalanceFormatted: string;
+  wethBalanceRaw: string;
+  wethBalanceFormatted: string;
+  priceEth: number | null;
+  priceUsd: number | null;
+  liquidityUsd: number | null;
+  marketCapUsd: number | null;
+}
+
+export function computeUniswapV3PriceEthFromSqrtPriceX96(params: {
+  sqrtPriceX96: bigint;
+  tokenAddress: Address;
+  wethAddress: Address;
+  token0: Address;
+  tokenDecimals: number;
+}): number | null {
+  if (params.sqrtPriceX96 <= BigInt(0)) return null;
+  const q96 = 2 ** 96;
+  const sqrtRatio = Number(params.sqrtPriceX96) / q96;
+  if (!Number.isFinite(sqrtRatio) || sqrtRatio <= 0) return null;
+
+  const rawPrice1Per0 = sqrtRatio * sqrtRatio;
+  const tokenIs0 =
+    params.token0.toLowerCase() === params.tokenAddress.toLowerCase();
+  const dec0 = tokenIs0 ? params.tokenDecimals : 18;
+  const dec1 = tokenIs0 ? 18 : params.tokenDecimals;
+  const adjusted1Per0 = rawPrice1Per0 * 10 ** (dec0 - dec1);
+
+  if (!Number.isFinite(adjusted1Per0) || adjusted1Per0 <= 0) return null;
+  const priceEth = tokenIs0 ? adjusted1Per0 : 1 / adjusted1Per0;
+  return Number.isFinite(priceEth) && priceEth > 0 ? priceEth : null;
 }
 
 function unavailable<T>(reason: string): MarketResult<T> {
@@ -291,6 +362,265 @@ export class RobinhoodRpcAdapter implements TokenMetadataProvider {
         "Failed to retrieve latest block metadata from Robinhood Chain RPC.",
       );
     }
+  }
+
+  /**
+   * Reads live Uniswap v3 pool state directly from Robinhood Chain (4663) RPC:
+   * factory.getPool, slot0, liquidity, and token/WETH9 balances.
+   */
+  async getUniswapV3PoolState(
+    tokenAddress: string,
+    options?: {
+      poolAddress?: string;
+      feeTier?: number;
+      ethPriceUsd?: number | null;
+    },
+  ): Promise<MarketResult<RobinhoodUniswapV3PoolState>> {
+    if (!isAddress(tokenAddress.trim())) {
+      return unavailable(`Invalid EVM token address: ${tokenAddress}`);
+    }
+
+    const token = getAddress(tokenAddress.trim());
+    const weth = ROBINHOOD_UNISWAP_V3_CORE.weth9;
+    const feeTier = options?.feeTier ?? ROBINHOOD_UNISWAP_V3_CORE.defaultFeeTier;
+    const client = this.getClient();
+
+    try {
+      let resolvedPool: Address;
+      if (options?.poolAddress && isAddress(options.poolAddress.trim())) {
+        resolvedPool = getAddress(options.poolAddress.trim());
+      } else {
+        const fetchedPool = await client.readContract({
+          address: ROBINHOOD_UNISWAP_V3_CORE.factory,
+          abi: UNISWAP_V3_FACTORY_READ_ABI,
+          functionName: "getPool",
+          args: [token, weth, feeTier],
+        });
+        if (!fetchedPool || fetchedPool === zeroAddress) {
+          return unavailable(
+            `No Uniswap v3 pool found on Robinhood Chain for ${token} (fee ${feeTier}).`,
+          );
+        }
+        resolvedPool = getAddress(fetchedPool);
+      }
+
+      const [
+        token0,
+        token1,
+        poolFee,
+        slot0,
+        liquidity,
+        tokenName,
+        tokenSymbol,
+        tokenDecimalsRaw,
+        totalSupply,
+        tokenBalance,
+        wethBalance,
+      ] = await Promise.all([
+        client.readContract({
+          address: resolvedPool,
+          abi: UNISWAP_V3_POOL_READ_ABI,
+          functionName: "token0",
+        }),
+        client.readContract({
+          address: resolvedPool,
+          abi: UNISWAP_V3_POOL_READ_ABI,
+          functionName: "token1",
+        }),
+        client.readContract({
+          address: resolvedPool,
+          abi: UNISWAP_V3_POOL_READ_ABI,
+          functionName: "fee",
+        }),
+        client.readContract({
+          address: resolvedPool,
+          abi: UNISWAP_V3_POOL_READ_ABI,
+          functionName: "slot0",
+        }),
+        client.readContract({
+          address: resolvedPool,
+          abi: UNISWAP_V3_POOL_READ_ABI,
+          functionName: "liquidity",
+        }),
+        client.readContract({
+          address: token,
+          abi: erc20Abi,
+          functionName: "name",
+        }),
+        client.readContract({
+          address: token,
+          abi: erc20Abi,
+          functionName: "symbol",
+        }),
+        client.readContract({
+          address: token,
+          abi: erc20Abi,
+          functionName: "decimals",
+        }),
+        client.readContract({
+          address: token,
+          abi: erc20Abi,
+          functionName: "totalSupply",
+        }),
+        client.readContract({
+          address: token,
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          args: [resolvedPool],
+        }),
+        client.readContract({
+          address: weth,
+          abi: erc20Abi,
+          functionName: "balanceOf",
+          args: [resolvedPool],
+        }),
+      ]);
+
+      const tokenDecimals = Number(tokenDecimalsRaw);
+      const sqrtPriceX96 = slot0[0];
+      const tick = Number(slot0[1]);
+      const priceEth = computeUniswapV3PriceEthFromSqrtPriceX96({
+        sqrtPriceX96,
+        tokenAddress: token,
+        wethAddress: weth,
+        token0: getAddress(token0),
+        tokenDecimals,
+      });
+
+      const ethPriceUsd =
+        typeof options?.ethPriceUsd === "number" &&
+        Number.isFinite(options.ethPriceUsd) &&
+        options.ethPriceUsd > 0
+          ? options.ethPriceUsd
+          : null;
+
+      const priceUsd =
+        priceEth !== null && ethPriceUsd !== null ? priceEth * ethPriceUsd : null;
+
+      const tokenBalanceFormatted = formatUnits(tokenBalance, tokenDecimals);
+      const wethBalanceFormatted = formatUnits(wethBalance, 18);
+      const totalSupplyFormatted = formatUnits(totalSupply, tokenDecimals);
+
+      let liquidityUsd: number | null = null;
+      if (ethPriceUsd !== null) {
+        const wethValUsd = Number(wethBalanceFormatted) * ethPriceUsd;
+        const tokenValUsd =
+          priceUsd !== null ? Number(tokenBalanceFormatted) * priceUsd : 0;
+        const totalUsd = wethValUsd + tokenValUsd;
+        if (Number.isFinite(totalUsd) && totalUsd >= 0) {
+          liquidityUsd = totalUsd;
+        }
+      }
+
+      const marketCapUsd =
+        priceUsd !== null
+          ? Number(totalSupplyFormatted) * priceUsd
+          : null;
+
+      return {
+        status: "live",
+        data: {
+          poolAddress: resolvedPool,
+          tokenAddress: token,
+          wethAddress: weth,
+          feeTier: Number(poolFee),
+          token0: getAddress(token0),
+          token1: getAddress(token1),
+          sqrtPriceX96: sqrtPriceX96.toString(),
+          tick,
+          liquidity: liquidity.toString(),
+          tokenDecimals,
+          tokenSymbol,
+          tokenName,
+          totalSupplyFormatted,
+          tokenBalanceRaw: tokenBalance.toString(),
+          tokenBalanceFormatted,
+          wethBalanceRaw: wethBalance.toString(),
+          wethBalanceFormatted,
+          priceEth,
+          priceUsd,
+          liquidityUsd,
+          marketCapUsd:
+            marketCapUsd !== null && Number.isFinite(marketCapUsd)
+              ? marketCapUsd
+              : null,
+        },
+        providerName: this.displayName,
+        unavailableReason: null,
+        cached: false,
+        fetchedAt: Date.now(),
+      };
+    } catch {
+      return unavailable(
+        `Failed to read Uniswap v3 pool state for ${token} on Robinhood Chain.`,
+      );
+    }
+  }
+
+  /**
+   * Discovers on-chain Uniswap v3 pools for a Robinhood Chain token directly via Factory + RPC,
+   * enabling newly created HAFNIR pools to be verified before CoinGecko Onchain indexes them.
+   */
+  async discoverOnChainPools(
+    tokenAddress: string,
+    options?: { ethPriceUsd?: number | null },
+  ): Promise<MarketResult<DexPool[]>> {
+    const feeTiers = [3000, 10000, 500];
+    const results = await Promise.all(
+      feeTiers.map((feeTier) =>
+        this.getUniswapV3PoolState(tokenAddress, {
+          feeTier,
+          ethPriceUsd: options?.ethPriceUsd,
+        }),
+      ),
+    );
+
+    const pools: DexPool[] = [];
+    for (const res of results) {
+      if (res.status === "live" && res.data && BigInt(res.data.liquidity) > BigInt(0)) {
+        const state = res.data;
+        pools.push({
+          network: "robinhood",
+          poolAddress: state.poolAddress,
+          dexId: "uniswap_v3",
+          baseAsset: {
+            address: state.tokenAddress,
+            name: state.tokenName,
+            symbol: state.tokenSymbol,
+            decimals: state.tokenDecimals,
+          },
+          quoteAsset: {
+            address: state.wethAddress,
+            name: "Wrapped Ether",
+            symbol: "WETH",
+            decimals: 18,
+          },
+          priceUsd: state.priceUsd,
+          liquidityUsd: state.liquidityUsd,
+          volume24hUsd: null,
+          priceChangePct: null,
+          reserveBase: Number(state.tokenBalanceFormatted),
+          reserveQuote: Number(state.wethBalanceFormatted),
+          createdAt: null,
+          provider: "Robinhood Chain RPC (Uniswap v3)",
+        });
+      }
+    }
+
+    if (pools.length === 0) {
+      return unavailable(
+        `No active Uniswap v3 pools found on-chain for ${tokenAddress}.`,
+      );
+    }
+
+    return {
+      status: "live",
+      data: pools,
+      providerName: this.displayName,
+      unavailableReason: null,
+      cached: false,
+      fetchedAt: Date.now(),
+    };
   }
 }
 

@@ -322,7 +322,7 @@ describe("Phase 1: First-Party Launchpad & Unified Market Lifecycle", () => {
       ),
       "utf8",
     );
-    expect(launchpadSrc).toContain('firstPartyOnly: "true"');
+    expect(launchpadSrc).toContain("/api/launchpad/discover");
     expect(launchpadSrc).not.toContain("/api/markets/discover");
   });
 });

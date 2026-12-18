@@ -455,6 +455,19 @@ export const nativeTokenLaunch = pgTable(
     poolAddress: text("pool_address"),
     curveAddress: text("curve_address"),
     txSignature: text("tx_signature").unique(),
+    setupTxSignature: text("setup_tx_signature").unique(),
+    initialBuyTxSignature: text("initial_buy_tx_signature").unique(),
+    creationFeeTxHash: text("creation_fee_tx_hash").unique(),
+    creationFeeAmountWei: text("creation_fee_amount_wei"),
+    creationFeeEthPriceUsd: numeric("creation_fee_eth_price_usd", {
+      precision: 24,
+      scale: 8,
+    }),
+    creationFeeUsdAmount: numeric("creation_fee_usd_amount", {
+      precision: 24,
+      scale: 8,
+    }),
+    creationFeeRecipient: text("creation_fee_recipient"),
     launchStatus: text("launch_status").default("draft").notNull(),
     graduated: boolean("graduated").default(false).notNull(),
     graduatedPoolAddress: text("graduated_pool_address"),
@@ -759,6 +772,9 @@ export const platformFeeLedger = pgTable(
     evmExecutionId: text("evm_execution_id")
       .references(() => evmTradeExecution.id, { onDelete: "restrict" })
       .unique(),
+    launchId: text("launch_id")
+      .references(() => nativeTokenLaunch.id, { onDelete: "restrict" })
+      .unique(),
     txReference: text("tx_reference").notNull(),
     eventName: text("event_name"),
     eventLogIndex: integer("event_log_index"),
@@ -808,11 +824,11 @@ export const platformFeeLedger = pgTable(
   (table) => [
     check(
       "platform_fee_ledger_exec_ref_chk",
-      sql`((${table.solanaExecutionId} IS NOT NULL)::int + (${table.evmExecutionId} IS NOT NULL)::int) = 1`,
+      sql`((${table.solanaExecutionId} IS NOT NULL)::int + (${table.evmExecutionId} IS NOT NULL)::int + (${table.launchId} IS NOT NULL)::int) = 1`,
     ),
     check(
       "platform_fee_ledger_net_exec_chk",
-      sql`(${table.network} = 'solana' AND ${table.solanaExecutionId} IS NOT NULL AND ${table.evmExecutionId} IS NULL) OR (${table.network} = 'robinhood' AND ${table.evmExecutionId} IS NOT NULL AND ${table.solanaExecutionId} IS NULL)`,
+      sql`(${table.network} = 'solana' AND ((${table.solanaExecutionId} IS NOT NULL AND ${table.evmExecutionId} IS NULL AND ${table.launchId} IS NULL) OR (${table.launchId} IS NOT NULL AND ${table.solanaExecutionId} IS NULL AND ${table.evmExecutionId} IS NULL))) OR (${table.network} = 'robinhood' AND ((${table.evmExecutionId} IS NOT NULL AND ${table.solanaExecutionId} IS NULL AND ${table.launchId} IS NULL) OR (${table.launchId} IS NOT NULL AND ${table.solanaExecutionId} IS NULL AND ${table.evmExecutionId} IS NULL)))`,
     ),
     check(
       "platform_fee_ledger_fee_amount_chk",

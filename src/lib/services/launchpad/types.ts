@@ -125,6 +125,8 @@ export const prepareLaunchSchema = z.object({
     )
     .optional()
     .default(""),
+  slippageBps: z.number().int().min(10).max(5000).optional(),
+  idempotencyKey: z.string().trim().min(8).max(128).optional(),
 });
 
 export type PrepareLaunchInput = z.infer<typeof prepareLaunchSchema>;
@@ -134,9 +136,17 @@ export const confirmLaunchSchema = z.object({
   txSignature: z.string().trim().min(32).max(128),
   setupTxSignature: z.string().trim().min(32).max(128).optional(),
   initialBuyTxSignature: z.string().trim().min(32).max(128).optional(),
+  creationFeeTxHash: z.string().trim().min(32).max(128).optional(),
 });
 
 export type ConfirmLaunchInput = z.infer<typeof confirmLaunchSchema>;
+
+export type EvmLaunchStepKind =
+  | "creation_fee"
+  | "deploy_erc20"
+  | "approve_erc20"
+  | "init_pool"
+  | "initial_buy";
 
 export interface EvmLaunchTransactionStep {
   chainId: number;
@@ -144,6 +154,7 @@ export interface EvmLaunchTransactionStep {
   data: `0x${string}`;
   value: string;
   label: string;
+  stepKind?: EvmLaunchStepKind;
 }
 
 export interface PreparedLaunchResponse {
@@ -164,6 +175,13 @@ export interface PreparedLaunchResponse {
   transactionLabels: string[];
   blockhash?: string;
   lastValidBlockHeight?: number;
+  creationFee?: {
+    amountUsd: string;
+    amountWei: string;
+    amountEthFormatted: string;
+    ethPriceUsd: string;
+    treasuryAddress: string;
+  };
   reviewSummary: {
     tokenName: string;
     tokenSymbol: string;
@@ -175,6 +193,7 @@ export interface PreparedLaunchResponse {
     estimatedInitialBuyTokens: string | null;
     graduationTarget: string | null;
     estimatedNetworkFee: string;
+    creationFeeSummary?: string;
     authorityGuarantee: string;
     providerLabel: string;
   };
@@ -210,6 +229,11 @@ export interface NativeLaunchRecord {
   poolAddress: string | null;
   curveAddress: string | null;
   txSignature: string | null;
+  setupTxSignature: string | null;
+  initialBuyTxSignature: string | null;
+  creationFeeTxHash: string | null;
+  creationFeeAmountWei: string | null;
+  creationFeeUsdAmount: string | null;
   launchStatus: string;
   graduated: boolean;
   graduatedPoolAddress: string | null;

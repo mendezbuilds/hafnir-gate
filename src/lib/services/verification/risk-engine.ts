@@ -7,7 +7,12 @@ import {
   marketPool,
   poolVerification,
 } from "@/lib/db/schema";
-import { buildSpotCanonicalId, marketDataEngine } from "@/lib/market-engine";
+import {
+  buildSpotCanonicalId,
+  marketDataEngine,
+  robinhoodRpcAdapter,
+} from "@/lib/market-engine";
+import { getMarketDataSnapshot } from "@/lib/services/market-data";
 import {
   validateAndNormalizeCatalogAddress,
   type CatalogNetwork,
@@ -469,8 +474,35 @@ export async function verifyAndAssessAsset(
       verifyQuoteRoutes(network, address),
     ]);
 
-    const rawPools =
+    let rawPools =
       poolsRes.status === "live" && poolsRes.data ? poolsRes.data : [];
+    let resolvedPoolsProvider = poolsRes.providerName ?? undefined;
+
+    if (network === "robinhood" && rawPools.length === 0) {
+      let ethPriceUsd: number | null = null;
+      try {
+        const snapshot = await getMarketDataSnapshot();
+        if (
+          snapshot.status === "live" &&
+          typeof snapshot.nativePricesUsd?.ETH === "number" &&
+          Number.isFinite(snapshot.nativePricesUsd.ETH) &&
+          snapshot.nativePricesUsd.ETH > 0
+        ) {
+          ethPriceUsd = snapshot.nativePricesUsd.ETH;
+        }
+      } catch {
+        // Non-fatal: still discover pool on-chain with ethPriceUsd = null
+      }
+      const onChainRes = await robinhoodRpcAdapter.discoverOnChainPools(
+        address,
+        { ethPriceUsd },
+      );
+      if (onChainRes.status === "live" && onChainRes.data && onChainRes.data.length > 0) {
+        rawPools = onChainRes.data;
+        resolvedPoolsProvider = onChainRes.providerName ?? "Robinhood Chain RPC";
+      }
+    }
+
     const verifiedPools = verifyPoolsForAsset(network, address, rawPools);
     const riskIndicators = buildRiskIndicators(
       authority,
@@ -485,7 +517,7 @@ export async function verifyAndAssessAsset(
       new Set(
         [
           authority.source,
-          poolsRes.providerName ?? undefined,
+          resolvedPoolsProvider,
           quote.provider !== "N/A" ? quote.provider : undefined,
         ].filter((s): s is string => Boolean(s)),
       ),

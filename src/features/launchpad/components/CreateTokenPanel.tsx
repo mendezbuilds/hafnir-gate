@@ -2,7 +2,8 @@
 
 import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import { type Blockhash, Connection, Transaction } from "@solana/web3.js";
-import { useQueryClient } from "@tanstack/react-query";
+import { useQuery, useQueryClient } from "@tanstack/react-query";
+import Link from "next/link";
 import {
   AlertCircle,
   CheckCircle2,
@@ -95,6 +96,7 @@ export function CreateTokenPanel({
     activeNetwork === "robinhood" ? "0.02" : "0.25",
   );
   const [initialBuyAmount, setInitialBuyAmount] = useState("");
+  const [slippageBps, setSlippageBps] = useState<number>(500);
 
   const [phase, setPhase] = useState<StepPhase>("configure");
   const [statusMessage, setStatusMessage] = useState<string | null>(null);
@@ -113,6 +115,26 @@ export function CreateTokenPanel({
     ? (evmAddress ?? null)
     : (publicKey?.toBase58() ?? null);
   const evmChainMismatch = isEvm && evmConnected && evmChainId !== 4663;
+
+  const { data: feeQuote } = useQuery<{
+    amountUsd: string;
+    treasuryConfigured: boolean;
+    feeRouterConfigured: boolean;
+    quoteAvailable: boolean;
+    amountEthFormatted: string | null;
+    ethPriceUsd: string | null;
+    unavailableReason: string | null;
+  }>({
+    queryKey: ["launchpad-fee-quote"],
+    queryFn: async () => {
+      const res = await fetch("/api/launchpad/fee-quote");
+      if (!res.ok) throw new Error(`HTTP ${res.status}`);
+      return res.json();
+    },
+    enabled: isEvm,
+    staleTime: 60_000,
+    refetchOnWindowFocus: false,
+  });
 
   function handleSelectNetwork(next: "solana-devnet" | "solana" | "robinhood") {
     setNetwork(next);
@@ -204,6 +226,7 @@ export function CreateTokenPanel({
               : undefined,
           initialBaseLiquidityPct: platformPoolPct,
           initialBuyAmount,
+          slippageBps,
         }),
       });
 
@@ -235,6 +258,7 @@ export function CreateTokenPanel({
       let finalSignature = "";
       let setupSignature: string | undefined;
       let initialBuySignature: string | undefined;
+      let creationFeeTxHash: string | undefined;
 
       if (prepared.chainFamily === "evm" && prepared.evmTransactions) {
         if (evmChainId !== 4663) {
@@ -250,7 +274,6 @@ export function CreateTokenPanel({
           }),
         });
 
-        const hashes: string[] = [];
         for (let i = 0; i < prepared.evmTransactions.length; i += 1) {
           const step = prepared.evmTransactions[i];
           setStatusMessage(`Awaiting wallet signature: ${step.label}...`);
@@ -264,13 +287,16 @@ export function CreateTokenPanel({
             `Confirming on Robinhood Chain (${hash.slice(0, 10)}...)...`,
           );
           await rhClient.waitForTransactionReceipt({ hash });
-          hashes.push(hash);
-        }
 
-        setupSignature = hashes[0];
-        finalSignature = hashes[2] ?? hashes[hashes.length - 1];
-        if (hashes.length > 3) {
-          initialBuySignature = hashes[3];
+          if (step.stepKind === "creation_fee") {
+            creationFeeTxHash = hash;
+          } else if (step.stepKind === "deploy_erc20") {
+            setupSignature = hash;
+          } else if (step.stepKind === "init_pool") {
+            finalSignature = hash;
+          } else if (step.stepKind === "initial_buy") {
+            initialBuySignature = hash;
+          }
         }
       } else {
         if (
@@ -348,6 +374,7 @@ export function CreateTokenPanel({
           txSignature: finalSignature,
           setupTxSignature: setupSignature,
           initialBuyTxSignature: initialBuySignature,
+          creationFeeTxHash,
         }),
       });
 
@@ -399,8 +426,38 @@ export function CreateTokenPanel({
 
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
-      {/* Left Column: Minimal Creation Form or Final Transaction Review */}
+      {/* Left Column: Multi-Step Creation Form or Final Transaction Review */}
       <GlassPanel padding="lg" className="flex flex-col gap-5 lg:col-span-7">
+        {/* Multi-step launch progress indicator */}
+        <div className="grid grid-cols-5 gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.02] p-2 text-[10px] font-medium">
+          {[
+            { id: "configure", label: "1. Details" },
+            { id: "review", label: "2. Review" },
+            { id: "signing", label: "3. Sign & Deploy" },
+            { id: "confirming", label: "4. Pool Init" },
+            { id: "done", label: "5. Launched" },
+          ].map((step, idx) => {
+            const order = ["configure", "review", "signing", "confirming", "done"];
+            const currentIdx = order.indexOf(phase);
+            const active = idx === currentIdx;
+            const completed = idx < currentIdx;
+            return (
+              <div
+                key={step.id}
+                className={`rounded-lg px-2 py-1.5 text-center transition-colors ${
+                  active
+                    ? "border border-[#19e6a2]/40 bg-[#19e6a2]/15 text-[#19e6a2]"
+                    : completed
+                      ? "bg-white/[0.05] text-[#84fbe0]"
+                      : "text-[#6c808c]"
+                }`}
+              >
+                {step.label}
+              </div>
+            );
+          })}
+        </div>
+
         {/* Wallet Connection Banner */}
         <div className="flex flex-wrap items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-white/[0.02] px-3.5 py-2.5">
           <div className="flex items-center gap-2.5 text-xs">
@@ -504,6 +561,16 @@ export function CreateTokenPanel({
                   <ExternalLink className="h-3.5 w-3.5" />
                 </a>
               ) : null}
+              {(confirmedLaunch.network === "robinhood" ||
+                confirmedLaunch.network === "solana") && (
+                <Link
+                  href={`/launchpad/tokens/${confirmedLaunch.network}/${encodeURIComponent(confirmedLaunch.tokenMintAddress)}`}
+                  className="inline-flex items-center gap-1.5 rounded-lg border border-[#19e6a2]/45 bg-[#19e6a2]/20 px-3 py-1.5 text-xs font-semibold text-[#84fbe0] hover:bg-[#19e6a2]/28"
+                >
+                  View Token Profile
+                  <ExternalLink className="h-3.5 w-3.5" />
+                </Link>
+              )}
               <button
                 type="button"
                 onClick={resetForm}
@@ -550,6 +617,13 @@ export function CreateTokenPanel({
                     {prepared.reviewSummary.estimatedNetworkFee}
                   </p>
                 </div>
+                {prepared.reviewSummary.creationFeeSummary ? (
+                  <div className="sm:col-span-2 rounded-lg border border-[#8fd3ff]/25 bg-[#8fd3ff]/8 p-2.5">
+                    <p className="font-semibold text-[#8fd3ff]">
+                      HAFNIR Creation Fee: {prepared.reviewSummary.creationFeeSummary}
+                    </p>
+                  </div>
+                ) : null}
                 {prepared.reviewSummary.initialBuySummary ? (
                   <div className="sm:col-span-2 rounded-lg border border-[#19e6a2]/25 bg-[#19e6a2]/8 p-2.5">
                     <p className="font-semibold text-[#84fbe0]">
@@ -813,7 +887,7 @@ export function CreateTokenPanel({
             </div>
 
             {/* Clearly Separated Optional Creator Initial Buy */}
-            <div className="flex flex-col gap-1.5 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5">
+            <div className="flex flex-col gap-2 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5">
               <div className="flex items-center justify-between gap-2">
                 <label className="text-[11px] font-semibold text-[#f4f8fa]">
                   Optional Creator Initial Buy ({quoteSymbol})
@@ -822,16 +896,53 @@ export function CreateTokenPanel({
                   Separate from pool liquidity
                 </span>
               </div>
-              <Input
-                value={initialBuyAmount}
-                onChange={(e) => setInitialBuyAmount(e.target.value)}
-                placeholder={`0.0 ${quoteSymbol} (optional)`}
-              />
+              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                <Input
+                  value={initialBuyAmount}
+                  onChange={(e) => setInitialBuyAmount(e.target.value)}
+                  placeholder={`0.0 ${quoteSymbol} (optional)`}
+                  className="sm:col-span-2"
+                />
+                {isEvm && (
+                  <select
+                    aria-label="Slippage tolerance"
+                    value={slippageBps}
+                    onChange={(e) => setSlippageBps(Number(e.target.value))}
+                    className="rounded-xl border border-white/[0.1] bg-[#0d141b] px-2.5 py-2 text-xs text-[#d6e2e9]"
+                  >
+                    <option value={100}>Slippage: 1%</option>
+                    <option value={300}>Slippage: 3%</option>
+                    <option value={500}>Slippage: 5%</option>
+                    <option value={1000}>Slippage: 10%</option>
+                  </select>
+                )}
+              </div>
               <p className="text-[11px] text-[#7f94a0]">
-                Purchases tokens for your wallet as a separate swap immediately
-                after pool creation.
+                {isEvm
+                  ? "Routed through the HAFNIR Fee Router with non-zero slippage protection immediately after pool creation."
+                  : "Purchases tokens for your wallet as a separate swap immediately after pool creation."}
               </p>
             </div>
+
+            {isEvm && (
+              <div className="rounded-xl border border-[#8fd3ff]/20 bg-[#8fd3ff]/5 p-3 text-xs">
+                <div className="flex items-center justify-between gap-2">
+                  <span className="font-semibold text-[#8fd3ff]">
+                    Transparent $1.00 Creation Fee
+                  </span>
+                  <span className="font-mono text-[#e4edf2]">
+                    {feeQuote?.quoteAvailable && feeQuote.amountEthFormatted
+                      ? `~${feeQuote.amountEthFormatted} ETH ($${feeQuote.ethPriceUsd}/ETH)`
+                      : "$1.00 in ETH"}
+                  </span>
+                </div>
+                <p className="mt-1 text-[11px] text-[#8fa3ae]">
+                  {feeQuote?.unavailableReason
+                    ? feeQuote.unavailableReason
+                    : "Verified on-chain transfer to HAFNIR Treasury before ERC-20 deployment."}
+                </p>
+              </div>
+            )}
 
             {/* Collapsible Optional Social Links */}
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.015] px-3.5 py-2.5">

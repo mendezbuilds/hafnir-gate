@@ -56,6 +56,8 @@ export function verifyPoolsForAsset(
     let qualityStatus: PoolQualityStatus = "valid";
     let reason: string | null = null;
 
+    const isDirectOnChainPool = pool.provider.includes("RPC");
+
     if (!validPoolAddr) {
       qualityStatus = "invalid";
       reason = "Malformed liquidity pool address.";
@@ -64,13 +66,19 @@ export function verifyPoolsForAsset(
       reason = "Pool does not match target token mint/contract.";
     } else if (pool.liquidityUsd === null) {
       qualityStatus = "unverified";
-      reason = "Pool liquidity figures unavailable from provider.";
+      reason = isDirectOnChainPool
+        ? "Pool initialized on-chain; market data temporarily unavailable to value ETH/USD liquidity."
+        : "Pool liquidity figures unavailable from provider.";
     } else if (pool.liquidityUsd < minLiquidity) {
       qualityStatus = "insufficient_liquidity";
       reason = `Pool liquidity ($${pool.liquidityUsd.toFixed(0)}) is below $${minLiquidity} threshold.`;
-    } else if ((pool.volume24hUsd ?? 0) <= 0) {
+    } else if (!isDirectOnChainPool && (pool.volume24hUsd ?? 0) <= 0) {
       qualityStatus = "inactive";
       reason = "No 24h swap volume observed in this pool.";
+    } else if (isDirectOnChainPool && pool.volume24hUsd === null) {
+      qualityStatus = "valid";
+      reason =
+        "Pool initialized and liquidity verified on-chain; external 24h volume indexing pending.";
     }
 
     return {

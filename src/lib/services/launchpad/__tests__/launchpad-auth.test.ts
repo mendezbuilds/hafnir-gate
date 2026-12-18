@@ -69,6 +69,10 @@ vi.mock("viem", async () => {
     ...actual,
     createPublicClient: () => ({
       getTransactionReceipt: mockGetTransactionReceipt,
+      getTransaction: vi.fn().mockResolvedValue({
+        value: BigInt("400000000000000"),
+        input: "0x",
+      }),
     }),
   };
 });
@@ -224,31 +228,43 @@ describe("Milestone 2.1: Launchpad creator wallet ownership & signer authorizati
   });
 
   it("rejects Robinhood launch confirmation when transaction sender does not match creatorWallet", async () => {
-    state.launchRow = {
-      id: "launch_rh_1",
-      creatorUserId: "user_1",
-      creatorWallet: EVM_CREATOR,
-      network: "robinhood",
-      launchMechanism: "instant_pool",
-      launchProvider: "robinhood_uniswap_v3",
-      tokenMintAddress: getAddress("0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168"),
-      launchStatus: "prepared",
-      graduated: false,
-      createdAt: new Date(),
-    };
+    const prevTreasury = process.env.HAFNIR_ROBINHOOD_TREASURY;
+    process.env.HAFNIR_ROBINHOOD_TREASURY = getAddress(
+      "0x2222222222222222222222222222222222222222",
+    );
+    try {
+      state.launchRow = {
+        id: "launch_rh_1",
+        creatorUserId: "user_1",
+        creatorWallet: EVM_CREATOR,
+        network: "robinhood",
+        launchMechanism: "instant_pool",
+        launchProvider: "robinhood_uniswap_v3",
+        tokenMintAddress: getAddress("0x5fc5360D0400a0Fd4f2af552ADD042D716F1d168"),
+        launchStatus: "prepared",
+        graduated: false,
+        createdAt: new Date(),
+      };
 
-    mockGetTransactionReceipt.mockResolvedValueOnce({
-      status: "success",
-      from: EVM_OTHER,
-      blockNumber: BigInt(100),
-    });
+      mockGetTransactionReceipt.mockResolvedValueOnce({
+        status: "success",
+        from: EVM_OTHER,
+        to: process.env.HAFNIR_ROBINHOOD_TREASURY,
+        blockNumber: BigInt(100),
+      });
 
-    const res = await confirmSolanaTokenLaunch("user_1", {
-      launchId: "launch_rh_1",
-      txSignature: `0x${"a".repeat(64)}`,
-    });
+      const res = await confirmSolanaTokenLaunch("user_1", {
+        launchId: "launch_rh_1",
+        txSignature: `0x${"a".repeat(64)}`,
+        creationFeeTxHash: `0x${"b".repeat(64)}`,
+        setupTxSignature: `0x${"c".repeat(64)}`,
+      });
 
-    expect(res.ok).toBe(false);
-    if (!res.ok) expect(res.error).toContain("Transaction sender does not match launch creator wallet");
+      expect(res.ok).toBe(false);
+      if (!res.ok) expect(res.error).toContain("sender does not match launch creator wallet");
+    } finally {
+      if (prevTreasury === undefined) delete process.env.HAFNIR_ROBINHOOD_TREASURY;
+      else process.env.HAFNIR_ROBINHOOD_TREASURY = prevTreasury;
+    }
   });
 });
