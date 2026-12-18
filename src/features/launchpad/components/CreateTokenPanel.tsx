@@ -408,7 +408,10 @@ export function CreateTokenPanel({
             ? initialQuoteLiquidity
             : undefined,
         initialBaseLiquidityPct: platformPoolPct,
-        initialBuyAmount,
+        initialBuyAmount:
+          !isEvm && launchMechanism === "bonding_curve"
+            ? undefined
+            : initialBuyAmount,
         slippageBps,
         idempotencyKey: launchIntentKey,
         forceRefresh,
@@ -1483,7 +1486,12 @@ export function CreateTokenPanel({
                   </button>
                   <button
                     type="button"
-                    onClick={() => setLaunchMechanism("bonding_curve")}
+                    onClick={() => {
+                      setLaunchMechanism("bonding_curve");
+                      if (!isEvm) {
+                        setInitialBuyAmount("");
+                      }
+                    }}
                     className={`rounded-xl border px-3 py-2 text-xs font-medium transition cursor-pointer ${
                       launchMechanism === "bonding_curve"
                         ? "border-[#19e6a2]/45 bg-[#19e6a2]/15 text-[#84fbe0]"
@@ -1639,43 +1647,45 @@ export function CreateTokenPanel({
               ) : null}
             </div>
 
-            {/* Clearly Separated Optional Creator Initial Buy */}
-            <div className="flex flex-col gap-2 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5">
-              <div className="flex items-center justify-between gap-2">
-                <label className="text-[11px] font-semibold text-[#f4f8fa]">
-                  Optional Creator Initial Buy ({quoteSymbol})
-                </label>
-                <span className="text-[10px] text-[#7f94a0]">
-                  Separate from pool liquidity
-                </span>
+            {/* Clearly Separated Optional Creator Initial Buy (not shown for Solana DBC) */}
+            {(isEvm || launchMechanism === "instant_pool") && (
+              <div className="flex flex-col gap-2 rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5">
+                <div className="flex items-center justify-between gap-2">
+                  <label className="text-[11px] font-semibold text-[#f4f8fa]">
+                    Optional Creator Initial Buy ({quoteSymbol})
+                  </label>
+                  <span className="text-[10px] text-[#7f94a0]">
+                    Separate from pool liquidity
+                  </span>
+                </div>
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+                  <Input
+                    value={initialBuyAmount}
+                    onChange={(e) => setInitialBuyAmount(e.target.value)}
+                    placeholder={`0.0 ${quoteSymbol} (optional)`}
+                    className="sm:col-span-2"
+                  />
+                  {isEvm && (
+                    <select
+                      aria-label="Slippage tolerance"
+                      value={slippageBps}
+                      onChange={(e) => setSlippageBps(Number(e.target.value))}
+                      className="rounded-xl border border-white/[0.1] bg-[#0d141b] px-2.5 py-2 text-xs text-[#d6e2e9]"
+                    >
+                      <option value={100}>Slippage: 1%</option>
+                      <option value={300}>Slippage: 3%</option>
+                      <option value={500}>Slippage: 5%</option>
+                      <option value={1000}>Slippage: 10%</option>
+                    </select>
+                  )}
+                </div>
+                <p className="text-[11px] text-[#7f94a0]">
+                  {isEvm
+                    ? "Routed through the HAFNIR Fee Router with non-zero slippage protection immediately after pool creation."
+                    : "Purchases tokens for your wallet as a separate swap immediately after pool creation."}
+                </p>
               </div>
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
-                <Input
-                  value={initialBuyAmount}
-                  onChange={(e) => setInitialBuyAmount(e.target.value)}
-                  placeholder={`0.0 ${quoteSymbol} (optional)`}
-                  className="sm:col-span-2"
-                />
-                {isEvm && (
-                  <select
-                    aria-label="Slippage tolerance"
-                    value={slippageBps}
-                    onChange={(e) => setSlippageBps(Number(e.target.value))}
-                    className="rounded-xl border border-white/[0.1] bg-[#0d141b] px-2.5 py-2 text-xs text-[#d6e2e9]"
-                  >
-                    <option value={100}>Slippage: 1%</option>
-                    <option value={300}>Slippage: 3%</option>
-                    <option value={500}>Slippage: 5%</option>
-                    <option value={1000}>Slippage: 10%</option>
-                  </select>
-                )}
-              </div>
-              <p className="text-[11px] text-[#7f94a0]">
-                {isEvm
-                  ? "Routed through the HAFNIR Fee Router with non-zero slippage protection immediately after pool creation."
-                  : "Purchases tokens for your wallet as a separate swap immediately after pool creation."}
-              </p>
-            </div>
+            )}
 
             {launchMechanism === "bonding_curve" && (
               <div className="rounded-xl border border-[#19e6a2]/20 bg-[#19e6a2]/5 p-3 text-xs">

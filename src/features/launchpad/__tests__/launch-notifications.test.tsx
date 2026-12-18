@@ -648,4 +648,80 @@ describe("LaunchOutcomeNotification & Lifecycle Regression Suite", () => {
     expect(screen.getAllByText("confirmed").length).toBeGreaterThanOrEqual(4);
     expect(screen.queryByText(/has not landed on-chain/i)).toBeNull();
   });
+
+  it("clears and omits initialBuyAmount when switching from Instant Pool to Solana Bonding Curve", async () => {
+    const serialized = buildDummySerializedTx();
+    const preparedBodies: Array<Record<string, unknown>> = [];
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input, init) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/launchpad/fee-quote")) {
+        return new Response(
+          JSON.stringify({
+            solUsd: 100,
+            feeLamports: "10000000",
+            feeSolFormatted: "0.01",
+            feeUsd: 1,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/launchpad/prepare")) {
+        preparedBodies.push(JSON.parse(String(init?.body ?? "{}")) as Record<string, unknown>);
+        return new Response(
+          JSON.stringify({
+            launchId: "launch_dbc_clean_1",
+            idempotencyKey: "user_1:dbc_clean_1",
+            network: "solana-devnet",
+            cluster: "devnet",
+            launchMechanism: "bonding_curve",
+            launchProvider: "meteora_dbc",
+            tokenMintAddress: mintPk.toBase58(),
+            poolAddress: poolPk.toBase58(),
+            serializedTransactions: [serialized],
+            transactionLabels: ["Step 1: Create SPL Token & DBC Curve"],
+            transactionStepKinds: ["setup"],
+            blockhash: "11111111111111111111111111111111",
+            lastValidBlockHeight: 999999,
+            estimatedTotalCostSol: "0.02",
+            reviewSummary: {
+              providerLabel: "Meteora DBC",
+              mechanismLabel: "Bonding Curve",
+              authoritiesLabel: "Revoked (Immutable)",
+              feeLabel: "$1.00 (0.01 SOL)",
+            },
+          }),
+          { status: 200 },
+        );
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    renderWithClient(<CreateTokenPanel onLaunchConfirmed={vi.fn()} />);
+
+    fireEvent.change(screen.getByPlaceholderText(/e\.g\. Hafnir Pepe/i), {
+      target: { value: "Curve Clean" },
+    });
+    fireEvent.change(screen.getByPlaceholderText("HPEPE"), {
+      target: { value: "CRVC" },
+    });
+    // User enters initial buy while on Instant Pool
+    fireEvent.change(screen.getByPlaceholderText(/0\.0 SOL \(optional\)/i), {
+      target: { value: "0.1" },
+    });
+
+    // Switch to Bonding Curve -> Initial Buy field should hide and not be sent
+    fireEvent.click(screen.getByRole("button", { name: /Bonding Curve/i }));
+    expect(screen.queryByPlaceholderText(/0\.0 SOL \(optional\)/i)).toBeNull();
+
+    fireEvent.click(
+      screen.getByRole("button", { name: /Review Launch Transaction/i }),
+    );
+
+    expect(
+      await screen.findByRole("button", { name: /Sign & Launch/i }),
+    ).toBeTruthy();
+    expect(preparedBodies).toHaveLength(1);
+    expect(preparedBodies[0]?.launchMechanism).toBe("bonding_curve");
+    expect(preparedBodies[0]?.initialBuyAmount).toBeUndefined();
+  });
 });

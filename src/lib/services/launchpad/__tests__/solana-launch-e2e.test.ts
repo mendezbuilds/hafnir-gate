@@ -2128,6 +2128,27 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
         expect(okRes.data.launchProvider).toBe("meteora_dbc");
         expect(okRes.data.cluster).toBe("devnet");
       }
+
+      // Explicitly requested nonzero initialBuyAmount on DBC must be rejected before charging $1 or creating mint
+      mockDb.insert.mockClear();
+      const explicitBuyRes = await prepareSolanaTokenLaunch(
+        "user_1",
+        {
+          ...baseDevnetInput(),
+          launchMechanism: "bonding_curve",
+          initialQuoteLiquidity: "0",
+          initialBuyAmount: "0.1",
+          idempotencyKey: "intent_dbc_devnet_explicit_buy",
+        },
+        "https://hafnir.app",
+      );
+      expect(explicitBuyRes.ok).toBe(false);
+      if (!explicitBuyRes.ok) {
+        expect(explicitBuyRes.error).toMatch(
+          /Creator initial buy on Meteora DBC bonding curve is not yet supported/i,
+        );
+      }
+      expect(mockDb.insert).not.toHaveBeenCalled();
     } finally {
       if (prevDevnetDbc === undefined) {
         delete process.env.METEORA_DBC_CONFIG_DEVNET;
