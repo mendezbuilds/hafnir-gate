@@ -96,11 +96,16 @@ import {
   syncSolanaBondingGraduation,
 } from "../launch-service";
 import {
+  createMeteoraDammV2SwapInstruction,
+  findAssociatedTokenAddress,
   findMeteoraDammV2Addresses,
   findMeteoraDbcAddresses,
   METEORA_DAMM_V2_PROGRAM_ID,
   METEORA_DBC_PROGRAM_ID,
   RAYDIUM_CPMM_PROGRAM_IDS,
+  SPL_TOKEN_PROGRAM_ID,
+  TOKEN_2022_PROGRAM_ID,
+  verifyMeteoraDammV2PoolAndVaults,
 } from "../solana-instructions";
 
 describe("Solana Launchpad E2E ($1 Fee, Instant Pool, Bonding Curve, Graduation)", () => {
@@ -1182,6 +1187,98 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
     expect(conf.ok).toBe(true);
     if (conf.ok) {
       expect(conf.data.launchStatus).toBe("confirmed");
+    }
+  });
+
+  it("derives Meteora DAMM v2 swap ATAs and program keys for both Tokenkeg and Token-2022, and validates pool/vault ownership", async () => {
+    const tokenAMint = (await Keypair.generate()).publicKey;
+    const tokenBMint = new PublicKey(SOLANA_WSOL_MINT);
+
+    const token2022SwapIx = await createMeteoraDammV2SwapInstruction({
+      payer: creator.publicKey,
+      tokenAMint,
+      tokenBMint,
+      inputMint: tokenBMint,
+      outputMint: tokenAMint,
+      amountIn: BigInt(100_000_000),
+      minimumAmountOut: BigInt(1),
+      tokenAProgram: TOKEN_2022_PROGRAM_ID,
+      tokenBProgram: SPL_TOKEN_PROGRAM_ID,
+    });
+
+    const expectedInputAta = await findAssociatedTokenAddress(
+      creator.publicKey,
+      tokenBMint,
+      SPL_TOKEN_PROGRAM_ID,
+    );
+    const expectedOutputAta = await findAssociatedTokenAddress(
+      creator.publicKey,
+      tokenAMint,
+      TOKEN_2022_PROGRAM_ID,
+    );
+    expect(token2022SwapIx.keys[2].pubkey.toBase58()).toBe(
+      expectedInputAta.toBase58(),
+    );
+    expect(token2022SwapIx.keys[3].pubkey.toBase58()).toBe(
+      expectedOutputAta.toBase58(),
+    );
+    expect(token2022SwapIx.keys[9].pubkey.toBase58()).toBe(
+      TOKEN_2022_PROGRAM_ID.toBase58(),
+    );
+    expect(token2022SwapIx.keys[10].pubkey.toBase58()).toBe(
+      SPL_TOKEN_PROGRAM_ID.toBase58(),
+    );
+
+    const dammAddrs = await findMeteoraDammV2Addresses({
+      tokenAMint,
+      tokenBMint,
+    });
+
+    const validCheck = await verifyMeteoraDammV2PoolAndVaults(
+      {
+        getAccountInfo: async (pk) => {
+          if (pk.equals(dammAddrs.pool)) {
+            return { owner: METEORA_DAMM_V2_PROGRAM_ID };
+          }
+          if (pk.equals(dammAddrs.tokenAVault)) {
+            return { owner: TOKEN_2022_PROGRAM_ID };
+          }
+          return { owner: SPL_TOKEN_PROGRAM_ID };
+        },
+      },
+      {
+        pool: dammAddrs.pool,
+        tokenAVault: dammAddrs.tokenAVault,
+        tokenBVault: dammAddrs.tokenBVault,
+        tokenAProgram: TOKEN_2022_PROGRAM_ID,
+        tokenBProgram: SPL_TOKEN_PROGRAM_ID,
+      },
+    );
+    expect(validCheck).toEqual({ ok: true });
+
+    const wrongPoolOwner = await verifyMeteoraDammV2PoolAndVaults(
+      {
+        getAccountInfo: async (pk) => {
+          if (pk.equals(dammAddrs.pool)) {
+            return {
+              owner: new PublicKey("11111111111111111111111111111111"),
+            };
+          }
+          return { owner: SPL_TOKEN_PROGRAM_ID };
+        },
+      },
+      {
+        pool: dammAddrs.pool,
+        tokenAVault: dammAddrs.tokenAVault,
+        tokenBVault: dammAddrs.tokenBVault,
+      },
+    );
+    expect(wrongPoolOwner.ok).toBe(false);
+    if (!wrongPoolOwner.ok) {
+      expect(wrongPoolOwner.error).toContain(dammAddrs.pool.toBase58());
+      expect(wrongPoolOwner.error).toContain(
+        METEORA_DAMM_V2_PROGRAM_ID.toBase58(),
+      );
     }
   });
 });

@@ -736,7 +736,17 @@ export async function prepareSolanaTokenLaunch(
         );
       }
 
+      const creatorOutputAta = await findAssociatedTokenAddress(
+        creatorPubkey,
+        mintPubkey,
+      );
       tx3.add(
+        createAssociatedTokenAccountIdempotentInstruction({
+          payer: creatorPubkey,
+          ata: creatorOutputAta,
+          owner: creatorPubkey,
+          mint: mintPubkey,
+        }),
         await createMeteoraDammV2SwapInstruction({
           payer: creatorPubkey,
           tokenAMint: mintPubkey,

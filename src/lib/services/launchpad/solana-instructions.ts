@@ -817,6 +817,63 @@ export async function createMeteoraDammV2InitializeCustomizablePoolInstruction(p
   };
 }
 
+export async function verifyMeteoraDammV2PoolAndVaults(
+  connection: {
+    getAccountInfo: (
+      pubkey: PublicKey,
+      commitment?: "confirmed" | "finalized" | "processed",
+    ) => Promise<{ owner: PublicKey | string } | null>;
+  },
+  params: {
+    pool: PublicKey;
+    tokenAVault: PublicKey;
+    tokenBVault: PublicKey;
+    tokenAProgram?: PublicKey;
+    tokenBProgram?: PublicKey;
+  },
+): Promise<{ ok: true } | { ok: false; error: string }> {
+  const expectedAProgram = (
+    params.tokenAProgram ?? SPL_TOKEN_PROGRAM_ID
+  ).toBase58();
+  const expectedBProgram = (
+    params.tokenBProgram ?? SPL_TOKEN_PROGRAM_ID
+  ).toBase58();
+  const expectedPoolOwner = METEORA_DAMM_V2_PROGRAM_ID.toBase58();
+
+  const [poolInfo, vaultAInfo, vaultBInfo] = await Promise.all([
+    connection.getAccountInfo(params.pool, "confirmed"),
+    connection.getAccountInfo(params.tokenAVault, "confirmed"),
+    connection.getAccountInfo(params.tokenBVault, "confirmed"),
+  ]);
+
+  if (!poolInfo) {
+    return {
+      ok: false,
+      error: `Meteora DAMM v2 pool ${params.pool.toBase58()} does not exist on-chain yet.`,
+    };
+  }
+  const actualPoolOwner = String(poolInfo.owner);
+  if (actualPoolOwner !== expectedPoolOwner) {
+    return {
+      ok: false,
+      error: `Meteora DAMM v2 pool ${params.pool.toBase58()} is owned by ${actualPoolOwner}, expected ${expectedPoolOwner}.`,
+    };
+  }
+  if (!vaultAInfo || String(vaultAInfo.owner) !== expectedAProgram) {
+    return {
+      ok: false,
+      error: `Meteora DAMM v2 tokenA vault ${params.tokenAVault.toBase58()} is owned by ${vaultAInfo ? String(vaultAInfo.owner) : "uninitialized"}, expected ${expectedAProgram}.`,
+    };
+  }
+  if (!vaultBInfo || String(vaultBInfo.owner) !== expectedBProgram) {
+    return {
+      ok: false,
+      error: `Meteora DAMM v2 tokenB vault ${params.tokenBVault.toBase58()} is owned by ${vaultBInfo ? String(vaultBInfo.owner) : "uninitialized"}, expected ${expectedBProgram}.`,
+    };
+  }
+  return { ok: true };
+}
+
 export async function createMeteoraDammV2SwapInstruction(params: {
   payer: PublicKey;
   tokenAMint: PublicKey;
@@ -825,7 +882,30 @@ export async function createMeteoraDammV2SwapInstruction(params: {
   outputMint: PublicKey;
   amountIn: bigint;
   minimumAmountOut: bigint;
+  tokenAProgram?: PublicKey;
+  tokenBProgram?: PublicKey;
 }): Promise<TransactionInstruction> {
+  const tokenAProgram = params.tokenAProgram ?? SPL_TOKEN_PROGRAM_ID;
+  const tokenBProgram = params.tokenBProgram ?? SPL_TOKEN_PROGRAM_ID;
+
+  const isInputA = params.inputMint.toBase58() === params.tokenAMint.toBase58();
+  const isOutputA =
+    params.outputMint.toBase58() === params.tokenAMint.toBase58();
+  if (
+    (!isInputA &&
+      params.inputMint.toBase58() !== params.tokenBMint.toBase58()) ||
+    (!isOutputA &&
+      params.outputMint.toBase58() !== params.tokenBMint.toBase58()) ||
+    params.inputMint.toBase58() === params.outputMint.toBase58()
+  ) {
+    throw new Error(
+      "Invalid swap mints: inputMint and outputMint must be distinct pool mints (tokenAMint and tokenBMint).",
+    );
+  }
+
+  const inputTokenProgram = isInputA ? tokenAProgram : tokenBProgram;
+  const outputTokenProgram = isOutputA ? tokenAProgram : tokenBProgram;
+
   const addrs = await findMeteoraDammV2Addresses({
     tokenAMint: params.tokenAMint,
     tokenBMint: params.tokenBMint,
@@ -834,10 +914,12 @@ export async function createMeteoraDammV2SwapInstruction(params: {
   const inputTokenAccount = await findAssociatedTokenAddress(
     params.payer,
     params.inputMint,
+    inputTokenProgram,
   );
   const outputTokenAccount = await findAssociatedTokenAddress(
     params.payer,
     params.outputMint,
+    outputTokenProgram,
   );
 
   const data = Buffer.concat([
@@ -862,8 +944,8 @@ export async function createMeteoraDammV2SwapInstruction(params: {
       { pubkey: params.tokenAMint, isSigner: false, isWritable: false },
       { pubkey: params.tokenBMint, isSigner: false, isWritable: false },
       { pubkey: params.payer, isSigner: true, isWritable: false },
-      { pubkey: SPL_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
-      { pubkey: SPL_TOKEN_PROGRAM_ID, isSigner: false, isWritable: false },
+      { pubkey: tokenAProgram, isSigner: false, isWritable: false },
+      { pubkey: tokenBProgram, isSigner: false, isWritable: false },
       // Optional referral_token_account omitted using programId
       { pubkey: METEORA_DAMM_V2_PROGRAM_ID, isSigner: false, isWritable: false },
       { pubkey: addrs.eventAuthority, isSigner: false, isWritable: false },

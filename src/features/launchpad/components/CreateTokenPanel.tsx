@@ -4,6 +4,7 @@ import { useConnection, useWallet } from "@solana/wallet-adapter-react";
 import {
   type Blockhash,
   Connection,
+  PublicKey,
   VersionedTransaction,
 } from "@solana/web3.js";
 import { useQuery, useQueryClient } from "@tanstack/react-query";
@@ -517,6 +518,43 @@ export function CreateTokenPanel({
           const label =
             activePrepared.transactionLabels[i] ??
             `Transaction ${i + 1}/${activePrepared.serializedTransactions.length}`;
+
+          // Before submitting Step 3 (Initial Buy) on Meteora DAMM v2, wait for the
+          // newly initialized pool account to be visible & owned by cp_amm on this RPC node
+          // to prevent Anchor 3007 (AccountOwnedByWrongProgram) during preflight simulation.
+          if (
+            activePrepared.launchProvider === "meteora_damm_v2" &&
+            activePrepared.poolAddress &&
+            /Initial Buy/i.test(label) &&
+            typeof connection.getAccountInfo === "function"
+          ) {
+            setStatusMessage(
+              "Verifying Meteora DAMM v2 pool state before initial buy...",
+            );
+            const expectedOwner = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG";
+            const poolPk = new PublicKey(activePrepared.poolAddress);
+            let actualOwner = "uninitialized";
+            let poolReady = false;
+            for (let attempt = 0; attempt < 8; attempt += 1) {
+              const info = await connection
+                .getAccountInfo(poolPk, "confirmed")
+                .catch(() => null);
+              if (info) {
+                actualOwner = String(info.owner);
+                if (actualOwner === expectedOwner) {
+                  poolReady = true;
+                  break;
+                }
+              }
+              await new Promise((r) => setTimeout(r, 1000));
+            }
+            if (!poolReady) {
+              throw new Error(
+                `${label} aborted before signing: pool ${activePrepared.poolAddress} is owned by ${actualOwner}, expected ${expectedOwner}. Your token and pool are safe—click Sign & Launch to retry Step 3 without re-paying the $1 fee.`,
+              );
+            }
+          }
+
           setStatusMessage(`Awaiting wallet signature: ${label}...`);
 
           const rawBytes = base64ToUint8Array(

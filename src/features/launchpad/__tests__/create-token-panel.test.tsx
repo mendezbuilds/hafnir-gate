@@ -841,4 +841,126 @@ describe("CreateTokenPanel RPC & blockheight confirmation", () => {
     renderPanel();
     await screen.findByText(/Refreshed Token \(RFRS\) Confirmed On-Chain/i);
   });
+
+  it("resumes only Step 3 initial buy after Step 1 & Step 2 succeed and Step 3 fails with 3007, without re-charging fee or liquidity", async () => {
+    window.sessionStorage.clear();
+    const blockhash = "11111111111111111111111111111111";
+    const tx1 = await buildDummyLegacyTxBase64(blockhash);
+    const tx2 = await buildDummyLegacyTxBase64(blockhash);
+    const tx3 = await buildDummyLegacyTxBase64(blockhash);
+    const sig1 = "1".repeat(88);
+    const sig2 = "2".repeat(88);
+    const sig3 = "3".repeat(88);
+
+    mockSendSolTx
+      .mockResolvedValueOnce(sig1)
+      .mockResolvedValueOnce(sig2)
+      .mockRejectedValueOnce(new Error("AccountOwnedByWrongProgram (3007)"))
+      .mockResolvedValueOnce(sig3);
+    mockDevnetConfirm.mockResolvedValue({ value: { err: null } });
+
+    const confirmedRecord = {
+      id: "launch_step3_retry",
+      tokenName: "Step3 Retry Token",
+      tokenSymbol: "S3RT",
+      tokenMintAddress: "Mint111111111111111111111111111111111111111",
+      poolAddress: "Pool111111111111111111111111111111111111111",
+      network: "solana-devnet",
+      launchStatus: "confirmed",
+      feeStatus: "paid",
+      txSignature: sig2,
+      setupTxSignature: sig1,
+      initialBuyTxSignature: sig3,
+    };
+
+    let prepareCalls = 0;
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input) => {
+      const url = typeof input === "string" ? input : input.toString();
+      if (url.includes("/api/launchpad/fee-quote")) {
+        return new Response(
+          JSON.stringify({ amountUsd: "1.00", quoteAvailable: true }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/launchpad/prepare")) {
+        prepareCalls += 1;
+        return new Response(
+          JSON.stringify({
+            launchId: "launch_step3_retry",
+            chainFamily: "solana",
+            network: "solana-devnet",
+            cluster: "devnet",
+            launchMechanism: "instant_pool",
+            launchProvider: "meteora_damm_v2",
+            tokenMintAddress: confirmedRecord.tokenMintAddress,
+            poolAddress: confirmedRecord.poolAddress,
+            curveAddress: null,
+            metadataUri: "https://hafnir.app/meta.json",
+            quoteMintAddress: "So11111111111111111111111111111111111111112",
+            quoteSymbol: "SOL",
+            serializedTransactions: [tx1, tx2, tx3],
+            transactionLabels: [
+              "Step 1: Create SPL Token",
+              "Step 2: Initialize Meteora DAMM v2 Pool",
+              "Step 3: Creator Initial Buy (0.1 SOL)",
+            ],
+            blockhash,
+            lastValidBlockHeight: 777777,
+            reviewSummary: {
+              tokenName: "Step3 Retry Token",
+              tokenSymbol: "S3RT",
+              category: "meme",
+              decimals: 9,
+              initialSupply: "1000000000",
+              initialLiquidity: "0.01 SOL + 80% S3RT",
+              initialBuySummary: "0.1 SOL",
+              estimatedInitialBuyTokens: null,
+              graduationTarget: null,
+              estimatedNetworkFee: "~0.015 SOL",
+              authorityGuarantee: "Revoked",
+              providerLabel: "Meteora DAMM v2 (Instant Pool)",
+            },
+          }),
+          { status: 201 },
+        );
+      }
+      if (url.includes("/api/launchpad/reconcile")) {
+        return new Response(JSON.stringify({ launch: confirmedRecord }), {
+          status: 200,
+        });
+      }
+      if (url.includes("/api/launchpad/confirm")) {
+        return new Response(JSON.stringify({ launch: confirmedRecord }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    renderPanel();
+    fireEvent.change(screen.getByPlaceholderText(/Hafnir Pepe/i), {
+      target: { value: "Step3 Retry Token" },
+    });
+    fireEvent.change(screen.getByPlaceholderText(/HPEPE/i), {
+      target: { value: "S3RT" },
+    });
+    fireEvent.click(
+      screen.getByRole("button", { name: /Review Launch Transaction/i }),
+    );
+    const signBtn = await screen.findByRole("button", {
+      name: /Sign & Launch/i,
+    });
+    fireEvent.click(signBtn);
+
+    await screen.findByText(/AccountOwnedByWrongProgram \(3007\)/i);
+    expect(mockSendSolTx).toHaveBeenCalledTimes(3);
+
+    // Retry: must ONLY submit Step 3 (4th call total), NOT re-prepare or re-run Step 1/Step 2
+    fireEvent.click(
+      await screen.findByRole("button", { name: /Sign & Launch/i }),
+    );
+    await screen.findByText(/Step3 Retry Token \(S3RT\) Confirmed On-Chain/i);
+    expect(mockSendSolTx).toHaveBeenCalledTimes(4);
+    expect(prepareCalls).toBe(1);
+  });
 });
