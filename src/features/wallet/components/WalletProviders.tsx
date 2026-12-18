@@ -15,12 +15,17 @@ import { wagmiConfig } from "@/features/wallet/config/wagmi";
 import { getSolanaBrowserRpcUrl } from "@/features/wallet/lib/solana-rpc";
 import { ConnectWalletModal } from "./ConnectWalletModal";
 import {
+  UnifiedWalletBridge,
+  useOptionalUnifiedWallet,
+  type UnifiedWalletState,
+} from "./UnifiedWalletContext";
+import {
   WalletModalContext,
   useWalletModal,
   type WalletModalContextValue,
 } from "./WalletModalContext";
 
-export { useWalletModal };
+export { useOptionalUnifiedWallet, useWalletModal, type UnifiedWalletState };
 
 export function WalletProviders({ children }: { children: ReactNode }) {
   const [queryClient] = useState(() => new QueryClient());
@@ -52,21 +57,23 @@ export function WalletProviders({ children }: { children: ReactNode }) {
   );
 
   return (
-    <WagmiProvider config={wagmiConfig} reconnectOnMount={false}>
+    <WagmiProvider config={wagmiConfig} reconnectOnMount={true}>
       <QueryClientProvider client={queryClient}>
         <ConnectionProvider endpoint={solanaEndpoint}>
-          <WalletProvider wallets={solanaWallets} autoConnect={false}>
-            <WalletModalContext.Provider value={contextValue}>
-              {children}
-              {modalOpen ? (
-                <ConnectWalletModal
-                  open={modalOpen}
-                  onClose={() => setModalOpen(false)}
-                  mode={modalMode}
-                  onSuccess={onSuccessCb}
-                />
-              ) : null}
-            </WalletModalContext.Provider>
+          <WalletProvider wallets={solanaWallets} autoConnect={true}>
+            <UnifiedWalletBridge>
+              <WalletModalContext.Provider value={contextValue}>
+                {children}
+                {modalOpen ? (
+                  <ConnectWalletModal
+                    open={modalOpen}
+                    onClose={() => setModalOpen(false)}
+                    mode={modalMode}
+                    onSuccess={onSuccessCb}
+                  />
+                ) : null}
+              </WalletModalContext.Provider>
+            </UnifiedWalletBridge>
           </WalletProvider>
         </ConnectionProvider>
       </QueryClientProvider>

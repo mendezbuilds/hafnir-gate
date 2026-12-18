@@ -176,7 +176,9 @@ export function TokenInspectorTerminal({
   compact = false,
 }: TokenInspectorTerminalProps) {
   const queryClient = useQueryClient();
-  const { publicKey, connected } = useWallet();
+  const { publicKey: rawPublicKey, connected: rawConnected, wallet: solWallet } = useWallet();
+  const publicKey = rawPublicKey ?? solWallet?.adapter?.publicKey ?? null;
+  const connected = Boolean(publicKey) && (rawConnected || Boolean(solWallet?.adapter?.connected));
   const [selectedPoolOverride, setSelectedPoolOverride] = useState<string | null>(
     null,
   );

@@ -14,6 +14,7 @@ import {
 } from "lucide-react";
 import { Badge, Button, GlassPanel } from "@/components/ui";
 import { useWalletModal } from "@/features/wallet/components/WalletProviders";
+import { useOptionalUnifiedWallet } from "@/features/wallet/components/UnifiedWalletContext";
 import { signOut } from "@/lib/auth/auth-client";
 import type { AuthenticatedUser } from "@/lib/auth/session";
 import { GlobalChainSwitcher } from "./GlobalChainSwitcher";
@@ -43,6 +44,7 @@ export function Topbar({
 }: TopbarProps) {
   const router = useRouter();
   const { openWalletModal } = useWalletModal();
+  const unifiedWallet = useOptionalUnifiedWallet();
   const [menuOpen, setMenuOpen] = useState(false);
   const [notifOpen, setNotifOpen] = useState(false);
   const [isSigningOut, setIsSigningOut] = useState(false);
@@ -51,6 +53,11 @@ export function Topbar({
   const notifRef = useRef<HTMLDivElement>(null);
 
   const primaryWallet = wallets[0];
+  const connectedAddress =
+    unifiedWallet?.solanaAddress ??
+    unifiedWallet?.evmAddress ??
+    primaryWallet?.address ??
+    null;
 
   useEffect(() => {
     if (!menuOpen && !notifOpen) return;
@@ -148,7 +155,7 @@ export function Topbar({
           size="sm"
           className="rounded-xl border-[#19e6a2]/30 text-[#6ff7cb]"
           rightIcon={
-            primaryWallet ? undefined : (
+            connectedAddress ? undefined : (
               <ArrowRight className="h-3.5 w-3.5 text-[#19e6a2]" />
             )
           }
@@ -159,10 +166,10 @@ export function Topbar({
             })
           }
         >
-          {primaryWallet ? (
+          {connectedAddress ? (
             <span className="inline-flex items-center gap-1.5 font-mono text-xs">
               <span className="h-1.5 w-1.5 rounded-full bg-[#19e6a2]" />
-              {shortenAddress(primaryWallet.address)}
+              {shortenAddress(connectedAddress)}
             </span>
           ) : (
             <>

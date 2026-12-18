@@ -17,6 +17,7 @@ import {
 import { useEffect, useMemo, useRef, useState } from "react";
 import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, Button, GlassPanel, Input } from "@/components/ui";
+import { useOptionalUnifiedWallet } from "@/features/wallet/components/UnifiedWalletContext";
 import { useOptionalWalletModal } from "@/features/wallet/components/WalletModalContext";
 import {
   isExecutionEligibleSpotAsset,
@@ -108,7 +109,22 @@ export function JupiterSwapPanel({
 }: JupiterSwapPanelProps) {
   const queryClient = useQueryClient();
   const { connection } = useConnection();
-  const { publicKey, connected, signTransaction, sendTransaction } = useWallet();
+  const {
+    publicKey: rawPublicKey,
+    connected: rawConnected,
+    wallet: solWallet,
+    signTransaction,
+    sendTransaction,
+  } = useWallet();
+  const unifiedWallet = useOptionalUnifiedWallet();
+  const publicKey =
+    unifiedWallet?.solanaPublicKey ??
+    rawPublicKey ??
+    solWallet?.adapter?.publicKey ??
+    null;
+  const connected =
+    unifiedWallet?.solanaConnected ??
+    (Boolean(publicKey) && (rawConnected || Boolean(solWallet?.adapter?.connected)));
   const walletModal = useOptionalWalletModal();
   const openWalletModal = walletModal?.openWalletModal ?? (() => {});
 

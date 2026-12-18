@@ -61,8 +61,13 @@ export function CreateTokenPanel({
   const queryClient = useQueryClient();
   const { activeNetwork } = useGlobalNetwork();
   const { connection: mainnetConnection } = useConnection();
-  const { publicKey, connected: solConnected, sendTransaction: sendSolTx } =
-    useWallet();
+  const {
+    publicKey,
+    connected: solConnected,
+    connecting: solConnecting,
+    wallet: solWallet,
+    sendTransaction: sendSolTx,
+  } = useWallet();
   const {
     address: evmAddress,
     isConnected: evmConnected,
@@ -110,10 +115,14 @@ export function CreateTokenPanel({
   const quoteSymbol: "SOL" | "ETH" = isEvm ? "ETH" : "SOL";
   const platformDecimals = isEvm ? 18 : 9;
   const platformPoolPct = 80;
-  const walletConnected = isEvm ? evmConnected : solConnected;
+  const resolvedSolPubkey = publicKey ?? solWallet?.adapter?.publicKey ?? null;
+  const isSolConnected =
+    Boolean(resolvedSolPubkey) &&
+    (solConnected || Boolean(solWallet?.adapter?.connected));
+  const walletConnected = isEvm ? evmConnected : isSolConnected;
   const walletAddress = isEvm
     ? (evmAddress ?? null)
-    : (publicKey?.toBase58() ?? null);
+    : (resolvedSolPubkey?.toBase58() ?? null);
   const evmChainMismatch = isEvm && evmConnected && evmChainId !== 4663;
 
   const { data: feeQuote } = useQuery<{
@@ -245,7 +254,19 @@ export function CreateTokenPanel({
   }
 
   async function handleSignAndSubmit() {
-    if (!prepared || !walletConnected || !walletAddress) return;
+    if (!prepared) {
+      setErrorMessage("Prepare a launch transaction before signing.");
+      return;
+    }
+    if (!walletConnected || !walletAddress) {
+      setErrorMessage(
+        isEvm
+          ? "Connect your EVM wallet before signing and launching."
+          : "Connect your Phantom or Solflare wallet before signing and launching.",
+      );
+      openWalletModal({ mode: "link" });
+      return;
+    }
     setErrorMessage(null);
     setIsBusy(true);
     setPhase("signing");
@@ -474,7 +495,9 @@ export function CreateTokenPanel({
               <span className="text-[#96aab6]">
                 {isEvm
                   ? "Connect an EVM wallet for Robinhood Chain"
-                  : "Connect Phantom or Solflare for Solana"}
+                  : solConnecting
+                    ? "Connecting Phantom or Solflare..."
+                    : "Connect Phantom or Solflare for Solana"}
               </span>
             )}
           </div>

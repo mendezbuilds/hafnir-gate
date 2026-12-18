@@ -26,6 +26,7 @@ import {
 import { HafnirLogo } from "@/components/brand/HafnirLogo";
 import { Badge, Button, GlassPanel } from "@/components/ui";
 import { useWalletModal } from "@/features/wallet/components/WalletProviders";
+import { useOptionalUnifiedWallet } from "@/features/wallet/components/UnifiedWalletContext";
 import { PLATFORM_NAV_ITEMS } from "@/lib/navigation";
 import { cn } from "@/lib/utils";
 import type { NavSectionId } from "@/types/navigation";
@@ -81,7 +82,22 @@ export function Sidebar({
   const pathname = usePathname();
   const router = useRouter();
   const { openWalletModal } = useWalletModal();
+  const unifiedWallet = useOptionalUnifiedWallet();
   const primaryWallet = wallets[0];
+  const activeBrowserWallet = unifiedWallet?.solanaAddress
+    ? {
+        address: unifiedWallet.solanaAddress,
+        walletProvider: unifiedWallet.solanaWalletName ?? "Solana",
+        chainFamily: "solana",
+      }
+    : unifiedWallet?.evmAddress
+      ? {
+          address: unifiedWallet.evmAddress,
+          walletProvider: "EVM",
+          chainFamily: "evm",
+        }
+      : null;
+  const displayWallet = activeBrowserWallet ?? primaryWallet ?? null;
 
   const renderPanel = (isMobileDrawer: boolean) => {
     const isCompact = !isMobileDrawer && collapsed;
@@ -187,7 +203,7 @@ export function Sidebar({
         {!isCompact ? (
           <div className="mt-4 flex flex-col gap-3 pt-2">
             <GlassPanel variant="emerald" padding="sm">
-              {primaryWallet ? (
+              {displayWallet ? (
                 <>
                   <div>
                     <Badge
@@ -198,11 +214,11 @@ export function Sidebar({
                       Connected
                     </Badge>
                     <p className="font-mono text-xs font-semibold text-[#f3f7f9]">
-                      {shortenAddress(primaryWallet.address)}
+                      {shortenAddress(displayWallet.address)}
                     </p>
                     <p className="mt-0.5 text-[11px] capitalize text-[#93a7b3]">
-                      {primaryWallet.walletProvider} ·{" "}
-                      {primaryWallet.chainFamily.toUpperCase()}
+                      {displayWallet.walletProvider} ·{" "}
+                      {displayWallet.chainFamily.toUpperCase()}
                       {wallets.length > 1 ? ` (+${wallets.length - 1})` : ""}
                     </p>
                   </div>
@@ -258,7 +274,7 @@ export function Sidebar({
         ) : (
           <button
             type="button"
-            title={primaryWallet ? shortenAddress(primaryWallet.address) : "Connect Wallet"}
+            title={displayWallet ? shortenAddress(displayWallet.address) : "Connect Wallet"}
             onClick={() =>
               openWalletModal({
                 mode: "link",

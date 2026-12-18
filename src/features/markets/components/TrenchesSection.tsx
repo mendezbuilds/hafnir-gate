@@ -140,7 +140,9 @@ export function TrenchesSection({
   const [mobileMenuOpen, setMobileMenuOpen] = useState(false);
   const isMobileViewport = useIsMobileViewport();
   const { connection } = useConnection();
-  const { publicKey, connected } = useWallet();
+  const { publicKey: rawPublicKey, connected: rawConnected, wallet: solWallet } = useWallet();
+  const publicKey = rawPublicKey ?? solWallet?.adapter?.publicKey ?? null;
+  const connected = Boolean(publicKey) && (rawConnected || Boolean(solWallet?.adapter?.connected));
   const [mobileDetailOpen, setMobileDetailOpen] = useState(false);
 
   // Discovery navigation state: mobile uses two-tab Bonding/Graduated switcher; desktop renders both boards simultaneously
