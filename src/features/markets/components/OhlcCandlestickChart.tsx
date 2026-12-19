@@ -130,6 +130,7 @@ export function OhlcCandlestickChart({
     enabled: Boolean(assetOrPool),
     staleTime: 25_000,
     refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
   });
 

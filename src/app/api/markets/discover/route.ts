@@ -217,6 +217,7 @@ export async function GET(request: NextRequest) {
               : undefined,
         search: q,
         limit: 40,
+        includeTotal: false,
       });
       for (const row of catalogRes.items) {
         const spot = mapCatalogAssetToSpotAsset(row);

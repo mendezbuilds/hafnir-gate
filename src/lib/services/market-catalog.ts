@@ -17,6 +17,10 @@ import {
   type ChainNetworkId,
   type SpotAsset,
 } from "@/lib/market-engine";
+import {
+  cachedMarketQuery,
+  invalidateMarketQueryCache,
+} from "./market-query-cache";
 
 export const CATALOG_NETWORKS = ["solana", "robinhood"] as const;
 export type CatalogNetwork = (typeof CATALOG_NETWORKS)[number];
@@ -696,16 +700,22 @@ export interface ListCatalogAssetsQuery {
   sort?: "newest" | "volume" | "liquidity" | "change" | "stalest";
   page?: number;
   limit?: number;
+  includeTotal?: boolean;
 }
 
 export async function listCatalogAssets(
   query: ListCatalogAssetsQuery = {},
 ): Promise<{ items: MarketAssetRow[]; total: number }> {
-  const db = getDb();
+  const includeTotal = query.includeTotal !== false;
   const page = Math.max(1, query.page ?? 1);
   const maxLimit = query.sort === "stalest" ? 200 : 60;
   const limit = Math.max(1, Math.min(query.limit ?? 24, maxLimit));
-  const offset = (page - 1) * limit;
+  const ttlMs = query.sort === "stalest" ? 0 : query.search?.trim() ? 4_000 : 8_000;
+  const cacheKey = `catalog_list:${query.network ?? "all"}:${query.origin ?? "all"}:${Boolean(query.firstPartyOnly)}:${query.launchPlatform ?? ""}:${query.verificationStatus ?? ""}:${query.graduated === undefined ? "any" : String(query.graduated)}:${query.search?.trim().toLowerCase() ?? ""}:${query.sort ?? "newest"}:${page}:${limit}:${includeTotal}`;
+
+  return cachedMarketQuery(cacheKey, ttlMs, async () => {
+    const db = getDb();
+    const offset = (page - 1) * limit;
 
   const conditions = [];
   if (query.firstPartyOnly) {
@@ -785,14 +795,16 @@ export async function listCatalogAssets(
         .limit(limit)
         .offset(offset)
         .then((res) => res.map((r) => r.asset)),
-      db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(marketAsset)
-        .innerJoin(
-          nativeTokenLaunch,
-          eq(nativeTokenLaunch.assetId, marketAsset.id),
-        )
-        .where(whereClause),
+      includeTotal
+        ? db
+            .select({ count: sql<number>`count(*)::int` })
+            .from(marketAsset)
+            .innerJoin(
+              nativeTokenLaunch,
+              eq(nativeTokenLaunch.assetId, marketAsset.id),
+            )
+            .where(whereClause)
+        : Promise.resolve([]),
     ])
     : await Promise.all([
       db
@@ -802,10 +814,12 @@ export async function listCatalogAssets(
         .orderBy(orderBy, secondaryOrder)
         .limit(limit)
         .offset(offset),
-      db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(marketAsset)
-        .where(whereClause),
+      includeTotal
+        ? db
+            .select({ count: sql<number>`count(*)::int` })
+            .from(marketAsset)
+            .where(whereClause)
+        : Promise.resolve([]),
     ]);
 
   const stalePlatformRows = rows.filter(
@@ -853,8 +867,9 @@ export async function listCatalogAssets(
 
   return {
     items: rows,
-    total: countRows[0]?.count ?? 0,
+    total: includeTotal ? (countRows[0]?.count ?? 0) : rows.length,
   };
+  });
 }
 
 export async function getCatalogAssetByNetworkAndAddress(
@@ -1150,62 +1165,89 @@ export async function listLiveMarketAssetUpdatesSince(params: {
   limit?: number;
 }): Promise<LiveMarketAssetDelta[]> {
   if (!process.env.DATABASE_URL) return [];
-  const db = getDb();
   const limit = Math.max(1, Math.min(params.limit ?? 60, 100));
-  const sinceDate = new Date(
-    params.sinceMs > 0 ? params.sinceMs : Date.now() - 5 * 60 * 1000,
+  const sinceMs = params.sinceMs > 0 ? params.sinceMs : Date.now() - 5 * 60 * 1000;
+  // Bucket `sinceMs` to 2s windows so concurrent clients share the same cache/singleflight key.
+  const bucketedSinceMs = Math.floor(sinceMs / 2_000) * 2_000;
+
+  return cachedMarketQuery(
+    `live_updates:solana:${bucketedSinceMs}:${limit}`,
+    4_000,
+    async () => {
+      const db = getDb();
+      const sinceDate = new Date(sinceMs);
+
+      const rows = await db
+        .select({
+          address: marketAsset.address,
+          addressNormalized: marketAsset.addressNormalized,
+          canonicalId: marketAsset.canonicalId,
+          name: marketAsset.name,
+          symbol: marketAsset.symbol,
+          logoUrl: marketAsset.logoUrl,
+          priceUsd: marketAsset.priceUsd,
+          marketCapUsd: marketAsset.marketCapUsd,
+          liquidityUsd: marketAsset.liquidityUsd,
+          volume24hUsd: marketAsset.volume24hUsd,
+          change24hPct: marketAsset.change24hPct,
+          bondingCurveProgressPct: marketAsset.bondingCurveProgressPct,
+          graduated: marketAsset.graduated,
+          primaryPoolAddress: marketAsset.primaryPoolAddress,
+          updatedAt: marketAsset.updatedAt,
+          lastMarketDataUpdatedAt: marketAsset.lastMarketDataUpdatedAt,
+        })
+        .from(marketAsset)
+        .where(
+          and(
+            eq(marketAsset.network, "solana"),
+            eq(marketAsset.isActive, true),
+            or(
+              sql`${marketAsset.updatedAt} >= ${sinceDate}`,
+              sql`${marketAsset.lastMarketDataUpdatedAt} >= ${sinceDate}`,
+            )!,
+          ),
+        )
+        .orderBy(
+          desc(marketAsset.graduated),
+          desc(
+            sql`GREATEST(${marketAsset.updatedAt}, COALESCE(${marketAsset.lastMarketDataUpdatedAt}, ${marketAsset.updatedAt}))`,
+          ),
+        )
+        .limit(limit);
+
+      if (rows.length === 0) return [];
+
+      const tradeCounts = await listRecentTradeCounts24h(
+        rows.map((r) => r.addressNormalized),
+      );
+
+      return rows.map((r) => {
+        const counts = tradeCounts.get(r.addressNormalized);
+        const updatedMs = Math.max(
+          r.updatedAt.getTime(),
+          r.lastMarketDataUpdatedAt?.getTime() ?? 0,
+        );
+        return {
+          address: r.address,
+          canonicalId: r.canonicalId,
+          name: r.name,
+          symbol: r.symbol,
+          logoUrl: r.logoUrl ?? null,
+          priceUsd: r.priceUsd,
+          marketCapUsd: r.marketCapUsd,
+          liquidityUsd: r.liquidityUsd,
+          volume24hUsd: r.volume24hUsd,
+          change24hPct: r.change24hPct,
+          bondingCurveProgressPct: r.bondingCurveProgressPct,
+          graduated: r.graduated,
+          primaryPoolAddress: r.primaryPoolAddress,
+          buys24h: counts ? counts.buys : null,
+          sells24h: counts ? counts.sells : null,
+          observedAtMs: updatedMs,
+        };
+      });
+    },
   );
-
-  const rows = await db
-    .select()
-    .from(marketAsset)
-    .where(
-      and(
-        eq(marketAsset.network, "solana"),
-        eq(marketAsset.isActive, true),
-        or(
-          sql`${marketAsset.updatedAt} >= ${sinceDate}`,
-          sql`${marketAsset.lastMarketDataUpdatedAt} >= ${sinceDate}`,
-        )!,
-      ),
-    )
-    .orderBy(
-      desc(marketAsset.graduated),
-      desc(
-        sql`GREATEST(${marketAsset.updatedAt}, COALESCE(${marketAsset.lastMarketDataUpdatedAt}, ${marketAsset.updatedAt}))`,
-      ),
-    )
-    .limit(limit);
-
-  if (rows.length === 0) return [];
-
-  const tradeCounts = await listRecentTradeCounts24h();
-
-  return rows.map((r) => {
-    const counts = tradeCounts.get(r.addressNormalized);
-    const updatedMs = Math.max(
-      r.updatedAt.getTime(),
-      r.lastMarketDataUpdatedAt?.getTime() ?? 0,
-    );
-    return {
-      address: r.address,
-      canonicalId: r.canonicalId,
-      name: r.name,
-      symbol: r.symbol,
-      logoUrl: r.logoUrl ?? null,
-      priceUsd: r.priceUsd,
-      marketCapUsd: r.marketCapUsd,
-      liquidityUsd: r.liquidityUsd,
-      volume24hUsd: r.volume24hUsd,
-      change24hPct: r.change24hPct,
-      bondingCurveProgressPct: r.bondingCurveProgressPct,
-      graduated: r.graduated,
-      primaryPoolAddress: r.primaryPoolAddress,
-      buys24h: counts ? counts.buys : null,
-      sells24h: counts ? counts.sells : null,
-      observedAtMs: updatedMs,
-    };
-  });
 }
 
 /**
@@ -1602,68 +1644,100 @@ export async function batchUpdateGraduatedMarketMetrics(
  * Queries 24-hour buy and sell counts from `ingestion_event` in PostgreSQL
  * so catalog and discovery endpoints remain accurate across serverless instances.
  */
-export async function listRecentTradeCounts24h(): Promise<
-  Map<string, { buys: number; sells: number }>
-> {
-  const counts = new Map<string, { buys: number; sells: number }>();
-  if (!process.env.DATABASE_URL) return counts;
-  const db = getDb();
-  const cutoff24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
-  try {
-    const [aggResult, dexSnapResult] = await Promise.all([
-      db.execute(sql`
-        SELECT
-          split_part(source, ':', 3) AS mint,
-          split_part(source, ':', 2) AS side,
-          COUNT(*)::int AS cnt
-        FROM ingestion_event
-        WHERE network = 'solana'
-          AND source LIKE 'helius_trade:%'
-          AND event_timestamp >= ${cutoff24h.toISOString()}::timestamp
-        GROUP BY 1, 2
-      `),
-      db.execute(sql`
-        SELECT
-          split_part(source, ':', 2) AS mint,
-          split_part(source, ':', 3)::int AS buys,
-          split_part(source, ':', 4)::int AS sells
-        FROM ingestion_event
-        WHERE network = 'solana'
-          AND source LIKE 'dex_txns_24h:%'
-          AND event_timestamp >= ${cutoff24h.toISOString()}::timestamp
-      `),
-    ]);
-    const dexRows =
-      (dexSnapResult as { rows?: Array<{ mint?: string; buys?: number; sells?: number }> })
-        ?.rows ?? [];
-    for (const r of dexRows) {
-      if (!r.mint) continue;
-      counts.set(r.mint, {
-        buys: Math.max(0, Number(r.buys ?? 0)),
-        sells: Math.max(0, Number(r.sells ?? 0)),
-      });
-    }
-    const aggRows =
-      (aggResult as { rows?: Array<{ mint?: string; side?: string; cnt?: number }> })
-        ?.rows ?? [];
-    for (const r of aggRows) {
-      if (!r.mint) continue;
-      const entry = counts.get(r.mint) ?? { buys: 0, sells: 0 };
-      if (r.side === "buy") entry.buys += Number(r.cnt ?? 0);
-      if (r.side === "sell") entry.sells += Number(r.cnt ?? 0);
-      counts.set(r.mint, entry);
-    }
-  } catch {
-    // Non-fatal
+export async function listRecentTradeCounts24h(
+  mints?: string[],
+): Promise<Map<string, { buys: number; sells: number }>> {
+  const normalizedMints = mints
+    ? Array.from(new Set(mints.map((m) => m.trim()).filter(Boolean))).sort()
+    : null;
+  if (normalizedMints && normalizedMints.length === 0) {
+    return new Map();
   }
-  return counts;
+  if (!process.env.DATABASE_URL) return new Map();
+
+  const cacheKey = normalizedMints
+    ? `trade_counts_24h:${normalizedMints.join(",")}`
+    : "trade_counts_24h:all";
+
+  return cachedMarketQuery(cacheKey, 12_000, async () => {
+    const counts = new Map<string, { buys: number; sells: number }>();
+    const db = getDb();
+    const cutoff24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
+    try {
+      const mintFilterHelius = normalizedMints
+        ? sql`AND split_part(source, ':', 3) = ANY(ARRAY[${sql.join(
+            normalizedMints.map((m) => sql`${m}`),
+            sql`, `,
+          )}]::text[])`
+        : sql``;
+      const mintFilterDex = normalizedMints
+        ? sql`AND split_part(source, ':', 2) = ANY(ARRAY[${sql.join(
+            normalizedMints.map((m) => sql`${m}`),
+            sql`, `,
+          )}]::text[])`
+        : sql``;
+
+      const [aggResult, dexSnapResult] = await Promise.all([
+        db.execute(sql`
+          SELECT
+            split_part(source, ':', 3) AS mint,
+            split_part(source, ':', 2) AS side,
+            COUNT(*)::int AS cnt
+          FROM ingestion_event
+          WHERE network = 'solana'
+            AND source LIKE 'helius_trade:%'
+            AND event_timestamp >= ${cutoff24h.toISOString()}::timestamp
+            ${mintFilterHelius}
+          GROUP BY 1, 2
+        `),
+        db.execute(sql`
+          SELECT
+            split_part(source, ':', 2) AS mint,
+            split_part(source, ':', 3)::int AS buys,
+            split_part(source, ':', 4)::int AS sells
+          FROM ingestion_event
+          WHERE network = 'solana'
+            AND source LIKE 'dex_txns_24h:%'
+            AND event_timestamp >= ${cutoff24h.toISOString()}::timestamp
+            ${mintFilterDex}
+        `),
+      ]);
+      const dexRows =
+        (dexSnapResult as { rows?: Array<{ mint?: string; buys?: number; sells?: number }> })
+          ?.rows ?? [];
+      for (const r of dexRows) {
+        if (!r.mint) continue;
+        counts.set(r.mint, {
+          buys: Math.max(0, Number(r.buys ?? 0)),
+          sells: Math.max(0, Number(r.sells ?? 0)),
+        });
+      }
+      const aggRows =
+        (aggResult as { rows?: Array<{ mint?: string; side?: string; cnt?: number }> })
+          ?.rows ?? [];
+      for (const r of aggRows) {
+        if (!r.mint) continue;
+        const entry = counts.get(r.mint) ?? { buys: 0, sells: 0 };
+        if (r.side === "buy") entry.buys += Number(r.cnt ?? 0);
+        if (r.side === "sell") entry.sells += Number(r.cnt ?? 0);
+        counts.set(r.mint, entry);
+      }
+    } catch {
+      // Non-fatal
+    }
+    return counts;
+  });
 }
 
 export async function enrichCatalogAssetsWithDbTradeCounts(
   assets: SpotAsset[],
 ): Promise<SpotAsset[]> {
   if (assets.length === 0 || !process.env.DATABASE_URL) return assets;
-  const counts = await listRecentTradeCounts24h();
+  const solanaMints = assets
+    .filter((a) => a.network === "solana")
+    .map((a) => a.addressNormalized);
+  if (solanaMints.length === 0) return assets;
+  const counts = await listRecentTradeCounts24h(solanaMints);
   if (counts.size === 0) return assets;
   return assets.map((asset) => {
     if (asset.network !== "solana") return asset;
@@ -1696,8 +1770,10 @@ export async function listRecentMarketIntelligenceFeed(options?: {
   limit?: number;
 }): Promise<MarketIntelligenceEvent[]> {
   if (!process.env.DATABASE_URL) return [];
-  const db = getDb();
   const limit = Math.max(1, Math.min(options?.limit ?? 20, 50));
+
+  return cachedMarketQuery(`market_intelligence:${limit}`, 8_000, async () => {
+  const db = getDb();
 
   try {
     const res = await db.execute(sql`
@@ -1771,4 +1847,5 @@ export async function listRecentMarketIntelligenceFeed(options?: {
   } catch {
     return [];
   }
+  });
 }

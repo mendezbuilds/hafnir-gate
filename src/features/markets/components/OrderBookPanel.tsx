@@ -41,6 +41,7 @@ export function OrderBookPanel({ symbol, depth = 12 }: OrderBookPanelProps) {
     enabled: Boolean(symbol),
     staleTime: 5_000,
     refetchInterval: 15_000,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
   });
 

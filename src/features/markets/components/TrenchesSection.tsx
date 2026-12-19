@@ -97,10 +97,32 @@ const PRIORITY_FEE_SOL_NUM: Record<PriorityPreset, number> = {
 const SPL_TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const SPL_TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 
-const TRENCHES_POLL_INTERVAL_MS = 20_000;
+const TRENCHES_CATALOG_POLL_INTERVAL_MS = 20_000;
+const TRENCHES_DISCOVER_POLL_INTERVAL_MS = 20_000;
 const TRENCHES_STALE_TIME_MS = 15_000;
-const TRENCHES_SYNC_INTERVAL_MS = 60_000;
+const TRENCHES_SYNC_INTERVAL_MS = 90_000;
+const TRENCHES_LIVE_DELTA_INTERVAL_MS = 5_000;
+const TRENCHES_INTELLIGENCE_INTERVAL_MS = 15_000;
 const TRENCHES_PAGE_SIZE = 12;
+
+function useIsPageVisible(): boolean {
+  const [visible, setVisible] = useState(() =>
+    typeof document === "undefined"
+      ? true
+      : document.visibilityState !== "hidden",
+  );
+
+  useEffect(() => {
+    if (typeof document === "undefined") return undefined;
+    const onChange = () => {
+      setVisible(document.visibilityState !== "hidden");
+    };
+    document.addEventListener("visibilitychange", onChange);
+    return () => document.removeEventListener("visibilitychange", onChange);
+  }, []);
+
+  return visible;
+}
 
 function useIsMobileViewport(): boolean {
   const [isMobile, setIsMobile] = useState(false);
@@ -147,6 +169,8 @@ export function TrenchesSection({
 
   // Discovery navigation state: mobile uses two-tab Bonding/Graduated switcher; desktop renders both boards simultaneously
   const [view, setView] = useState<DiscoveryView>("live");
+  const isPageVisible = useIsPageVisible();
+  const isLivePollingActive = isPageVisible && view === "live";
   const [activeStage, setActiveStage] = useState<"bonding" | "graduated">("bonding");
   const [bondingPage, setBondingPage] = useState(1);
   const [graduatedPage, setGraduatedPage] = useState(1);
@@ -175,7 +199,9 @@ export function TrenchesSection({
         return (await res.json()) as TrenchesDiscoverResponse;
       },
       staleTime: TRENCHES_STALE_TIME_MS,
-      refetchInterval: TRENCHES_POLL_INTERVAL_MS,
+      refetchInterval: isLivePollingActive
+        ? TRENCHES_DISCOVER_POLL_INTERVAL_MS
+        : false,
       refetchIntervalInBackground: false,
       refetchOnWindowFocus: true,
     });
@@ -214,7 +240,7 @@ export function TrenchesSection({
       }
     },
     staleTime: TRENCHES_SYNC_INTERVAL_MS,
-    refetchInterval: TRENCHES_SYNC_INTERVAL_MS,
+    refetchInterval: isLivePollingActive ? TRENCHES_SYNC_INTERVAL_MS : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
     retry: false,
@@ -274,6 +300,7 @@ export function TrenchesSection({
           sort: "newest",
           limit: "60",
           sync: "false",
+          compact: "true",
         });
         if (search.trim()) params.set("search", search.trim());
         const res = await fetch(`/api/markets/catalog?${params.toString()}`);
@@ -281,7 +308,9 @@ export function TrenchesSection({
         return (await res.json()) as TrenchesCatalogNewResponse;
       },
       staleTime: TRENCHES_STALE_TIME_MS,
-      refetchInterval: TRENCHES_POLL_INTERVAL_MS,
+      refetchInterval: isLivePollingActive
+        ? TRENCHES_CATALOG_POLL_INTERVAL_MS
+        : false,
       refetchIntervalInBackground: false,
       refetchOnWindowFocus: true,
     });
@@ -296,6 +325,7 @@ export function TrenchesSection({
           sort: "newest",
           limit: "60",
           sync: "false",
+          compact: "true",
         });
         if (search.trim()) params.set("search", search.trim());
         const res = await fetch(`/api/markets/catalog?${params.toString()}`);
@@ -303,7 +333,9 @@ export function TrenchesSection({
         return (await res.json()) as TrenchesCatalogNewResponse;
       },
       staleTime: TRENCHES_STALE_TIME_MS,
-      refetchInterval: TRENCHES_POLL_INTERVAL_MS,
+      refetchInterval: isLivePollingActive
+        ? TRENCHES_CATALOG_POLL_INTERVAL_MS
+        : false,
       refetchIntervalInBackground: false,
       refetchOnWindowFocus: true,
     });
@@ -562,8 +594,10 @@ export function TrenchesSection({
         return { updates: [] };
       }
     },
-    staleTime: 4_000,
-    refetchInterval: 5_000,
+    staleTime: 6_000,
+    refetchInterval: isLivePollingActive
+      ? TRENCHES_LIVE_DELTA_INTERVAL_MS
+      : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     retry: false,
@@ -610,8 +644,10 @@ export function TrenchesSection({
         }>;
       };
     },
-    staleTime: 8_000,
-    refetchInterval: 10_000,
+    staleTime: 10_000,
+    refetchInterval: isLivePollingActive
+      ? TRENCHES_INTELLIGENCE_INTERVAL_MS
+      : false,
     refetchIntervalInBackground: false,
     refetchOnWindowFocus: true,
     retry: false,

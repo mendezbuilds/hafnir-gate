@@ -111,6 +111,7 @@ export function MultiChainTradeTerminal({
     enabled: swapSupported,
     staleTime: 25_000,
     refetchInterval: 30_000,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
   });
 
@@ -206,6 +207,7 @@ export function MultiChainTradeTerminal({
     enabled: Boolean(activeSpot),
     staleTime: 15_000,
     refetchInterval: 20_000,
+    refetchIntervalInBackground: false,
     refetchOnWindowFocus: false,
   });
 
@@ -263,6 +265,7 @@ export function MultiChainTradeTerminal({
       enabled: Boolean(activeSpot && activeSpot.network === "solana"),
       staleTime: 15_000,
       refetchInterval: 20_000,
+    refetchIntervalInBackground: false,
       refetchOnWindowFocus: false,
     });
 

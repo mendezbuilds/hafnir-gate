@@ -618,6 +618,8 @@ async function executePoolsMultiRefresh(params: {
  * liquidity, 24H change) for the stalest batch of graduated catalog assets (<= 30 pools)
  * using 1 CoinGecko Onchain / GeckoTerminal `pools/multi` call and 1 batched DB update.
  */
+let lastGraduatedPoolResolutionAttemptMs: number | null = null;
+
 export async function resolveGraduatedPumpFunDexPoolsBatch(options?: {
   priorityAddresses?: string[];
   nowMs?: number;
@@ -632,6 +634,17 @@ export async function resolveGraduatedPumpFunDexPoolsBatch(options?: {
 
   try {
     if (!options?.force && priority.length === 0) {
+      if (
+        !options?.dbOverride &&
+        !process.env.VITEST &&
+        lastGraduatedPoolResolutionAttemptMs !== null &&
+        effectiveNowMs - lastGraduatedPoolResolutionAttemptMs >= 0 &&
+        effectiveNowMs - lastGraduatedPoolResolutionAttemptMs <
+          GRADUATED_REFRESH_COOLDOWN_MS
+      ) {
+        return 0;
+      }
+      lastGraduatedPoolResolutionAttemptMs = effectiveNowMs;
       const gate = await checkDistributedRateLimit({
         scope: "graduated_pool_resolution",
         identifier: "solana",

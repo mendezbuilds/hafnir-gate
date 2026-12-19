@@ -12,6 +12,7 @@ import {
   mapCatalogAssetToSpotAsset,
   VERIFICATION_STATUSES,
 } from "@/lib/services/market-catalog";
+import { cachedMarketQuery } from "@/lib/services/market-query-cache";
 
 const querySchema = z.object({
   network: z.enum(CATALOG_NETWORKS).optional(),
@@ -32,6 +33,7 @@ const querySchema = z.object({
   limit: z.coerce.number().int().min(1).max(100).default(24),
   sync: z.enum(["true", "false"]).optional(),
   fallback: z.enum(["rpc"]).optional(),
+  compact: z.enum(["true", "false"]).optional(),
 });
 
 export async function GET(request: NextRequest) {
@@ -49,6 +51,7 @@ export async function GET(request: NextRequest) {
     limit: sp.get("limit") ?? undefined,
     sync: sp.get("sync") ?? undefined,
     fallback: sp.get("fallback") ?? undefined,
+    compact: sp.get("compact") ?? undefined,
   });
 
   if (!parsed.success) {
@@ -70,56 +73,90 @@ export async function GET(request: NextRequest) {
     );
   }
 
-  const res = await listCatalogAssets({
-    network: q.network,
-    origin: q.origin,
-    firstPartyOnly: q.firstPartyOnly,
-    launchPlatform: q.launchPlatform,
-    verificationStatus: q.verificationStatus,
-    graduated: q.graduated,
-    search: q.search,
-    sort: q.sort,
-    page: q.page,
-    limit: q.limit,
-  });
+  const payload = await cachedMarketQuery(
+    `api_catalog:${JSON.stringify({
+      network: q.network,
+      origin: q.origin,
+      firstPartyOnly: q.firstPartyOnly,
+      launchPlatform: q.launchPlatform,
+      verificationStatus: q.verificationStatus,
+      graduated: q.graduated,
+      search: q.search?.trim().toLowerCase() ?? "",
+      sort: q.sort,
+      page: q.page,
+      limit: q.limit,
+      compact: q.compact === "true",
+    })}`,
+    q.sync === "true" ? 0 : q.search?.trim() ? 4_000 : 8_000,
+    async () => {
+      const res = await listCatalogAssets({
+        network: q.network,
+        origin: q.origin,
+        firstPartyOnly: q.firstPartyOnly,
+        launchPlatform: q.launchPlatform,
+        verificationStatus: q.verificationStatus,
+        graduated: q.graduated,
+        search: q.search,
+        sort: q.sort,
+        page: q.page,
+        limit: q.limit,
+      });
 
-  const [catalogSpots, gradTimestamps] = await Promise.all([
-    enrichCatalogAssetsWithDbTradeCounts(
-      res.items.map(mapCatalogAssetToSpotAsset),
-    ),
-    q.graduated === true
-      ? listGraduationTimestampsByMint(res.items.map((r) => r.addressNormalized))
-      : Promise.resolve(new Map<string, Date>()),
-  ]);
+      const [catalogSpots, gradTimestamps] = await Promise.all([
+        enrichCatalogAssetsWithDbTradeCounts(
+          res.items.map(mapCatalogAssetToSpotAsset),
+        ),
+        q.graduated === true
+          ? listGraduationTimestampsByMint(
+              res.items.map((r) => r.addressNormalized),
+            )
+          : Promise.resolve(new Map<string, Date>()),
+      ]);
+
+      const records =
+        q.compact === "true"
+          ? res.items.map((r) => ({
+              canonicalId: r.canonicalId,
+              firstDiscoveredAt: r.firstDiscoveredAt,
+              tokenCreatedAt: r.tokenCreatedAt,
+              graduatedAt: gradTimestamps.get(r.addressNormalized) ?? null,
+            }))
+          : res.items.map((r) => ({
+              id: r.id,
+              canonicalId: r.canonicalId,
+              network: r.network,
+              address: r.address,
+              name: r.name,
+              symbol: r.symbol,
+              decimals: r.decimals,
+              origin: r.origin,
+              launchPlatform: r.launchPlatform,
+              mintAuthority: r.mintAuthority,
+              freezeAuthority: r.freezeAuthority,
+              verificationStatus: r.verificationStatus,
+              riskStatus: r.riskStatus,
+              tradabilityStatus: r.tradabilityStatus,
+              graduated: r.graduated,
+              bondingCurveProgressPct: r.bondingCurveProgressPct,
+              primaryPoolAddress: r.primaryPoolAddress,
+              firstDiscoveredAt: r.firstDiscoveredAt,
+              tokenCreatedAt: r.tokenCreatedAt,
+              graduatedAt: gradTimestamps.get(r.addressNormalized) ?? null,
+              lastMarketDataUpdatedAt: r.lastMarketDataUpdatedAt,
+            }));
+
+      return {
+        page: q.page,
+        limit: q.limit,
+        total: res.total,
+        items: enrichSpotAssetsWithActivityCache(catalogSpots),
+        records,
+      };
+    },
+  );
 
   return NextResponse.json({
-    page: q.page,
-    limit: q.limit,
-    total: res.total,
-    items: enrichSpotAssetsWithActivityCache(catalogSpots),
-    records: res.items.map((r) => ({
-      id: r.id,
-      canonicalId: r.canonicalId,
-      network: r.network,
-      address: r.address,
-      name: r.name,
-      symbol: r.symbol,
-      decimals: r.decimals,
-      origin: r.origin,
-      launchPlatform: r.launchPlatform,
-      mintAuthority: r.mintAuthority,
-      freezeAuthority: r.freezeAuthority,
-      verificationStatus: r.verificationStatus,
-      riskStatus: r.riskStatus,
-      tradabilityStatus: r.tradabilityStatus,
-      graduated: r.graduated,
-      bondingCurveProgressPct: r.bondingCurveProgressPct,
-      primaryPoolAddress: r.primaryPoolAddress,
-      firstDiscoveredAt: r.firstDiscoveredAt,
-      tokenCreatedAt: r.tokenCreatedAt,
-      graduatedAt: gradTimestamps.get(r.addressNormalized) ?? null,
-      lastMarketDataUpdatedAt: r.lastMarketDataUpdatedAt,
-    })),
+    ...payload,
     fetchedAt: Date.now(),
   });
 }
