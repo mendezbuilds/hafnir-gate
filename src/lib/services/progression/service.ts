@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { desc, eq, sql } from "drizzle-orm";
-import { getDb } from "@/lib/db";
+import { getDb, type DbExecutor } from "@/lib/db";
 import {
   achievementDefinition,
   arenaPointsLedger,
@@ -40,8 +40,10 @@ export interface AchievementBadgeView {
 /**
  * Ensures default achievement definitions exist in PostgreSQL (idempotent).
  */
-export async function ensureAchievementDefinitions(): Promise<void> {
-  const db = getDb();
+export async function ensureAchievementDefinitions(
+  executor?: DbExecutor,
+): Promise<void> {
+  const db = executor ?? getDb();
   for (const def of DEFAULT_ACHIEVEMENTS) {
     await db
       .insert(achievementDefinition)
@@ -63,15 +65,18 @@ export async function ensureAchievementDefinitions(): Promise<void> {
 /**
  * Awards XP idempotently and updates the user's level in `user_progression`.
  */
-export async function awardXpIdempotent(params: {
-  idempotencyKey: string;
-  userId: string;
-  sourceType: "trade" | "launch" | "mission" | "quest" | "achievement";
-  sourceRef: string;
-  xpAmount: number;
-}): Promise<void> {
+export async function awardXpIdempotent(
+  params: {
+    idempotencyKey: string;
+    userId: string;
+    sourceType: "trade" | "launch" | "mission" | "quest" | "achievement";
+    sourceRef: string;
+    xpAmount: number;
+  },
+  executor?: DbExecutor,
+): Promise<void> {
   if (params.xpAmount <= 0) return;
-  const db = getDb();
+  const db = executor ?? getDb();
 
   const inserted = await db
     .insert(userXpLedger)
@@ -88,26 +93,32 @@ export async function awardXpIdempotent(params: {
 
   if (inserted.length === 0) return;
 
-  const existing = await db.query.userProgression?.findFirst?.({
-    where: eq(userProgression.userId, params.userId),
-  });
+  const initialLevel = computeLevelFromXp(params.xpAmount, DEFAULT_XP_CONFIG).level;
+  const upserted = await db
+    .insert(userProgression)
+    .values({
+      userId: params.userId,
+      totalXp: params.xpAmount,
+      level: initialLevel,
+    })
+    .onConflictDoUpdate({
+      target: userProgression.userId,
+      set: {
+        totalXp: sql`${userProgression.totalXp} + ${params.xpAmount}`,
+        updatedAt: new Date(),
+      },
+    })
+    .returning({
+      totalXp: userProgression.totalXp,
+      level: userProgression.level,
+    });
 
-  const nextTotal = (existing?.totalXp ?? 0) + params.xpAmount;
-  const { level } = computeLevelFromXp(nextTotal, DEFAULT_XP_CONFIG);
-
-  if (!existing) {
-    await db
-      .insert(userProgression)
-      .values({
-        userId: params.userId,
-        totalXp: nextTotal,
-        level,
-      })
-      .onConflictDoNothing();
-  } else {
+  const totalXp = upserted[0]?.totalXp ?? params.xpAmount;
+  const { level } = computeLevelFromXp(totalXp, DEFAULT_XP_CONFIG);
+  if (upserted[0] && upserted[0].level !== level) {
     await db
       .update(userProgression)
-      .set({ totalXp: nextTotal, level })
+      .set({ level, updatedAt: new Date() })
       .where(eq(userProgression.userId, params.userId));
   }
 }
@@ -119,38 +130,38 @@ export async function awardXpIdempotent(params: {
 export async function evaluateAchievementsForUser(
   userId: string,
   sourceRef: string,
+  executor?: DbExecutor,
 ): Promise<void> {
-  const db = getDb();
-  await ensureAchievementDefinitions();
+  const db = executor ?? getDb();
+  await ensureAchievementDefinitions(db);
 
-  const [tradeAgg, launchAgg, pointsAgg, streakRow, existingUnlocked, defs] =
-    await Promise.all([
-      db
-        .select({
-          count: sql<number>`count(*)::int`,
-          volumeUsd: sql<string>`coalesce(sum(${tradeAttributionSnapshot.tradeUsdAmount}), 0)::text`,
-        })
-        .from(tradeAttributionSnapshot)
-        .where(eq(tradeAttributionSnapshot.userId, userId)),
-      db
-        .select({ count: sql<number>`count(*)::int` })
-        .from(nativeTokenLaunch)
-        .where(eq(nativeTokenLaunch.creatorUserId, userId)),
-      db
-        .select({
-          points: sql<number>`coalesce(sum(${arenaPointsLedger.points}), 0)::int`,
-        })
-        .from(arenaPointsLedger)
-        .where(eq(arenaPointsLedger.userId, userId)),
-      db.query.arenaStreak?.findFirst?.({
-        where: eq(arenaStreak.userId, userId),
-      }),
-      db
-        .select({ achievementId: userAchievement.achievementId })
-        .from(userAchievement)
-        .where(eq(userAchievement.userId, userId)),
-      db.select().from(achievementDefinition),
-    ]);
+  // Execute sequentially so calling this inside a single `pg` transaction client
+  // never pipelines concurrent queries on the same connection.
+  const tradeAgg = await db
+    .select({
+      count: sql<number>`count(*)::int`,
+      volumeUsd: sql<string>`coalesce(sum(${tradeAttributionSnapshot.tradeUsdAmount}), 0)::text`,
+    })
+    .from(tradeAttributionSnapshot)
+    .where(eq(tradeAttributionSnapshot.userId, userId));
+  const launchAgg = await db
+    .select({ count: sql<number>`count(*)::int` })
+    .from(nativeTokenLaunch)
+    .where(eq(nativeTokenLaunch.creatorUserId, userId));
+  const pointsAgg = await db
+    .select({
+      points: sql<number>`coalesce(sum(${arenaPointsLedger.points}), 0)::int`,
+    })
+    .from(arenaPointsLedger)
+    .where(eq(arenaPointsLedger.userId, userId));
+  const streakRow = await db.query.arenaStreak?.findFirst?.({
+    where: eq(arenaStreak.userId, userId),
+  });
+  const existingUnlocked = await db
+    .select({ achievementId: userAchievement.achievementId })
+    .from(userAchievement)
+    .where(eq(userAchievement.userId, userId));
+  const defs = await db.select().from(achievementDefinition);
 
   const unlockedSet = new Set(existingUnlocked.map((u) => u.achievementId));
   const confirmedTrades = tradeAgg[0]?.count ?? 0;
@@ -185,13 +196,16 @@ export async function evaluateAchievementsForUser(
       .returning({ id: userAchievement.id });
 
     if (inserted.length > 0 && def.xpReward > 0) {
-      await awardXpIdempotent({
-        idempotencyKey: `xp:ach:${userId}:${def.slug}`,
-        userId,
-        sourceType: "achievement",
-        sourceRef: def.slug,
-        xpAmount: def.xpReward,
-      });
+      await awardXpIdempotent(
+        {
+          idempotencyKey: `xp:ach:${userId}:${def.slug}`,
+          userId,
+          sourceType: "achievement",
+          sourceRef: def.slug,
+          xpAmount: def.xpReward,
+        },
+        db,
+      );
     }
   }
 }

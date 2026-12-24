@@ -1,7 +1,7 @@
 import { randomBytes, randomUUID } from "node:crypto";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { z } from "zod";
-import { getDb } from "@/lib/db";
+import { getDb, type DbExecutor } from "@/lib/db";
 import {
   evmTradeExecution,
   platformFeeLedger,
@@ -851,13 +851,16 @@ export async function resolveActiveReferrerForUser(
  * Incrementally accrues referral volume and 0.05% reward (capped at $5.00 per
  * referred user) on each verified & reconciled post-attribution trade.
  */
-export async function accrueReferralForConfirmedTrade(params: {
-  referredUserId: string;
-  tradeUsdScaled: bigint;
-  confirmedAt: Date;
-}): Promise<void> {
+export async function accrueReferralForConfirmedTrade(
+  params: {
+    referredUserId: string;
+    tradeUsdScaled: bigint;
+    confirmedAt: Date;
+  },
+  executor?: DbExecutor,
+): Promise<void> {
   if (params.tradeUsdScaled <= BigInt(0)) return;
-  const db = getDb();
+  const db = executor ?? getDb();
   const attr = await db.query.referralAttribution?.findFirst?.({
     where: and(
       eq(referralAttribution.referredUserId, params.referredUserId),
@@ -867,9 +870,12 @@ export async function accrueReferralForConfirmedTrade(params: {
   if (!attr) return;
   if (params.confirmedAt.getTime() < attr.attributedAt.getTime()) return;
 
-  const existing = await db.query.referralRewardLedger?.findFirst?.({
-    where: eq(referralRewardLedger.referredUserId, params.referredUserId),
-  });
+  const existingRows = await db
+    .select()
+    .from(referralRewardLedger)
+    .where(eq(referralRewardLedger.referredUserId, params.referredUserId))
+    .for("update");
+  const existing = existingRows[0];
 
   const prevVolScaled = existing
     ? parseNumericToScaledBigInt(existing.qualifyingVolumeUsd)
@@ -882,7 +888,7 @@ export async function accrueReferralForConfirmedTrade(params: {
   const nextRewardStr = formatScaledUsd(nextRewardScaled);
 
   if (!existing) {
-    await db
+    const inserted = await db
       .insert(referralRewardLedger)
       .values({
         id: `refrew_${randomUUID()}`,
@@ -903,7 +909,41 @@ export async function accrueReferralForConfirmedTrade(params: {
           maxRewardUsd: REFERRAL_MAX_REWARD_USD,
         }),
       })
-      .onConflictDoNothing();
+      .onConflictDoNothing()
+      .returning({ id: referralRewardLedger.id });
+
+    if (inserted.length > 0) {
+      return;
+    }
+
+    const lockedExistingRows = await db
+      .select()
+      .from(referralRewardLedger)
+      .where(eq(referralRewardLedger.referredUserId, params.referredUserId))
+      .for("update");
+    const lockedExisting = lockedExistingRows[0];
+    if (
+      !lockedExisting ||
+      lockedExisting.rewardStatus === "paid" ||
+      lockedExisting.rewardStatus === "rejected"
+    ) {
+      return;
+    }
+    const mergedVolScaled =
+      parseNumericToScaledBigInt(lockedExisting.qualifyingVolumeUsd) +
+      params.tradeUsdScaled;
+    const mergedRewardScaled = computeReferralRewardScaled(mergedVolScaled);
+    if (mergedRewardScaled <= BigInt(0)) return;
+    await db
+      .update(referralRewardLedger)
+      .set({
+        qualifyingVolumeUsd: formatScaledUsd(mergedVolScaled),
+        economicsStatus: "configured",
+        rewardStatus: "approved",
+        rewardAssetSymbol: "USDC",
+        rewardAmount: formatScaledUsd(mergedRewardScaled),
+      })
+      .where(eq(referralRewardLedger.id, lockedExisting.id));
     return;
   }
 

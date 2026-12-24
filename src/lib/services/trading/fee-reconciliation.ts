@@ -2777,6 +2777,20 @@ function verifySolanaOnChainTxIdentity(params: {
 }
 
 /**
+ * Only confirmed AND fee-reconciled trades may trigger downstream rewards,
+ * Arena progress, XP, or achievement effects.
+ */
+export function isTradeEligibleForPostTradeEffects(trade: {
+  confirmationStatus: string;
+  reconciliationStatus: string;
+}): boolean {
+  return (
+    trade.confirmationStatus === "confirmed" &&
+    trade.reconciliationStatus === "reconciled"
+  );
+}
+
+/**
  * Confirms a submitted Solana swap transaction on-chain, verifies signer authorization,
  * token mint involvement, bounded timestamp, and HAFNIR WSOL fee delta, and atomically
  * records the confirmed ledger row.
@@ -3702,6 +3716,35 @@ export async function confirmAndReconcileSolanaTrade(
       reread.executionStatus === "confirmed" &&
       reread.txSignature === input.txSignature
     ) {
+      if (isTradeEligibleForPostTradeEffects(reread)) {
+        try {
+          const effectRes = await processConfirmedTradeEffects({
+            chainFamily: "solana",
+            executionId: reread.id,
+            userId: reread.userId,
+            network: reread.network,
+            tokenAddress: reread.tokenMint,
+            productCategory: reread.productCategory,
+            tradeUsdAmount: reread.tradeUsdAmount,
+            confirmedAt: reread.confirmedAt ?? new Date(),
+          });
+          if (!effectRes.completed) {
+            console.error(
+              "[HAFNIR UnifiedActivity] Incomplete Solana post-trade effects on re-confirm:",
+              {
+                executionKey: effectRes.executionKey,
+                status: effectRes.status,
+                failedStages: effectRes.failedStages,
+              },
+            );
+          }
+        } catch (err) {
+          console.error(
+            "[HAFNIR UnifiedActivity] Solana post-trade recovery error on re-confirm:",
+            err,
+          );
+        }
+      }
       return { ok: true, data: serializeTradeRecord(reread) };
     }
     return {
@@ -3712,19 +3755,47 @@ export async function confirmAndReconcileSolanaTrade(
   }
 
   const confirmed = updatedRows[0]!;
-  try {
-    await processConfirmedTradeEffects({
-      chainFamily: "solana",
-      executionId: confirmed.id,
-      userId: confirmed.userId,
-      network: confirmed.network,
-      tokenAddress: confirmed.tokenMint,
-      productCategory: confirmed.productCategory,
-      tradeUsdAmount: confirmed.tradeUsdAmount,
-      confirmedAt: confirmed.confirmedAt ?? new Date(),
-    });
-  } catch (err) {
-    console.warn("[HAFNIR UnifiedActivity] Non-fatal Solana post-trade hook error:", err);
+  if (isTradeEligibleForPostTradeEffects(confirmed)) {
+    try {
+      const effectRes = await processConfirmedTradeEffects({
+        chainFamily: "solana",
+        executionId: confirmed.id,
+        userId: confirmed.userId,
+        network: confirmed.network,
+        tokenAddress: confirmed.tokenMint,
+        productCategory: confirmed.productCategory,
+        tradeUsdAmount: confirmed.tradeUsdAmount,
+        confirmedAt: confirmed.confirmedAt ?? new Date(),
+      });
+      if (!effectRes.completed) {
+        console.error(
+          "[HAFNIR UnifiedActivity] Incomplete Solana post-trade effects (recoverable):",
+          {
+            executionKey: effectRes.executionKey,
+            status: effectRes.status,
+            completedStages: effectRes.completedStages,
+            failedStages: effectRes.failedStages,
+          },
+        );
+      }
+    } catch (err) {
+      console.error(
+        "[HAFNIR UnifiedActivity] Solana post-trade processing error (recoverable):",
+        err,
+      );
+    }
+  } else {
+    console.error(
+      "[HAFNIR UnifiedActivity] Skipped Solana post-trade effects: trade not reconciled:",
+      {
+        executionKey: `solana:${confirmed.id}`,
+        confirmationStatus: confirmed.confirmationStatus,
+        reconciliationStatus: confirmed.reconciliationStatus,
+        reason:
+          confirmed.errorMessage ??
+          "Trade failed fee reconciliation and is ineligible for downstream effects.",
+      },
+    );
   }
 
   return { ok: true, data: serializeTradeRecord(confirmed) };

@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto";
 import { and, desc, eq, sql } from "drizzle-orm";
-import { getDb } from "@/lib/db";
+import { getDb, type DbExecutor } from "@/lib/db";
 import {
   arenaCampaign,
   arenaMissionProgress,
@@ -71,10 +71,10 @@ export interface ArenaLeaderboardRow {
   points: number;
 }
 
-export async function ensureArenaSeeds(): Promise<{
+export async function ensureArenaSeeds(executor?: DbExecutor): Promise<{
   activeCampaignId: string;
 }> {
-  const db = getDb();
+  const db = executor ?? getDb();
   const seasonId = "camp_season_1";
 
   await db
@@ -122,234 +122,212 @@ export async function ensureArenaSeeds(): Promise<{
   return { activeCampaignId: active?.id ?? seasonId };
 }
 
+async function upsertMissionProgressAndAwardPoints(params: {
+  db: DbExecutor;
+  userId: string;
+  activeCampaignId: string;
+  periodType: "daily" | "weekly";
+  periodKey: string;
+  dayKey: string;
+  weekKey: string;
+  mission: {
+    key: string;
+    targetUsd?: string;
+    targetUsdScaled?: bigint;
+    targetCount?: number;
+    points: number;
+  };
+  tradeUsdScaled: bigint;
+  confirmedAt: Date;
+}): Promise<void> {
+  const { db, mission: m } = params;
+  const sourceType =
+    params.periodType === "daily" ? "daily_mission" : "weekly_mission";
+
+  const upserted = await db
+    .insert(arenaMissionProgress)
+    .values({
+      id: randomUUID(),
+      userId: params.userId,
+      campaignId: params.activeCampaignId,
+      periodType: params.periodType,
+      periodKey: params.periodKey,
+      missionKey: m.key,
+      progressUsd: formatScaledUsd(params.tradeUsdScaled),
+      progressCount: 1,
+      targetUsd: m.targetUsd ?? null,
+      targetCount: m.targetCount ?? null,
+      pointsAwarded: 0,
+      completedAt: null,
+    })
+    .onConflictDoUpdate({
+      target: [
+        arenaMissionProgress.userId,
+        arenaMissionProgress.periodType,
+        arenaMissionProgress.periodKey,
+        arenaMissionProgress.missionKey,
+      ],
+      set: {
+        progressUsd: sql`(${arenaMissionProgress.progressUsd}::numeric + ${formatScaledUsd(params.tradeUsdScaled)}::numeric)`,
+        progressCount: sql`${arenaMissionProgress.progressCount} + 1`,
+        updatedAt: new Date(),
+      },
+    })
+    .returning();
+
+  const row = upserted[0];
+  if (!row) return;
+
+  const nextUsdScaled = parseUsdToScaled(row.progressUsd);
+  const nextCount = row.progressCount;
+  const targetMet =
+    (m.targetUsdScaled !== undefined && nextUsdScaled >= m.targetUsdScaled) ||
+    (m.targetCount !== undefined && nextCount >= m.targetCount);
+  const alreadyAwarded = row.pointsAwarded > 0;
+
+  if (targetMet && (!alreadyAwarded || !row.completedAt)) {
+    await db
+      .update(arenaMissionProgress)
+      .set({
+        pointsAwarded: alreadyAwarded ? row.pointsAwarded : m.points,
+        completedAt: row.completedAt ?? params.confirmedAt,
+        updatedAt: new Date(),
+      })
+      .where(eq(arenaMissionProgress.id, row.id));
+  }
+
+  if (targetMet && !alreadyAwarded) {
+    const insertedPt = await db
+      .insert(arenaPointsLedger)
+      .values({
+        id: randomUUID(),
+        idempotencyKey: `arena:${params.periodType}:${params.userId}:${params.periodKey}:${m.key}`,
+        userId: params.userId,
+        campaignId: params.activeCampaignId,
+        periodDayKey: params.dayKey,
+        periodWeekKey: params.weekKey,
+        sourceType,
+        sourceRef: m.key,
+        points: m.points,
+      })
+      .onConflictDoNothing()
+      .returning({ id: arenaPointsLedger.id });
+
+    if (insertedPt.length > 0) {
+      await awardXpIdempotent(
+        {
+          idempotencyKey: `xp:mission:${params.periodType}:${params.userId}:${params.periodKey}:${m.key}`,
+          userId: params.userId,
+          sourceType: "mission",
+          sourceRef: m.key,
+          xpAmount: DEFAULT_XP_CONFIG.xpPerMissionCompleted,
+        },
+        db,
+      );
+    }
+  }
+}
+
 /**
  * Updates daily/weekly Arena mission progress and awards capped base points
  * idempotently from one verified trade.
  */
-export async function recordArenaTradeProgress(params: {
-  userId: string;
-  marketBucket: MarketBucket;
-  isHafnirLaunchpad: boolean;
-  isCreatorToken: boolean;
-  tradeUsdScaled: bigint;
-  confirmedAt: Date;
-}): Promise<void> {
-  const db = getDb();
-  const { activeCampaignId } = await ensureArenaSeeds();
+export async function recordArenaTradeProgress(
+  params: {
+    userId: string;
+    marketBucket: MarketBucket;
+    isHafnirLaunchpad: boolean;
+    isCreatorToken: boolean;
+    tradeUsdScaled: bigint;
+    confirmedAt: Date;
+  },
+  executor?: DbExecutor,
+): Promise<void> {
+  const db = executor ?? getDb();
+  const { activeCampaignId } = await ensureArenaSeeds(db);
   const dayKey = getUtcDayKey(params.confirmedAt);
   const weekKey = getUtcWeekKey(params.confirmedAt);
 
-  // 1. Daily Missions
+  // 1. Daily Missions (atomic upsert + exact completion points)
   for (const m of DAILY_MISSIONS) {
     const matches =
       (m.marketBucket && m.marketBucket === params.marketBucket) ||
       (m.requiresCreatorToken && params.isCreatorToken);
     if (!matches) continue;
 
-    const existing = await db.query.arenaMissionProgress?.findFirst?.({
-      where: and(
-        eq(arenaMissionProgress.userId, params.userId),
-        eq(arenaMissionProgress.periodType, "daily"),
-        eq(arenaMissionProgress.periodKey, dayKey),
-        eq(arenaMissionProgress.missionKey, m.key),
-      ),
+    await upsertMissionProgressAndAwardPoints({
+      db,
+      userId: params.userId,
+      activeCampaignId,
+      periodType: "daily",
+      periodKey: dayKey,
+      dayKey,
+      weekKey,
+      mission: m,
+      tradeUsdScaled: params.tradeUsdScaled,
+      confirmedAt: params.confirmedAt,
     });
-
-    const nextUsdScaled =
-      (existing ? parseUsdToScaled(existing.progressUsd) : BigInt(0)) +
-      params.tradeUsdScaled;
-    const nextCount = (existing?.progressCount ?? 0) + 1;
-    const targetMet =
-      (m.targetUsdScaled !== undefined && nextUsdScaled >= m.targetUsdScaled) ||
-      (m.targetCount !== undefined && nextCount >= m.targetCount);
-    const alreadyAwarded = (existing?.pointsAwarded ?? 0) > 0;
-
-    if (!existing) {
-      await db
-        .insert(arenaMissionProgress)
-        .values({
-          id: randomUUID(),
-          userId: params.userId,
-          campaignId: activeCampaignId,
-          periodType: "daily",
-          periodKey: dayKey,
-          missionKey: m.key,
-          progressUsd: formatScaledUsd(nextUsdScaled),
-          progressCount: nextCount,
-          targetUsd: m.targetUsd ?? null,
-          targetCount: m.targetCount ?? null,
-          pointsAwarded: targetMet ? m.points : 0,
-          completedAt: targetMet ? params.confirmedAt : null,
-        })
-        .onConflictDoNothing();
-    } else {
-      await db
-        .update(arenaMissionProgress)
-        .set({
-          progressUsd: formatScaledUsd(nextUsdScaled),
-          progressCount: nextCount,
-          pointsAwarded: alreadyAwarded
-            ? existing.pointsAwarded
-            : targetMet
-              ? m.points
-              : 0,
-          completedAt: existing.completedAt ?? (targetMet ? params.confirmedAt : null),
-        })
-        .where(eq(arenaMissionProgress.id, existing.id));
-    }
-
-    if (targetMet && !alreadyAwarded) {
-      const insertedPt = await db
-        .insert(arenaPointsLedger)
-        .values({
-          id: randomUUID(),
-          idempotencyKey: `arena:daily:${params.userId}:${dayKey}:${m.key}`,
-          userId: params.userId,
-          campaignId: activeCampaignId,
-          periodDayKey: dayKey,
-          periodWeekKey: weekKey,
-          sourceType: "daily_mission",
-          sourceRef: m.key,
-          points: m.points,
-        })
-        .onConflictDoNothing()
-        .returning({ id: arenaPointsLedger.id });
-
-      if (insertedPt.length > 0) {
-        await awardXpIdempotent({
-          idempotencyKey: `xp:mission:daily:${params.userId}:${dayKey}:${m.key}`,
-          userId: params.userId,
-          sourceType: "mission",
-          sourceRef: m.key,
-          xpAmount: DEFAULT_XP_CONFIG.xpPerMissionCompleted,
-        });
-      }
-    }
   }
 
-  // 2. Weekly Missions
+  // 2. Weekly Missions (atomic upsert + exact completion points)
   for (const m of WEEKLY_MISSIONS) {
     const matches =
       (m.marketBucket && m.marketBucket === params.marketBucket) ||
       (m.requiresHafnirLaunchpad && params.isHafnirLaunchpad);
     if (!matches) continue;
 
-    const existing = await db.query.arenaMissionProgress?.findFirst?.({
-      where: and(
-        eq(arenaMissionProgress.userId, params.userId),
-        eq(arenaMissionProgress.periodType, "weekly"),
-        eq(arenaMissionProgress.periodKey, weekKey),
-        eq(arenaMissionProgress.missionKey, m.key),
-      ),
+    await upsertMissionProgressAndAwardPoints({
+      db,
+      userId: params.userId,
+      activeCampaignId,
+      periodType: "weekly",
+      periodKey: weekKey,
+      dayKey,
+      weekKey,
+      mission: m,
+      tradeUsdScaled: params.tradeUsdScaled,
+      confirmedAt: params.confirmedAt,
     });
-
-    const nextUsdScaled =
-      (existing ? parseUsdToScaled(existing.progressUsd) : BigInt(0)) +
-      params.tradeUsdScaled;
-    const nextCount = (existing?.progressCount ?? 0) + 1;
-    const targetMet =
-      (m.targetUsdScaled !== undefined && nextUsdScaled >= m.targetUsdScaled) ||
-      (m.targetCount !== undefined && nextCount >= m.targetCount);
-    const alreadyAwarded = (existing?.pointsAwarded ?? 0) > 0;
-
-    if (!existing) {
-      await db
-        .insert(arenaMissionProgress)
-        .values({
-          id: randomUUID(),
-          userId: params.userId,
-          campaignId: activeCampaignId,
-          periodType: "weekly",
-          periodKey: weekKey,
-          missionKey: m.key,
-          progressUsd: formatScaledUsd(nextUsdScaled),
-          progressCount: nextCount,
-          targetUsd: m.targetUsd ?? null,
-          targetCount: m.targetCount ?? null,
-          pointsAwarded: targetMet ? m.points : 0,
-          completedAt: targetMet ? params.confirmedAt : null,
-        })
-        .onConflictDoNothing();
-    } else {
-      await db
-        .update(arenaMissionProgress)
-        .set({
-          progressUsd: formatScaledUsd(nextUsdScaled),
-          progressCount: nextCount,
-          pointsAwarded: alreadyAwarded
-            ? existing.pointsAwarded
-            : targetMet
-              ? m.points
-              : 0,
-          completedAt: existing.completedAt ?? (targetMet ? params.confirmedAt : null),
-        })
-        .where(eq(arenaMissionProgress.id, existing.id));
-    }
-
-    if (targetMet && !alreadyAwarded) {
-      const insertedPt = await db
-        .insert(arenaPointsLedger)
-        .values({
-          id: randomUUID(),
-          idempotencyKey: `arena:weekly:${params.userId}:${weekKey}:${m.key}`,
-          userId: params.userId,
-          campaignId: activeCampaignId,
-          periodDayKey: dayKey,
-          periodWeekKey: weekKey,
-          sourceType: "weekly_mission",
-          sourceRef: m.key,
-          points: m.points,
-        })
-        .onConflictDoNothing()
-        .returning({ id: arenaPointsLedger.id });
-
-      if (insertedPt.length > 0) {
-        await awardXpIdempotent({
-          idempotencyKey: `xp:mission:weekly:${params.userId}:${weekKey}:${m.key}`,
-          userId: params.userId,
-          sourceType: "mission",
-          sourceRef: m.key,
-          xpAmount: DEFAULT_XP_CONFIG.xpPerMissionCompleted,
-        });
-      }
-    }
   }
 
   // 3. Streak update (UTC day)
-  await updateArenaStreakForUser(params.userId, dayKey);
+  await updateArenaStreakForUser(params.userId, dayKey, db);
 
   // 4. Special Quests (volume-based)
-  await evaluateSpecialQuestsForTrade({
-    userId: params.userId,
-    marketBucket: params.marketBucket,
-    tradeUsdScaled: params.tradeUsdScaled,
-    confirmedAt: params.confirmedAt,
-  });
+  await evaluateSpecialQuestsForTrade(
+    {
+      userId: params.userId,
+      marketBucket: params.marketBucket,
+      tradeUsdScaled: params.tradeUsdScaled,
+      confirmedAt: params.confirmedAt,
+    },
+    db,
+  );
 }
 
 export async function updateArenaStreakForUser(
   userId: string,
   dayKey: string,
+  executor?: DbExecutor,
 ): Promise<void> {
-  const db = getDb();
+  const db = executor ?? getDb();
+  const inserted = await db
+    .insert(arenaStreak)
+    .values({
+      userId,
+      currentStreak: 1,
+      longestStreak: 1,
+      lastActiveDay: dayKey,
+    })
+    .onConflictDoNothing()
+    .returning({ userId: arenaStreak.userId });
+
+  if (inserted.length > 0) return;
+
   const existing = await db.query.arenaStreak?.findFirst?.({
     where: eq(arenaStreak.userId, userId),
   });
-
-  if (!existing) {
-    await db
-      .insert(arenaStreak)
-      .values({
-        userId,
-        currentStreak: 1,
-        longestStreak: 1,
-        lastActiveDay: dayKey,
-      })
-      .onConflictDoNothing();
-    return;
-  }
-
-  if (existing.lastActiveDay === dayKey) return;
+  if (!existing || existing.lastActiveDay === dayKey) return;
 
   const prevDate = existing.lastActiveDay
     ? new Date(`${existing.lastActiveDay}T00:00:00.000Z`)
@@ -359,8 +337,10 @@ export async function updateArenaStreakForUser(
     ? Math.round((currDate.getTime() - prevDate.getTime()) / 86_400_000)
     : 999;
 
-  const nextStreak =
-    diffDays === 1 ? existing.currentStreak + 1 : diffDays > 1 ? 1 : existing.currentStreak;
+  // Never regress streak when processing an older backfilled trade
+  if (diffDays <= 0) return;
+
+  const nextStreak = diffDays === 1 ? existing.currentStreak + 1 : 1;
   const nextLongest = Math.max(existing.longestStreak, nextStreak);
 
   await db
@@ -373,13 +353,16 @@ export async function updateArenaStreakForUser(
     .where(eq(arenaStreak.userId, userId));
 }
 
-export async function evaluateSpecialQuestsForTrade(params: {
-  userId: string;
-  marketBucket: MarketBucket;
-  tradeUsdScaled: bigint;
-  confirmedAt: Date;
-}): Promise<void> {
-  const db = getDb();
+export async function evaluateSpecialQuestsForTrade(
+  params: {
+    userId: string;
+    marketBucket: MarketBucket;
+    tradeUsdScaled: bigint;
+    confirmedAt: Date;
+  },
+  executor?: DbExecutor,
+): Promise<void> {
+  const db = executor ?? getDb();
   const quests = await db
     .select()
     .from(arenaSpecialQuest)
@@ -389,16 +372,34 @@ export async function evaluateSpecialQuestsForTrade(params: {
     if (q.questType !== "volume") continue;
     if (q.marketBucket && q.marketBucket !== params.marketBucket) continue;
 
-    const existing = await db.query.arenaQuestCompletion?.findFirst?.({
-      where: and(
-        eq(arenaQuestCompletion.userId, params.userId),
-        eq(arenaQuestCompletion.questId, q.id),
-      ),
-    });
+    const upserted = await db
+      .insert(arenaQuestCompletion)
+      .values({
+        id: randomUUID(),
+        idempotencyKey: `quest:${params.userId}:${q.id}`,
+        userId: params.userId,
+        questId: q.id,
+        progressUsd: formatScaledUsd(params.tradeUsdScaled),
+        progressCount: 1,
+        completed: false,
+        completedAt: null,
+        usdcRewardUsd: null,
+        claimStatus: "unconfigured",
+      })
+      .onConflictDoUpdate({
+        target: [arenaQuestCompletion.userId, arenaQuestCompletion.questId],
+        set: {
+          progressUsd: sql`(${arenaQuestCompletion.progressUsd}::numeric + ${formatScaledUsd(params.tradeUsdScaled)}::numeric)`,
+          progressCount: sql`${arenaQuestCompletion.progressCount} + 1`,
+          updatedAt: new Date(),
+        },
+      })
+      .returning();
 
-    const nextUsdScaled =
-      (existing ? parseUsdToScaled(existing.progressUsd) : BigInt(0)) +
-      params.tradeUsdScaled;
+    const row = upserted[0];
+    if (!row) continue;
+
+    const nextUsdScaled = parseUsdToScaled(row.progressUsd);
     const targetScaled = parseUsdToScaled(q.targetUsd);
     const completed = targetScaled > BigInt(0) && nextUsdScaled >= targetScaled;
     const isFunded =
@@ -406,49 +407,23 @@ export async function evaluateSpecialQuestsForTrade(params: {
       q.fundedPoolActive &&
       q.usdcRewardUsd !== null;
 
-    if (!existing) {
-      await db
-        .insert(arenaQuestCompletion)
-        .values({
-          id: randomUUID(),
-          idempotencyKey: `quest:${params.userId}:${q.id}`,
-          userId: params.userId,
-          questId: q.id,
-          progressUsd: formatScaledUsd(nextUsdScaled),
-          progressCount: 1,
-          completed,
-          completedAt: completed ? params.confirmedAt : null,
-          usdcRewardUsd: completed && isFunded ? q.usdcRewardUsd : null,
-          claimStatus: completed
-            ? isFunded
-              ? "eligible"
-              : "unconfigured"
-            : "unconfigured",
-        })
-        .onConflictDoNothing();
-    } else {
-      const wasCompleted = existing.completed;
+    if (completed && !row.completed) {
       await db
         .update(arenaQuestCompletion)
         .set({
-          progressUsd: formatScaledUsd(nextUsdScaled),
-          progressCount: existing.progressCount + 1,
-          completed: wasCompleted || completed,
-          completedAt:
-            existing.completedAt ?? (completed ? params.confirmedAt : null),
+          completed: true,
+          completedAt: row.completedAt ?? params.confirmedAt,
           usdcRewardUsd:
-            existing.usdcRewardUsd ??
-            (completed && isFunded ? q.usdcRewardUsd : null),
+            row.usdcRewardUsd ?? (isFunded ? q.usdcRewardUsd : null),
           claimStatus:
-            existing.claimStatus === "paid" || existing.claimStatus === "requested"
-              ? existing.claimStatus
-              : completed
-                ? isFunded
-                  ? "eligible"
-                  : "unconfigured"
+            row.claimStatus === "paid" || row.claimStatus === "requested"
+              ? row.claimStatus
+              : isFunded
+                ? "eligible"
                 : "unconfigured",
+          updatedAt: new Date(),
         })
-        .where(eq(arenaQuestCompletion.id, existing.id));
+        .where(eq(arenaQuestCompletion.id, row.id));
     }
   }
 }

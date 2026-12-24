@@ -1220,6 +1220,19 @@ export const tradeAttributionSnapshot = pgTable(
       scale: 8,
     }).notNull(),
     confirmedAt: timestamp("confirmed_at", { withTimezone: true }).notNull(),
+    processingStatus: text("processing_status").default("pending").notNull(), // "pending" | "processing" | "completed" | "failed"
+    referralCompletedAt: timestamp("referral_completed_at", {
+      withTimezone: true,
+    }),
+    arenaCompletedAt: timestamp("arena_completed_at", { withTimezone: true }),
+    xpCompletedAt: timestamp("xp_completed_at", { withTimezone: true }),
+    achievementsCompletedAt: timestamp("achievements_completed_at", {
+      withTimezone: true,
+    }),
+    processingAttempts: integer("processing_attempts").default(0).notNull(),
+    lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
+    lastError: text("last_error"),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
       .notNull(),
@@ -1229,11 +1242,18 @@ export const tradeAttributionSnapshot = pgTable(
       "trade_attr_bucket_chk",
       sql`${table.marketBucket} IN ('spots', 'bonding', 'graduated')`,
     ),
+    check(
+      "trade_attr_processing_status_chk",
+      sql`${table.processingStatus} IN ('pending', 'processing', 'completed', 'failed')`,
+    ),
     index("trade_attr_user_confirmed_idx").on(table.userId, table.confirmedAt),
     index("trade_attr_bucket_confirmed_idx").on(
       table.marketBucket,
       table.confirmedAt,
     ),
+    index("trade_attr_incomplete_idx")
+      .on(table.processingStatus, table.lastAttemptAt)
+      .where(sql`${table.processingStatus} <> 'completed'`),
   ],
 );
 

@@ -8,6 +8,10 @@ import { Pool } from "pg";
 import * as schema from "./schema";
 
 export type DatabaseInstance = NodePgDatabase<typeof schema>;
+export type DatabaseTransaction = Parameters<
+  Parameters<DatabaseInstance["transaction"]>[0]
+>[0];
+export type DbExecutor = DatabaseInstance | DatabaseTransaction;
 
 let cachedDb: DatabaseInstance | null = null;
 let cachedPool: Pool | null = null;
