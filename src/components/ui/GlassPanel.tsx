@@ -21,7 +21,7 @@ const VARIANT_CLASSES: Record<GlassPanelVariant, string> = {
   emerald: "hafnir-glass-emerald",
   nested: "hafnir-glass-nested",
   subtle:
-    "bg-[rgba(10,18,22,0.5)] backdrop-blur-md border border-[rgba(111,247,203,0.16)] shadow-[inset_0_1px_0_0_rgba(168,255,232,0.12)]",
+    "bg-[rgba(8,14,19,0.88)] backdrop-blur-xl backdrop-saturate-150 border border-[rgba(212,228,238,0.12)] shadow-[inset_0_1px_0_0_rgba(168,255,232,0.1),0_12px_28px_-16px_rgba(0,0,0,0.9)]",
 };
 
 const PADDING_CLASSES: Record<GlassPanelPadding, string> = {

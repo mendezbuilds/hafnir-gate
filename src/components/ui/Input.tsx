@@ -30,8 +30,8 @@ export const Input = forwardRef<HTMLInputElement, InputProps>(function Input(
       ) : null}
       <div
         className={cn(
-          "flex h-10 items-center gap-2 rounded-xl border px-3.5 backdrop-blur-lg transition-all duration-150",
-          "bg-[linear-gradient(180deg,rgba(4,7,10,0.82)_0%,rgba(12,20,26,0.62)_100%)]",
+          "flex h-10 items-center gap-2 rounded-xl border px-3.5 backdrop-blur-xl backdrop-saturate-150 transition-all duration-150",
+          "bg-[linear-gradient(180deg,rgba(3,6,9,0.92)_0%,rgba(7,12,17,0.9)_100%)]",
           "shadow-[inset_0_1px_4px_rgba(0,0,0,0.72),inset_0_-1px_0_rgba(255,255,255,0.08),0_1px_0_rgba(255,255,255,0.08)]",
           error
             ? "border-[#f25f6b]/65 focus-within:border-[#f25f6b] focus-within:shadow-[inset_0_1px_4px_rgba(0,0,0,0.72),0_0_0_3px_rgba(242,95,107,0.16)]"

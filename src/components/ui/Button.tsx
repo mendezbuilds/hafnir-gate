@@ -18,7 +18,7 @@ const VARIANT_CLASSES: Record<ButtonVariant, string> = {
   light:
     "bg-[linear-gradient(180deg,#ffffff_0%,#eef4f7_52%,#dde7ec_100%)] text-[#05080a] font-semibold border border-white/90 shadow-[inset_0_1px_0_#ffffff,0_10px_26px_-10px_rgba(255,255,255,0.45)] hover:brightness-[1.03]",
   glass:
-    "bg-[linear-gradient(135deg,rgba(168,255,232,0.1)_0%,rgba(255,255,255,0.03)_42%,rgba(10,18,22,0.76)_100%)] text-[#f4f8fa] font-medium border border-[rgba(132,251,224,0.22)] backdrop-blur-xl shadow-[inset_0_1px_0_rgba(180,255,236,0.22),inset_0_-1px_0_rgba(25,230,162,0.08),0_10px_24px_-12px_rgba(0,0,0,0.82)] hover:border-[rgba(132,251,224,0.42)] hover:shadow-[inset_0_1px_0_rgba(180,255,236,0.3),0_12px_28px_-12px_rgba(25,230,162,0.24)]",
+    "bg-[linear-gradient(135deg,rgba(18,30,38,0.9)_0%,rgba(9,16,21,0.92)_55%,rgba(5,10,14,0.94)_100%)] text-[#f4f8fa] font-medium border border-[rgba(132,251,224,0.22)] backdrop-blur-xl backdrop-saturate-150 shadow-[inset_0_1px_0_rgba(180,255,236,0.18),inset_0_-1px_0_rgba(25,230,162,0.06),0_10px_24px_-12px_rgba(0,0,0,0.9)] hover:border-[rgba(132,251,224,0.42)] hover:shadow-[inset_0_1px_0_rgba(180,255,236,0.26),0_12px_28px_-12px_rgba(25,230,162,0.2)]",
   ghost:
     "bg-transparent text-[#96aab6] font-medium border border-transparent hover:text-[#f4f8fa] hover:bg-white/[0.06] hover:border-white/[0.1] hover:shadow-[inset_0_1px_0_rgba(255,255,255,0.12)]",
   danger:
