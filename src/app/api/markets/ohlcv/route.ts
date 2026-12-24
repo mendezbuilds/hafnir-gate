@@ -84,13 +84,27 @@ export async function GET(request: NextRequest) {
     }
   }
 
-  return NextResponse.json({
-    status: lastRes.status,
-    providerName: lastRes.providerName,
-    unavailableReason: lastRes.unavailableReason,
-    activePool,
-    candles: lastRes.status === "live" && lastRes.data ? lastRes.data : [],
-    cached: lastRes.cached,
-    fetchedAt: lastRes.fetchedAt,
-  });
+  const isLive =
+    lastRes.status === "live" &&
+    Boolean(lastRes.data) &&
+    (lastRes.data?.length ?? 0) > 0;
+
+  return NextResponse.json(
+    {
+      status: lastRes.status,
+      providerName: lastRes.providerName,
+      unavailableReason: lastRes.unavailableReason,
+      activePool,
+      candles: isLive && lastRes.data ? lastRes.data : [],
+      cached: lastRes.cached,
+      fetchedAt: lastRes.fetchedAt,
+    },
+    {
+      headers: {
+        "Cache-Control": isLive
+          ? "public, s-maxage=15, stale-while-revalidate=30"
+          : "no-store",
+      },
+    },
+  );
 }

@@ -125,12 +125,12 @@ export function MarketDetailModal({
 
   return (
     <div
-      className="fixed inset-0 z-50 flex items-end justify-center bg-black/75 p-2 backdrop-blur-sm sm:items-center sm:p-4"
+      className="hafnir-glass-overlay fixed inset-0 z-50 flex items-end justify-center p-2 sm:items-center sm:p-4"
       role="dialog"
       aria-modal="true"
       aria-label="Market instrument details"
     >
-      <div className="max-h-[92dvh] w-full max-w-4xl overflow-x-hidden overflow-y-auto rounded-2xl border border-white/[0.12] bg-[#081014]/95 p-4 shadow-2xl sm:max-h-[90dvh] sm:p-5">
+      <div className="hafnir-glass-elevated max-h-[92dvh] w-full max-w-4xl overflow-x-hidden overflow-y-auto rounded-2xl p-4 sm:max-h-[90dvh] sm:p-5">
         {/* Header */}
         <div className="flex flex-col gap-3 border-b border-white/[0.08] pb-4 sm:flex-row sm:items-start sm:justify-between sm:gap-4">
           <div className="flex min-w-0 flex-1 flex-col gap-1.5">

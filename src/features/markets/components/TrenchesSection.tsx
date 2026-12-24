@@ -97,12 +97,12 @@ const PRIORITY_FEE_SOL_NUM: Record<PriorityPreset, number> = {
 const SPL_TOKEN_PROGRAM_ID = "TokenkegQfeZyiNwAJbNbGKPFXCWuBvf9Ss623VQ5DA";
 const SPL_TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 
-const TRENCHES_CATALOG_POLL_INTERVAL_MS = 20_000;
-const TRENCHES_DISCOVER_POLL_INTERVAL_MS = 20_000;
-const TRENCHES_STALE_TIME_MS = 15_000;
+const TRENCHES_CATALOG_POLL_INTERVAL_MS = 60_000;
+const TRENCHES_DISCOVER_POLL_INTERVAL_MS = 60_000;
+const TRENCHES_STALE_TIME_MS = 45_000;
 const TRENCHES_SYNC_INTERVAL_MS = 90_000;
-const TRENCHES_LIVE_DELTA_INTERVAL_MS = 5_000;
-const TRENCHES_INTELLIGENCE_INTERVAL_MS = 15_000;
+const TRENCHES_LIVE_DELTA_INTERVAL_MS = 10_000;
+const TRENCHES_INTELLIGENCE_INTERVAL_MS = 30_000;
 const TRENCHES_PAGE_SIZE = 12;
 
 function useIsPageVisible(): boolean {
@@ -300,7 +300,6 @@ export function TrenchesSection({
           sort: "newest",
           limit: "60",
           sync: "false",
-          compact: "true",
         });
         if (search.trim()) params.set("search", search.trim());
         const res = await fetch(`/api/markets/catalog?${params.toString()}`);
@@ -325,7 +324,6 @@ export function TrenchesSection({
           sort: "newest",
           limit: "60",
           sync: "false",
-          compact: "true",
         });
         if (search.trim()) params.set("search", search.trim());
         const res = await fetch(`/api/markets/catalog?${params.toString()}`);
@@ -594,7 +592,7 @@ export function TrenchesSection({
         return { updates: [] };
       }
     },
-    staleTime: 6_000,
+    staleTime: 8_000,
     refetchInterval: isLivePollingActive
       ? TRENCHES_LIVE_DELTA_INTERVAL_MS
       : false,
@@ -644,7 +642,7 @@ export function TrenchesSection({
         }>;
       };
     },
-    staleTime: 10_000,
+    staleTime: 20_000,
     refetchInterval: isLivePollingActive
       ? TRENCHES_INTELLIGENCE_INTERVAL_MS
       : false,
@@ -746,61 +744,73 @@ export function TrenchesSection({
       refetchOnWindowFocus: false,
     });
 
-  useEffect(() => {
-    const normalizedSearch = search.trim();
-    setRetainedBondingState((prev) => {
-      const isNewSearch = prev.searchKey !== normalizedSearch;
-      const nextByCanonical = isNewSearch
-        ? new Map<string, SpotAsset>()
-        : new Map(prev.byCanonical);
-      const nextDiscovered = isNewSearch
-        ? new Map<string, number>()
-        : new Map(prev.discoveredAtByCanonical);
+  const normalizedSearch = search.trim();
+  const [prevBondingDeps, setPrevBondingDeps] = useState({
+    search: normalizedSearch,
+    newItems: catalogNewData?.items,
+    newRecords: catalogNewData?.records,
+    gradItems: catalogGraduatedData?.items,
+    spotAssets: data?.spotAssets,
+  });
 
-      for (const item of catalogNewData?.items ?? []) {
-        if (!item.graduated) {
-          nextByCanonical.set(item.canonicalId, item);
-        } else {
-          nextByCanonical.delete(item.canonicalId);
-        }
-      }
-      for (const rec of catalogNewData?.records ?? []) {
-        const tsRaw =
-          rec.graduatedAt ?? rec.tokenCreatedAt ?? rec.firstDiscoveredAt;
-        if (!tsRaw) continue;
-        const ms = Date.parse(tsRaw);
-        if (Number.isFinite(ms)) {
-          nextDiscovered.set(rec.canonicalId, ms);
-        }
-      }
-      for (const gradItem of catalogGraduatedData?.items ?? []) {
-        if (gradItem.graduated) {
-          nextByCanonical.delete(gradItem.canonicalId);
-        }
-      }
-      for (const spot of data?.spotAssets ?? []) {
-        if (spot.graduated) {
-          nextByCanonical.delete(spot.canonicalId);
-        }
-      }
-
-      return {
-        searchKey: normalizedSearch,
-        byCanonical: nextByCanonical,
-        discoveredAtByCanonical: nextDiscovered,
-      };
+  if (
+    prevBondingDeps.search !== normalizedSearch ||
+    prevBondingDeps.newItems !== catalogNewData?.items ||
+    prevBondingDeps.newRecords !== catalogNewData?.records ||
+    prevBondingDeps.gradItems !== catalogGraduatedData?.items ||
+    prevBondingDeps.spotAssets !== data?.spotAssets
+  ) {
+    setPrevBondingDeps({
+      search: normalizedSearch,
+      newItems: catalogNewData?.items,
+      newRecords: catalogNewData?.records,
+      gradItems: catalogGraduatedData?.items,
+      spotAssets: data?.spotAssets,
     });
-    if (retainedBondingState.searchKey !== normalizedSearch) {
+    const isNewSearch = retainedBondingState.searchKey !== normalizedSearch;
+    const nextByCanonical = isNewSearch
+      ? new Map<string, SpotAsset>()
+      : new Map(retainedBondingState.byCanonical);
+    const nextDiscovered = isNewSearch
+      ? new Map<string, number>()
+      : new Map(retainedBondingState.discoveredAtByCanonical);
+
+    for (const item of catalogNewData?.items ?? []) {
+      if (!item.graduated) {
+        nextByCanonical.set(item.canonicalId, item);
+      } else {
+        nextByCanonical.delete(item.canonicalId);
+      }
+    }
+    for (const rec of catalogNewData?.records ?? []) {
+      const tsRaw =
+        rec.graduatedAt ?? rec.tokenCreatedAt ?? rec.firstDiscoveredAt;
+      if (!tsRaw) continue;
+      const ms = Date.parse(tsRaw);
+      if (Number.isFinite(ms)) {
+        nextDiscovered.set(rec.canonicalId, ms);
+      }
+    }
+    for (const gradItem of catalogGraduatedData?.items ?? []) {
+      if (gradItem.graduated) {
+        nextByCanonical.delete(gradItem.canonicalId);
+      }
+    }
+    for (const spot of data?.spotAssets ?? []) {
+      if (spot.graduated) {
+        nextByCanonical.delete(spot.canonicalId);
+      }
+    }
+
+    setRetainedBondingState({
+      searchKey: normalizedSearch,
+      byCanonical: nextByCanonical,
+      discoveredAtByCanonical: nextDiscovered,
+    });
+    if (isNewSearch) {
       setBondingCatalogPage(1);
     }
-  }, [
-    search,
-    catalogNewData?.items,
-    catalogNewData?.records,
-    catalogGraduatedData?.items,
-    data?.spotAssets,
-    retainedBondingState.searchKey,
-  ]);
+  }
 
   const hasMoreOlderBonding =
     (catalogNewData?.total ?? 0) > retainedBondingState.byCanonical.size;
@@ -872,47 +882,54 @@ export function TrenchesSection({
     catalogGraduatedData?.records,
   ]);
 
-  useEffect(() => {
-    const normalizedSearch = search.trim();
-    setRetainedGraduatedState((prev) => {
-      const isNewSearch = prev.searchKey !== normalizedSearch;
-      const nextByCanonical = isNewSearch
-        ? new Map<string, SpotAsset>()
-        : new Map(prev.byCanonical);
-      const nextGraduatedAt = isNewSearch
-        ? new Map<string, number>()
-        : new Map(prev.graduatedAtByCanonical);
+  const [prevGraduatedDeps, setPrevGraduatedDeps] = useState({
+    search: normalizedSearch,
+    gradItems: catalogGraduatedData?.items,
+    gradRecords: catalogGraduatedData?.records,
+  });
 
-      for (const item of catalogGraduatedData?.items ?? []) {
-        if (item.graduated) {
-          nextByCanonical.set(item.canonicalId, item);
-        } else {
-          nextByCanonical.delete(item.canonicalId);
-        }
-      }
-      for (const rec of catalogGraduatedData?.records ?? []) {
-        if (!rec.graduatedAt) continue;
-        const ms = Date.parse(rec.graduatedAt);
-        if (Number.isFinite(ms)) {
-          nextGraduatedAt.set(rec.canonicalId, ms);
-        }
-      }
-
-      return {
-        searchKey: normalizedSearch,
-        byCanonical: nextByCanonical,
-        graduatedAtByCanonical: nextGraduatedAt,
-      };
+  if (
+    prevGraduatedDeps.search !== normalizedSearch ||
+    prevGraduatedDeps.gradItems !== catalogGraduatedData?.items ||
+    prevGraduatedDeps.gradRecords !== catalogGraduatedData?.records
+  ) {
+    setPrevGraduatedDeps({
+      search: normalizedSearch,
+      gradItems: catalogGraduatedData?.items,
+      gradRecords: catalogGraduatedData?.records,
     });
-    if (retainedGraduatedState.searchKey !== normalizedSearch) {
+    const isNewSearch = retainedGraduatedState.searchKey !== normalizedSearch;
+    const nextByCanonical = isNewSearch
+      ? new Map<string, SpotAsset>()
+      : new Map(retainedGraduatedState.byCanonical);
+    const nextGraduatedAt = isNewSearch
+      ? new Map<string, number>()
+      : new Map(retainedGraduatedState.graduatedAtByCanonical);
+
+    for (const item of catalogGraduatedData?.items ?? []) {
+      if (item.graduated) {
+        nextByCanonical.set(item.canonicalId, item);
+      } else {
+        nextByCanonical.delete(item.canonicalId);
+      }
+    }
+    for (const rec of catalogGraduatedData?.records ?? []) {
+      if (!rec.graduatedAt) continue;
+      const ms = Date.parse(rec.graduatedAt);
+      if (Number.isFinite(ms)) {
+        nextGraduatedAt.set(rec.canonicalId, ms);
+      }
+    }
+
+    setRetainedGraduatedState({
+      searchKey: normalizedSearch,
+      byCanonical: nextByCanonical,
+      graduatedAtByCanonical: nextGraduatedAt,
+    });
+    if (isNewSearch) {
       setGraduatedCatalogPage(1);
     }
-  }, [
-    search,
-    catalogGraduatedData?.items,
-    catalogGraduatedData?.records,
-    retainedGraduatedState.searchKey,
-  ]);
+  }
 
   const hasMoreOlderGraduated =
     (catalogGraduatedData?.total ?? 0) > retainedGraduatedState.byCanonical.size;

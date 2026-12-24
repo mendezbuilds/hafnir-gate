@@ -10,7 +10,6 @@ import {
   type SpotAsset,
 } from "@/lib/market-engine";
 import { enrichSpotAssetsWithActivityCache } from "@/lib/services/bonding-activity-engine";
-import { syncExternalMarketsToCatalog } from "@/lib/services/external-discovery";
 import {
   enrichCatalogAssetsWithDbTradeCounts,
   listCatalogAssets,
@@ -145,8 +144,6 @@ export async function GET(request: NextRequest) {
     page,
     limit,
     graduatedOnly,
-    sync,
-    fallback,
   } = parsed.data;
 
   const needRobinhood =
@@ -195,19 +192,6 @@ export async function GET(request: NextRequest) {
 
   if (process.env.DATABASE_URL && (needRobinhood || needSolana)) {
     try {
-      if (sync !== "false") {
-        const syncTargets = [
-          ...(needRobinhood ? (["robinhood"] as const) : []),
-          ...(needSolana ? (["solana"] as const) : []),
-        ];
-        await Promise.all(
-          syncTargets.map((net) =>
-            syncExternalMarketsToCatalog(net, {
-              includeSolanaRpcFallback: fallback === "rpc",
-            }).catch(() => null),
-          ),
-        );
-      }
       const catalogRes = await listCatalogAssets({
         network:
           needRobinhood && !needSolana
@@ -297,20 +281,38 @@ export async function GET(request: NextRequest) {
   );
   const pagedPerps = perpList.slice(offset, offset + limit);
 
-  return NextResponse.json({
-    ecosystem,
-    kind,
-    page,
-    limit,
-    totalSpot: spotList.length,
-    totalPerps: perpList.length,
-    spotAssets: pagedSpot,
-    perpMarkets: pagedPerps,
-    providerStatus: {
-      robinhood: toStatus(rhRes),
-      solana: toStatus(solRes),
-      hyperliquid: toStatus(hlRes),
+  const requestedStatuses = [
+    needRobinhood ? rhRes?.status : null,
+    needSolana ? solRes?.status : null,
+    needHyperliquid ? hlRes?.status : null,
+  ].filter((s): s is "live" | "unavailable" => s !== null);
+  const allRequestedLive =
+    requestedStatuses.length > 0 &&
+    requestedStatuses.every((s) => s === "live");
+
+  return NextResponse.json(
+    {
+      ecosystem,
+      kind,
+      page,
+      limit,
+      totalSpot: spotList.length,
+      totalPerps: perpList.length,
+      spotAssets: pagedSpot,
+      perpMarkets: pagedPerps,
+      providerStatus: {
+        robinhood: toStatus(rhRes),
+        solana: toStatus(solRes),
+        hyperliquid: toStatus(hlRes),
+      },
+      fetchedAt: Date.now(),
     },
-    fetchedAt: Date.now(),
-  });
+    {
+      headers: {
+        "Cache-Control": allRequestedLive
+          ? "public, s-maxage=15, stale-while-revalidate=30"
+          : "no-store",
+      },
+    },
+  );
 }

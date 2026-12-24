@@ -283,7 +283,9 @@ describe("Trenches Live Data & Bonding Experience", () => {
     );
     const res = await GET(req);
     expect(res.status).toBe(200);
-    expect(res.headers.get("Cache-Control")).toContain("no-store");
+    expect(res.headers.get("Cache-Control")).toBe(
+      "public, s-maxage=4, stale-while-revalidate=6",
+    );
 
     const json = (await res.json()) as {
       updates: typeof mockDbUpdates;
@@ -339,7 +341,9 @@ describe("Trenches Live Data & Bonding Experience", () => {
     );
     const res = await GET(req);
     expect(res.status).toBe(200);
-    expect(res.headers.get("Cache-Control")).toContain("no-store");
+    expect(res.headers.get("Cache-Control")).toBe(
+      "public, s-maxage=10, stale-while-revalidate=20",
+    );
     const json = (await res.json()) as {
       events: Array<{ kind: string; symbol: string | null }>;
     };

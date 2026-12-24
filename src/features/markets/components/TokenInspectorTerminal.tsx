@@ -21,6 +21,7 @@ import { useState } from "react";
 import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, GlassPanel } from "@/components/ui";
 import { JupiterSwapPanel } from "@/features/trading/components/JupiterSwapPanel";
+import { getSolscanTxUrl } from "@/lib/explorer";
 import type {
   BondingCurveState,
   DexPool,
@@ -554,7 +555,7 @@ export function TokenInspectorTerminal({
                     </span>
                     {t.txHash ? (
                       <a
-                        href={`https://solscan.io/tx/${encodeURIComponent(t.txHash)}`}
+                        href={getSolscanTxUrl(t.txHash)}
                         target="_blank"
                         rel="noreferrer"
                         aria-label="View trade on Solscan"

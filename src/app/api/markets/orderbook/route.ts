@@ -25,12 +25,22 @@ export async function GET(request: NextRequest) {
   }
 
   const res = await marketDataEngine.getOrderBook(parsed.data);
-  return NextResponse.json({
-    status: res.status,
-    providerName: res.providerName,
-    unavailableReason: res.unavailableReason,
-    orderBook: res.status === "live" ? res.data : null,
-    cached: res.cached,
-    fetchedAt: res.fetchedAt,
-  });
+  const isLive = res.status === "live" && Boolean(res.data);
+  return NextResponse.json(
+    {
+      status: res.status,
+      providerName: res.providerName,
+      unavailableReason: res.unavailableReason,
+      orderBook: isLive ? res.data : null,
+      cached: res.cached,
+      fetchedAt: res.fetchedAt,
+    },
+    {
+      headers: {
+        "Cache-Control": isLive
+          ? "public, s-maxage=3, stale-while-revalidate=5"
+          : "no-store",
+      },
+    },
+  );
 }

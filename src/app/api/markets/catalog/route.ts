@@ -102,10 +102,13 @@ export async function GET(request: NextRequest) {
         limit: q.limit,
       });
 
+      const isCompact = q.compact === "true";
       const [catalogSpots, gradTimestamps] = await Promise.all([
-        enrichCatalogAssetsWithDbTradeCounts(
-          res.items.map(mapCatalogAssetToSpotAsset),
-        ),
+        isCompact
+          ? Promise.resolve(null)
+          : enrichCatalogAssetsWithDbTradeCounts(
+              res.items.map(mapCatalogAssetToSpotAsset),
+            ),
         q.graduated === true
           ? listGraduationTimestampsByMint(
               res.items.map((r) => r.addressNormalized),
@@ -113,50 +116,65 @@ export async function GET(request: NextRequest) {
           : Promise.resolve(new Map<string, Date>()),
       ]);
 
-      const records =
-        q.compact === "true"
-          ? res.items.map((r) => ({
-              canonicalId: r.canonicalId,
-              firstDiscoveredAt: r.firstDiscoveredAt,
-              tokenCreatedAt: r.tokenCreatedAt,
-              graduatedAt: gradTimestamps.get(r.addressNormalized) ?? null,
-            }))
-          : res.items.map((r) => ({
-              id: r.id,
-              canonicalId: r.canonicalId,
-              network: r.network,
-              address: r.address,
-              name: r.name,
-              symbol: r.symbol,
-              decimals: r.decimals,
-              origin: r.origin,
-              launchPlatform: r.launchPlatform,
-              mintAuthority: r.mintAuthority,
-              freezeAuthority: r.freezeAuthority,
-              verificationStatus: r.verificationStatus,
-              riskStatus: r.riskStatus,
-              tradabilityStatus: r.tradabilityStatus,
-              graduated: r.graduated,
-              bondingCurveProgressPct: r.bondingCurveProgressPct,
-              primaryPoolAddress: r.primaryPoolAddress,
-              firstDiscoveredAt: r.firstDiscoveredAt,
-              tokenCreatedAt: r.tokenCreatedAt,
-              graduatedAt: gradTimestamps.get(r.addressNormalized) ?? null,
-              lastMarketDataUpdatedAt: r.lastMarketDataUpdatedAt,
-            }));
+      const records = isCompact
+        ? res.items.map((r) => ({
+            canonicalId: r.canonicalId,
+            firstDiscoveredAt: r.firstDiscoveredAt,
+            tokenCreatedAt: r.tokenCreatedAt,
+            graduatedAt: gradTimestamps.get(r.addressNormalized) ?? null,
+          }))
+        : res.items.map((r) => ({
+            id: r.id,
+            canonicalId: r.canonicalId,
+            network: r.network,
+            address: r.address,
+            name: r.name,
+            symbol: r.symbol,
+            decimals: r.decimals,
+            origin: r.origin,
+            launchPlatform: r.launchPlatform,
+            mintAuthority: r.mintAuthority,
+            freezeAuthority: r.freezeAuthority,
+            verificationStatus: r.verificationStatus,
+            riskStatus: r.riskStatus,
+            tradabilityStatus: r.tradabilityStatus,
+            graduated: r.graduated,
+            bondingCurveProgressPct: r.bondingCurveProgressPct,
+            primaryPoolAddress: r.primaryPoolAddress,
+            firstDiscoveredAt: r.firstDiscoveredAt,
+            tokenCreatedAt: r.tokenCreatedAt,
+            graduatedAt: gradTimestamps.get(r.addressNormalized) ?? null,
+            lastMarketDataUpdatedAt: r.lastMarketDataUpdatedAt,
+          }));
+
+      if (isCompact) {
+        return {
+          page: q.page,
+          limit: q.limit,
+          total: res.total,
+          records,
+        };
+      }
 
       return {
         page: q.page,
         limit: q.limit,
         total: res.total,
-        items: enrichSpotAssetsWithActivityCache(catalogSpots),
+        items: enrichSpotAssetsWithActivityCache(catalogSpots ?? []),
         records,
       };
     },
   );
 
-  return NextResponse.json({
-    ...payload,
-    fetchedAt: Date.now(),
-  });
+  return NextResponse.json(
+    {
+      ...payload,
+      fetchedAt: Date.now(),
+    },
+    {
+      headers: {
+        "Cache-Control": "public, s-maxage=15, stale-while-revalidate=30",
+      },
+    },
+  );
 }
