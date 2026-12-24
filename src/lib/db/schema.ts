@@ -970,11 +970,11 @@ export const referralRewardLedger = pgTable(
     ),
     check(
       "referral_reward_ledger_threshold_chk",
-      sql`${table.qualifyingVolumeUsd} >= ${table.thresholdUsd}`,
+      sql`${table.qualifyingVolumeUsd} >= 0.00000000 AND ${table.thresholdUsd} > 0.00000000`,
     ),
     check(
       "referral_reward_ledger_economics_chk",
-      sql`(${table.economicsStatus} = 'unconfigured' AND ${table.rewardStatus} = 'awaiting_economics' AND ${table.rewardAssetSymbol} IS NULL AND ${table.rewardAmount} IS NULL) OR (${table.economicsStatus} = 'configured' AND ${table.rewardStatus} IN ('earned', 'pending_review', 'approved', 'paid', 'rejected'))`,
+      sql`(${table.economicsStatus} = 'unconfigured' AND ${table.rewardStatus} = 'awaiting_economics' AND ${table.rewardAssetSymbol} IS NULL AND ${table.rewardAmount} IS NULL) OR (${table.economicsStatus} = 'configured' AND ${table.rewardStatus} IN ('earned', 'pending_review', 'approved', 'paid', 'rejected') AND (${table.rewardAmount} IS NULL OR (${table.rewardAmount} >= 0.00000000 AND ${table.rewardAmount} <= 5.00000000)))`,
     ),
     index("referral_reward_ledger_referrer_status_idx").on(
       table.referrerUserId,
@@ -998,6 +998,7 @@ export const rewardPayoutRequest = pgTable(
       .notNull()
       .references(() => user.id, { onDelete: "restrict" }),
     network: text("network").notNull(), // "solana" | "robinhood"
+    payoutSource: text("payout_source").default("general").notNull(), // "referral" | "campaign" | "general"
     destinationType: text("destination_type").notNull(), // "connected" | "external"
     destinationAddress: text("destination_address").notNull(),
     destinationAddressNormalized: text("destination_address_normalized").notNull(),
@@ -1038,8 +1039,12 @@ export const rewardPayoutRequest = pgTable(
       sql`${table.status} IN ('requested', 'processing', 'paid', 'failed')`,
     ),
     check(
+      "reward_payout_request_payout_source_chk",
+      sql`${table.payoutSource} IN ('referral', 'campaign', 'general')`,
+    ),
+    check(
       "reward_payout_request_min_amount_chk",
-      sql`${table.amountUsd} >= 25.00000000 AND ${table.platformFeeUsd} = 0.00000000 AND ${table.netAmountUsd} = ${table.amountUsd}`,
+      sql`((${table.payoutSource} = 'referral' AND ${table.amountUsd} >= 5.00000000) OR (${table.payoutSource} <> 'referral' AND ${table.amountUsd} >= 25.00000000)) AND ${table.platformFeeUsd} = 0.00000000 AND ${table.netAmountUsd} = ${table.amountUsd}`,
     ),
     check(
       "reward_payout_request_paid_tx_chk",
@@ -1182,5 +1187,317 @@ export const dbcRevenueClaim = pgTable(
       table.confirmedAt,
     ),
     index("dbc_revenue_claim_pool_idx").on(table.poolAddress, table.confirmedAt),
+  ],
+);
+
+/**
+ * Canonical, idempotent snapshot of every verified & reconciled trade feeding
+ * Arena missions, quests, referrals, XP, and achievements from one source of truth.
+ */
+export const tradeAttributionSnapshot = pgTable(
+  "trade_attribution_snapshot",
+  {
+    id: text("id").primaryKey(),
+    executionKey: text("execution_key").notNull().unique(), // "solana:<id>" | "evm:<id>"
+    solanaExecutionId: text("solana_execution_id").references(
+      () => solanaTradeExecution.id,
+      { onDelete: "cascade" },
+    ),
+    evmExecutionId: text("evm_execution_id").references(
+      () => evmTradeExecution.id,
+      { onDelete: "cascade" },
+    ),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    network: text("network").notNull(),
+    tokenAddress: text("token_address").notNull(),
+    marketBucket: text("market_bucket").notNull(), // "spots" | "bonding" | "graduated"
+    isHafnirLaunchpad: boolean("is_hafnir_launchpad").default(false).notNull(),
+    isCreatorToken: boolean("is_creator_token").default(false).notNull(),
+    tradeUsdAmount: numeric("trade_usd_amount", {
+      precision: 24,
+      scale: 8,
+    }).notNull(),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    check(
+      "trade_attr_bucket_chk",
+      sql`${table.marketBucket} IN ('spots', 'bonding', 'graduated')`,
+    ),
+    index("trade_attr_user_confirmed_idx").on(table.userId, table.confirmedAt),
+    index("trade_attr_bucket_confirmed_idx").on(
+      table.marketBucket,
+      table.confirmedAt,
+    ),
+  ],
+);
+
+/**
+ * Seasonal Arena campaigns with configurable economics & schedules.
+ */
+export const arenaCampaign = pgTable(
+  "arena_campaign",
+  {
+    id: text("id").primaryKey(),
+    slug: text("slug").notNull().unique(),
+    title: text("title").notNull(),
+    description: text("description").notNull(),
+    seasonNumber: integer("season_number").notNull(),
+    status: text("status").default("active").notNull(), // "upcoming" | "active" | "ended"
+    economicsStatus: text("economics_status").default("unconfigured").notNull(), // "unconfigured" | "configured"
+    prizePoolUsd: numeric("prize_pool_usd", { precision: 24, scale: 8 }),
+    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
+    endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+    configJson: text("config_json"),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    check(
+      "arena_campaign_status_chk",
+      sql`${table.status} IN ('upcoming', 'active', 'ended')`,
+    ),
+  ],
+);
+
+/**
+ * Per-user daily and weekly Arena mission progress & completion.
+ */
+export const arenaMissionProgress = pgTable(
+  "arena_mission_progress",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    campaignId: text("campaign_id").references(() => arenaCampaign.id, {
+      onDelete: "set null",
+    }),
+    periodType: text("period_type").notNull(), // "daily" | "weekly"
+    periodKey: text("period_key").notNull(), // "YYYY-MM-DD" | "YYYY-Www"
+    missionKey: text("mission_key").notNull(),
+    progressUsd: numeric("progress_usd", { precision: 24, scale: 8 })
+      .default("0.00000000")
+      .notNull(),
+    progressCount: integer("progress_count").default(0).notNull(),
+    targetUsd: numeric("target_usd", { precision: 24, scale: 8 }),
+    targetCount: integer("target_count"),
+    pointsAwarded: integer("points_awarded").default(0).notNull(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("arena_mission_user_period_key_uidx").on(
+      table.userId,
+      table.periodType,
+      table.periodKey,
+      table.missionKey,
+    ),
+    index("arena_mission_user_period_idx").on(
+      table.userId,
+      table.periodType,
+      table.periodKey,
+    ),
+  ],
+);
+
+/**
+ * Idempotent Arena points ledger powering daily, weekly, and seasonal leaderboards.
+ */
+export const arenaPointsLedger = pgTable(
+  "arena_points_ledger",
+  {
+    id: text("id").primaryKey(),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    campaignId: text("campaign_id").references(() => arenaCampaign.id, {
+      onDelete: "set null",
+    }),
+    periodDayKey: text("period_day_key").notNull(),
+    periodWeekKey: text("period_week_key").notNull(),
+    sourceType: text("source_type").notNull(), // "daily_mission" | "weekly_mission" | "streak_bonus" | "competition"
+    sourceRef: text("source_ref").notNull(),
+    points: integer("points").notNull(),
+    metadata: text("metadata"),
+    awardedAt: timestamp("awarded_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("arena_points_user_awarded_idx").on(table.userId, table.awardedAt),
+    index("arena_points_day_idx").on(table.periodDayKey, table.points),
+    index("arena_points_week_idx").on(table.periodWeekKey, table.points),
+    index("arena_points_campaign_idx").on(table.campaignId, table.points),
+  ],
+);
+
+/**
+ * Per-user Arena daily activity streak state.
+ */
+export const arenaStreak = pgTable("arena_streak", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  currentStreak: integer("current_streak").default(0).notNull(),
+  longestStreak: integer("longest_streak").default(0).notNull(),
+  lastActiveDay: text("last_active_day"),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+});
+
+/**
+ * Special Quests supporting individual completion records & configurable USDC rewards.
+ */
+export const arenaSpecialQuest = pgTable("arena_special_quest", {
+  id: text("id").primaryKey(),
+  slug: text("slug").notNull().unique(),
+  title: text("title").notNull(),
+  description: text("description").notNull(),
+  questType: text("quest_type").notNull(), // "token_creation" | "volume"
+  marketBucket: text("market_bucket"), // "spots" | "bonding" | "graduated" | null
+  targetUsd: numeric("target_usd", { precision: 24, scale: 8 }),
+  targetCount: integer("target_count"),
+  economicsStatus: text("economics_status").default("unconfigured").notNull(), // "unconfigured" | "configured"
+  usdcRewardUsd: numeric("usdc_reward_usd", { precision: 24, scale: 8 }),
+  fundedPoolActive: boolean("funded_pool_active").default(false).notNull(),
+  isActive: boolean("is_active").default(true).notNull(),
+  createdAt: timestamp("created_at", { withTimezone: true })
+    .defaultNow()
+    .notNull(),
+});
+
+/**
+ * Individual Special Quest progress & USDC reward claim tracking per user.
+ */
+export const arenaQuestCompletion = pgTable(
+  "arena_quest_completion",
+  {
+    id: text("id").primaryKey(),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    questId: text("quest_id")
+      .notNull()
+      .references(() => arenaSpecialQuest.id, { onDelete: "cascade" }),
+    progressUsd: numeric("progress_usd", { precision: 24, scale: 8 })
+      .default("0.00000000")
+      .notNull(),
+    progressCount: integer("progress_count").default(0).notNull(),
+    completed: boolean("completed").default(false).notNull(),
+    completedAt: timestamp("completed_at", { withTimezone: true }),
+    usdcRewardUsd: numeric("usdc_reward_usd", { precision: 24, scale: 8 }),
+    claimStatus: text("claim_status").default("unconfigured").notNull(), // "unconfigured" | "eligible" | "requested" | "paid"
+    claimedAt: timestamp("claimed_at", { withTimezone: true }),
+    payoutRequestId: text("payout_request_id").references(
+      () => rewardPayoutRequest.id,
+      { onDelete: "set null" },
+    ),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("arena_quest_completion_user_quest_uidx").on(
+      table.userId,
+      table.questId,
+    ),
+    index("arena_quest_completion_user_status_idx").on(
+      table.userId,
+      table.claimStatus,
+    ),
+  ],
+);
+
+/**
+ * Separate XP & Level progression (independent of Arena Points & financial rewards).
+ */
+export const userProgression = pgTable("user_progression", {
+  userId: text("user_id")
+    .primaryKey()
+    .references(() => user.id, { onDelete: "cascade" }),
+  totalXp: integer("total_xp").default(0).notNull(),
+  level: integer("level").default(1).notNull(),
+  showArenaStats: boolean("show_arena_stats").default(true).notNull(),
+  showLaunchpadHistory: boolean("show_launchpad_history").default(true).notNull(),
+  showActivityHistory: boolean("show_activity_history").default(false).notNull(),
+  updatedAt: timestamp("updated_at", { withTimezone: true })
+    .defaultNow()
+    .$onUpdate(() => new Date())
+    .notNull(),
+});
+
+export const userXpLedger = pgTable(
+  "user_xp_ledger",
+  {
+    id: text("id").primaryKey(),
+    idempotencyKey: text("idempotency_key").notNull().unique(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    sourceType: text("source_type").notNull(), // "trade" | "launch" | "mission" | "quest" | "achievement"
+    sourceRef: text("source_ref").notNull(),
+    xpAmount: integer("xp_amount").notNull(),
+    awardedAt: timestamp("awarded_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("user_xp_ledger_user_awarded_idx").on(table.userId, table.awardedAt),
+  ],
+);
+
+/**
+ * Achievement definitions and unlocked user badges with rarity tiers.
+ */
+export const achievementDefinition = pgTable("achievement_definition", {
+  id: text("id").primaryKey(),
+  slug: text("slug").notNull().unique(),
+  title: text("title").notNull(),
+  description: text("description").notNull(),
+  category: text("category").notNull(), // "trading" | "arena" | "launchpad" | "social"
+  rarity: text("rarity").notNull(), // "common" | "rare" | "epic" | "legendary"
+  metricType: text("metric_type").notNull(),
+  thresholdValue: numeric("threshold_value", {
+    precision: 24,
+    scale: 8,
+  }).notNull(),
+  xpReward: integer("xp_amount").default(0).notNull(),
+});
+
+export const userAchievement = pgTable(
+  "user_achievement",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    achievementId: text("achievement_id")
+      .notNull()
+      .references(() => achievementDefinition.id, { onDelete: "cascade" }),
+    sourceRef: text("source_ref"),
+    unlockedAt: timestamp("unlocked_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("user_achievement_user_ach_uidx").on(
+      table.userId,
+      table.achievementId,
+    ),
   ],
 );
