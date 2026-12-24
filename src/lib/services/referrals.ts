@@ -22,7 +22,19 @@ import {
 const USD_SCALE = BigInt(100_000_000); // 1e8
 export const REFERRAL_THRESHOLD_USD_SCALED = BigInt(10_000) * USD_SCALE; // $10,000.00000000
 export const REFERRAL_THRESHOLD_USD = "10000.00000000";
+export const REFERRAL_RATE_BPS = BigInt(5); // 0.05% = 5 bps
+export const REFERRAL_MAX_REWARD_USD_SCALED = BigInt(5) * USD_SCALE; // $5.00 cap per referred user
+export const REFERRAL_MAX_REWARD_USD = "5.00000000";
+export const REFERRAL_WITHDRAWAL_THRESHOLD_USD = "5.00";
 export const NEW_USER_ATTRIBUTION_WINDOW_MS = 60 * 60 * 1000; // 1 hour from registration
+
+export function computeReferralRewardScaled(volumeScaled: bigint): bigint {
+  if (volumeScaled <= BigInt(0)) return BigInt(0);
+  const raw = (volumeScaled * REFERRAL_RATE_BPS) / BigInt(10_000);
+  return raw > REFERRAL_MAX_REWARD_USD_SCALED
+    ? REFERRAL_MAX_REWARD_USD_SCALED
+    : raw;
+}
 
 const CODE_ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789"; // Excludes ambiguous 0/O/I/1
 const REFERRAL_CODE_RE = /^HAF-[A-Z2-9]{6,12}$/;
@@ -75,7 +87,10 @@ export interface ReferralOverviewResponse {
   referralCode: string;
   referralLink: string;
   qualificationThresholdUsd: string;
-  economicsStatus: "unconfigured";
+  withdrawalThresholdUsd: string;
+  maxRewardPerReferralUsd: string;
+  ratePct: string;
+  economicsStatus: "configured";
   summary: {
     totalReferrals: number;
     qualifiedReferrals: number;
@@ -84,7 +99,7 @@ export interface ReferralOverviewResponse {
     ineligibleReferrals: number;
     awaitingEconomicsCount: number;
     totalQualifyingVolumeUsd: string;
-    claimableRewardUsd: null;
+    claimableRewardUsd: string;
   };
   referredBy: {
     attributed: boolean;
@@ -397,10 +412,10 @@ export function evaluateReferredUsersWithPhase34(params: {
     referredUserId: string;
     qualifyingVolumeUsd: string;
     thresholdUsd: string;
-    economicsStatus: "unconfigured";
-    rewardStatus: "awaiting_economics";
-    rewardAssetSymbol: null;
-    rewardAmount: null;
+    economicsStatus: "unconfigured" | "configured";
+    rewardStatus: "awaiting_economics" | "approved" | "earned";
+    rewardAssetSymbol: string | null;
+    rewardAmount: string | null;
     qualifiedAt: Date;
     auditMetadata: string;
   }>;
@@ -435,10 +450,10 @@ export function evaluateReferredUsersWithPhase34(params: {
     referredUserId: string;
     qualifyingVolumeUsd: string;
     thresholdUsd: string;
-    economicsStatus: "unconfigured";
-    rewardStatus: "awaiting_economics";
-    rewardAssetSymbol: null;
-    rewardAmount: null;
+    economicsStatus: "unconfigured" | "configured";
+    rewardStatus: "awaiting_economics" | "approved" | "earned";
+    rewardAssetSymbol: string | null;
+    rewardAmount: string | null;
     qualifiedAt: Date;
     auditMetadata: string;
   }> = [];
@@ -492,6 +507,8 @@ export function evaluateReferredUsersWithPhase34(params: {
 
     const accountRestricted =
       !u || u.accountStatus !== "active" || u.canTrade !== true;
+    const earnedScaled = computeReferralRewardScaled(volumeScaled);
+    const earnedStr = formatScaledUsd(earnedScaled);
 
     if (attr.status !== "active") {
       qualificationStatus = "ineligible";
@@ -500,21 +517,37 @@ export function evaluateReferredUsersWithPhase34(params: {
     } else if (accountRestricted) {
       qualificationStatus = "ineligible";
     } else if (existingLedger) {
-      qualificationStatus = "qualified";
-      rewardStatus = existingLedger.rewardStatus as ReferralRewardStatus;
-      economicsStatus = existingLedger.economicsStatus as
-        | "unconfigured"
-        | "configured";
-      rewardAssetSymbol = existingLedger.rewardAssetSymbol;
-      rewardAmount = existingLedger.rewardAmount;
+      qualificationStatus =
+        volumeScaled >= REFERRAL_THRESHOLD_USD_SCALED
+          ? "qualified"
+          : "in_progress";
+      economicsStatus = "configured";
+      rewardAssetSymbol = existingLedger.rewardAssetSymbol ?? "USDC";
+      const existingAmtScaled = parseNumericToScaledBigInt(
+        existingLedger.rewardAmount,
+      );
+      const effectiveAmtScaled =
+        earnedScaled > existingAmtScaled ? earnedScaled : existingAmtScaled;
+      rewardAmount = formatScaledUsd(effectiveAmtScaled);
+      rewardStatus =
+        existingLedger.rewardStatus === "paid"
+          ? "paid"
+          : effectiveAmtScaled > BigInt(0)
+            ? "approved"
+            : (existingLedger.rewardStatus as ReferralRewardStatus);
       qualifiedAtIso =
         existingLedger.qualifiedAt instanceof Date
           ? existingLedger.qualifiedAt.toISOString()
           : new Date(existingLedger.qualifiedAt).toISOString();
-    } else if (volumeScaled >= REFERRAL_THRESHOLD_USD_SCALED) {
-      qualificationStatus = "qualified";
-      rewardStatus = "awaiting_economics";
-      economicsStatus = "unconfigured";
+    } else if (earnedScaled > BigInt(0)) {
+      qualificationStatus =
+        volumeScaled >= REFERRAL_THRESHOLD_USD_SCALED
+          ? "qualified"
+          : "in_progress";
+      rewardStatus = "approved";
+      economicsStatus = "configured";
+      rewardAssetSymbol = "USDC";
+      rewardAmount = earnedStr;
       qualifiedAtIso = now.toISOString();
 
       newEntitlementsToRecord.push({
@@ -525,13 +558,15 @@ export function evaluateReferredUsersWithPhase34(params: {
         referredUserId: attr.referredUserId,
         qualifyingVolumeUsd: viewer.qualifyingVolumeUsd,
         thresholdUsd: REFERRAL_THRESHOLD_USD,
-        economicsStatus: "unconfigured",
-        rewardStatus: "awaiting_economics",
-        rewardAssetSymbol: null,
-        rewardAmount: null,
+        economicsStatus: "configured",
+        rewardStatus: "approved",
+        rewardAssetSymbol: "USDC",
+        rewardAmount: earnedStr,
         qualifiedAt: now,
         auditMetadata: JSON.stringify({
           source: "phase_3_4_leaderboard_engine",
+          rateBps: 5,
+          maxRewardUsd: REFERRAL_MAX_REWARD_USD,
           qualifyingTradesCount: viewer.qualifyingTradesCount,
           reviewStatus: viewer.reviewStatus,
         }),
@@ -715,6 +750,7 @@ export async function getReferralOverviewForUser(
   let underReviewReferrals = 0;
   let ineligibleReferrals = 0;
   let awaitingEconomicsCount = 0;
+  let claimableScaled = BigInt(0);
 
   for (const item of evaluated.items) {
     if (item.qualificationStatus === "qualified") qualifiedReferrals += 1;
@@ -725,6 +761,11 @@ export async function getReferralOverviewForUser(
 
     if (item.rewardStatus === "awaiting_economics") {
       awaitingEconomicsCount += 1;
+    } else if (
+      (item.rewardStatus === "approved" || item.rewardStatus === "earned") &&
+      item.rewardAmount
+    ) {
+      claimableScaled += parseNumericToScaledBigInt(item.rewardAmount);
     }
   }
 
@@ -732,7 +773,10 @@ export async function getReferralOverviewForUser(
     referralCode: codeInfo.code,
     referralLink: codeInfo.referralLink,
     qualificationThresholdUsd: REFERRAL_THRESHOLD_USD,
-    economicsStatus: "unconfigured",
+    withdrawalThresholdUsd: REFERRAL_WITHDRAWAL_THRESHOLD_USD,
+    maxRewardPerReferralUsd: "5.00",
+    ratePct: "0.05%",
+    economicsStatus: "configured",
     summary: {
       totalReferrals: evaluated.items.length,
       qualifiedReferrals,
@@ -741,7 +785,7 @@ export async function getReferralOverviewForUser(
       ineligibleReferrals,
       awaitingEconomicsCount,
       totalQualifyingVolumeUsd: evaluated.totalQualifyingVolumeUsd,
-      claimableRewardUsd: null,
+      claimableRewardUsd: formatScaledUsd(claimableScaled),
     },
     referredBy: {
       attributed: Boolean(evaluated.selfAttribution),
@@ -801,4 +845,80 @@ export async function resolveActiveReferrerForUser(
     columns: { referrerUserId: true },
   });
   return attr?.referrerUserId ?? null;
+}
+
+/**
+ * Incrementally accrues referral volume and 0.05% reward (capped at $5.00 per
+ * referred user) on each verified & reconciled post-attribution trade.
+ */
+export async function accrueReferralForConfirmedTrade(params: {
+  referredUserId: string;
+  tradeUsdScaled: bigint;
+  confirmedAt: Date;
+}): Promise<void> {
+  if (params.tradeUsdScaled <= BigInt(0)) return;
+  const db = getDb();
+  const attr = await db.query.referralAttribution?.findFirst?.({
+    where: and(
+      eq(referralAttribution.referredUserId, params.referredUserId),
+      eq(referralAttribution.status, "active"),
+    ),
+  });
+  if (!attr) return;
+  if (params.confirmedAt.getTime() < attr.attributedAt.getTime()) return;
+
+  const existing = await db.query.referralRewardLedger?.findFirst?.({
+    where: eq(referralRewardLedger.referredUserId, params.referredUserId),
+  });
+
+  const prevVolScaled = existing
+    ? parseNumericToScaledBigInt(existing.qualifyingVolumeUsd)
+    : BigInt(0);
+  const nextVolScaled = prevVolScaled + params.tradeUsdScaled;
+  const nextRewardScaled = computeReferralRewardScaled(nextVolScaled);
+  if (nextRewardScaled <= BigInt(0)) return;
+
+  const nextVolStr = formatScaledUsd(nextVolScaled);
+  const nextRewardStr = formatScaledUsd(nextRewardScaled);
+
+  if (!existing) {
+    await db
+      .insert(referralRewardLedger)
+      .values({
+        id: `refrew_${randomUUID()}`,
+        idempotencyKey: `ref_qual:${params.referredUserId}`,
+        attributionId: attr.id,
+        referrerUserId: attr.referrerUserId,
+        referredUserId: params.referredUserId,
+        qualifyingVolumeUsd: nextVolStr,
+        thresholdUsd: REFERRAL_THRESHOLD_USD,
+        economicsStatus: "configured",
+        rewardStatus: "approved",
+        rewardAssetSymbol: "USDC",
+        rewardAmount: nextRewardStr,
+        qualifiedAt: params.confirmedAt,
+        auditMetadata: JSON.stringify({
+          source: "unified_trade_accrual",
+          rateBps: 5,
+          maxRewardUsd: REFERRAL_MAX_REWARD_USD,
+        }),
+      })
+      .onConflictDoNothing();
+    return;
+  }
+
+  if (existing.rewardStatus === "paid" || existing.rewardStatus === "rejected") {
+    return;
+  }
+
+  await db
+    .update(referralRewardLedger)
+    .set({
+      qualifyingVolumeUsd: nextVolStr,
+      economicsStatus: "configured",
+      rewardStatus: "approved",
+      rewardAssetSymbol: "USDC",
+      rewardAmount: nextRewardStr,
+    })
+    .where(eq(referralRewardLedger.id, existing.id));
 }

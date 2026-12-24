@@ -463,14 +463,14 @@ describe("Phase 3.5: Referral Attribution & Ledger Service", () => {
       existingLedgerEntries: [],
     });
 
-    expect(res.newEntitlementsToRecord).toHaveLength(1);
-    expect(res.newEntitlementsToRecord[0]?.referredUserId).toBe("u_qual");
-    expect(res.newEntitlementsToRecord[0]?.economicsStatus).toBe("unconfigured");
-    expect(res.newEntitlementsToRecord[0]?.rewardStatus).toBe(
-      "awaiting_economics",
+    expect(res.newEntitlementsToRecord).toHaveLength(2);
+    const qualEnt = res.newEntitlementsToRecord.find(
+      (e) => e.referredUserId === "u_qual",
     );
-    expect(res.newEntitlementsToRecord[0]?.rewardAmount).toBeNull();
-    expect(res.newEntitlementsToRecord[0]?.rewardAssetSymbol).toBeNull();
+    expect(qualEnt?.economicsStatus).toBe("configured");
+    expect(qualEnt?.rewardStatus).toBe("approved");
+    expect(qualEnt?.rewardAmount).toBe("5.00000000");
+    expect(qualEnt?.rewardAssetSymbol).toBe("USDC");
 
     const belowItem = res.items.find((i) => i.referralId === "attr_below");
     expect(belowItem?.qualificationStatus).toBe("in_progress");
@@ -479,7 +479,7 @@ describe("Phase 3.5: Referral Attribution & Ledger Service", () => {
 
     const qualItem = res.items.find((i) => i.referralId === "attr_qual");
     expect(qualItem?.qualificationStatus).toBe("qualified");
-    expect(qualItem?.rewardStatus).toBe("awaiting_economics");
+    expect(qualItem?.rewardStatus).toBe("approved");
     expect(qualItem?.referredLabel).toBe("qual_user");
 
     const flaggedItem = res.items.find((i) => i.referralId === "attr_flagged");
@@ -537,13 +537,13 @@ describe("Phase 3.5: Referral Attribution & Ledger Service", () => {
       getReferralOverviewForUser("user_referrer"),
     ]);
 
-    expect(rewardLedgerStore).toHaveLength(1);
+    expect(rewardLedgerStore).toHaveLength(2);
     expect(ov1.summary.totalReferrals).toBe(2);
     expect(ov1.summary.qualifiedReferrals).toBe(1);
     expect(ov1.summary.inProgressReferrals).toBe(1);
-    expect(ov1.summary.awaitingEconomicsCount).toBe(1);
-    expect(ov1.summary.claimableRewardUsd).toBeNull();
-    expect(ov1.economicsStatus).toBe("unconfigured");
+    expect(ov1.summary.awaitingEconomicsCount).toBe(0);
+    expect(ov1.summary.claimableRewardUsd).toBe("6.25000000");
+    expect(ov1.economicsStatus).toBe("configured");
     expect(ov2.summary.qualifiedReferrals).toBe(1);
 
     const page1 = await getReferralListForUser("user_referrer", {
@@ -737,7 +737,7 @@ describe("Phase 3.5: Referral Attribution & Ledger Service", () => {
     const exactItem = res.items.find((i) => i.referralId === "attr_exact");
     expect(exactItem?.qualifyingVolumeUsd).toBe("10000.00000000");
     expect(exactItem?.qualificationStatus).toBe("qualified");
-    expect(exactItem?.rewardStatus).toBe("awaiting_economics");
+    expect(exactItem?.rewardStatus).toBe("approved");
 
     const missingTsItem = res.items.find(
       (i) => i.referralId === "attr_missing_ts",
@@ -745,8 +745,10 @@ describe("Phase 3.5: Referral Attribution & Ledger Service", () => {
     expect(missingTsItem?.qualifyingVolumeUsd).toBe("0.00000000");
     expect(missingTsItem?.qualificationStatus).toBe("in_progress");
 
-    expect(res.newEntitlementsToRecord).toHaveLength(1);
-    expect(res.newEntitlementsToRecord[0]?.referredUserId).toBe("u_exact");
+    expect(res.newEntitlementsToRecord).toHaveLength(2);
+    expect(
+      res.newEntitlementsToRecord.some((e) => e.referredUserId === "u_exact"),
+    ).toBe(true);
   });
 
   it("prioritizes revoked attribution as ineligible even when flagged, and creates no entitlement for revoked or flagged users", () => {
