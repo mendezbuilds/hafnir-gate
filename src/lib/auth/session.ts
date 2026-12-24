@@ -1,6 +1,10 @@
 import { headers } from "next/headers";
 import { redirect } from "next/navigation";
 import { getAuth } from "./auth";
+import {
+  requireAdminCapability,
+  type UserAccountCapabilities,
+} from "./authorization";
 
 export interface AuthenticatedUser {
   id: string;
@@ -79,4 +83,29 @@ export async function requireServerSession(
     redirect(`/login?callbackUrl=${target}`);
   }
   return session;
+}
+
+/**
+ * Enforces both Better Auth authentication (401) and live DB admin role check (403)
+ * for administrator API routes.
+ */
+export async function requireAdminSession(): Promise<
+  | {
+      ok: true;
+      session: ServerAuthSession;
+      capabilities: UserAccountCapabilities;
+    }
+  | { ok: false; status: 401 | 403; error: string }
+> {
+  const session = await getServerSession();
+  if (!session) {
+    return { ok: false, status: 401, error: "Unauthorized" };
+  }
+
+  const authz = await requireAdminCapability(session.user.id);
+  if (!authz.ok) {
+    return { ok: false, status: authz.status, error: authz.error };
+  }
+
+  return { ok: true, session, capabilities: authz.capabilities };
 }
