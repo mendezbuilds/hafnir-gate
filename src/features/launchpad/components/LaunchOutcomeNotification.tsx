@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import Link from "next/link";
 import { useEffect } from "react";
+import { getExplorerTxUrl as buildExplorerTxUrl } from "@/lib/explorer";
 import type {
   NativeLaunchRecord,
   SolanaLaunchStepKind,
@@ -70,15 +71,15 @@ export interface LaunchOutcomeNotificationProps {
 }
 
 export function getExplorerTxUrl(network: string, signature: string): string {
-  if (network === "robinhood") {
-    return `https://robinhoodchain.blockscout.com/tx/${signature}`;
-  }
-  const cluster = network === "solana-devnet" ? "?cluster=devnet" : "";
-  return `https://explorer.solana.com/tx/${signature}${cluster}`;
+  return buildExplorerTxUrl(network, signature);
 }
 
 export function getTokenProfilePath(launch: NativeLaunchRecord): string | null {
-  if (launch.network === "robinhood" || launch.network === "solana") {
+  if (
+    launch.network === "robinhood" ||
+    launch.network === "solana" ||
+    launch.network === "solana-devnet"
+  ) {
     return `/launchpad/tokens/${launch.network}/${encodeURIComponent(launch.tokenMintAddress)}`;
   }
   return null;
@@ -457,9 +458,9 @@ export function LaunchOutcomeNotification({
           aria-modal="true"
           aria-labelledby="hafnir-launch-success-title"
           data-testid={`launch-success-modal-${success.variant}`}
-          className="fixed inset-0 z-50 flex items-center justify-center bg-[#04070a]/80 p-4 backdrop-blur-sm"
+          className="hafnir-glass-overlay fixed inset-0 z-50 flex items-center justify-center p-4"
         >
-          <div className="hafnir-modal-enter relative w-full max-w-lg overflow-hidden rounded-2xl border border-[#19e6a2]/40 bg-[#0a1016] p-6 shadow-[0_0_60px_-15px_rgba(25,230,162,0.4)]">
+          <div className="hafnir-glass-elevated hafnir-modal-enter relative w-full max-w-lg overflow-hidden rounded-2xl p-6">
             <div className="pointer-events-none absolute inset-x-0 top-0 h-24 overflow-hidden">
               {PARTICLE_OFFSETS.map((p, idx) => (
                 <span

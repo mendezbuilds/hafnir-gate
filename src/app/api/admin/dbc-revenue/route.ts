@@ -2,15 +2,15 @@ import { Connection, PublicKey } from "@solana/web3.js";
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getServerSession } from "@/lib/auth/session";
+import { requireAdminSession } from "@/lib/auth/session";
 import {
   buildClaimDammV2PositionFeeTransaction,
   buildClaimDbcPartnerFeeTransaction,
   buildMigrateDbcToDammV2Transaction,
   buildWithdrawDbcLeftoverTransaction,
   getHafnirDbcRevenueSummary,
-  HAFNIR_DBC_FEE_RECIPIENT,
   recordDbcRevenueClaim,
+  resolveDbcFeeClaimerForCluster,
 } from "@/lib/services/launchpad/dbc-revenue";
 import {
   getMeteoraDbcConfigPubkey,
@@ -69,9 +69,12 @@ function resolveClusterFromQuery(req: NextRequest): SolanaLaunchCluster {
 }
 
 export async function GET(req: NextRequest) {
-  const session = await getServerSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const adminAuth = await requireAdminSession();
+  if (!adminAuth.ok) {
+    return NextResponse.json(
+      { error: adminAuth.error },
+      { status: adminAuth.status },
+    );
   }
 
   const cluster = resolveClusterFromQuery(req);
@@ -90,9 +93,12 @@ export async function GET(req: NextRequest) {
 }
 
 export async function POST(req: NextRequest) {
-  const session = await getServerSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const adminAuth = await requireAdminSession();
+  if (!adminAuth.ok) {
+    return NextResponse.json(
+      { error: adminAuth.error },
+      { status: adminAuth.status },
+    );
   }
 
   let body: unknown;
@@ -141,6 +147,7 @@ export async function POST(req: NextRequest) {
       connection,
       poolAddress: data.poolAddress,
       payer,
+      cluster: data.cluster,
     });
     if (!res.ok) {
       return NextResponse.json({ error: res.error }, { status: 400 });
@@ -159,14 +166,19 @@ export async function POST(req: NextRequest) {
   }
 
   if (data.action === "prepare_claim_damm_v2") {
+    const ownerCfg = resolveDbcFeeClaimerForCluster(data.cluster);
+    if (!ownerCfg.ok) {
+      return NextResponse.json({ error: ownerCfg.error }, { status: 400 });
+    }
     const res = await buildClaimDammV2PositionFeeTransaction({
       connection,
       poolAddress: data.poolAddress,
       positionAddress: data.positionAddress,
       tokenAMint: new PublicKey(data.tokenAMint),
       tokenBMint: new PublicKey(data.tokenBMint),
-      owner: new PublicKey(HAFNIR_DBC_FEE_RECIPIENT),
+      owner: new PublicKey(ownerCfg.address),
       payer,
+      cluster: data.cluster,
     });
     if (!res.ok) {
       return NextResponse.json({ error: res.error }, { status: 400 });
@@ -189,6 +201,7 @@ export async function POST(req: NextRequest) {
       connection,
       poolAddress: data.poolAddress,
       payer,
+      cluster: data.cluster,
     });
     if (!res.ok) {
       return NextResponse.json({ error: res.error }, { status: 400 });

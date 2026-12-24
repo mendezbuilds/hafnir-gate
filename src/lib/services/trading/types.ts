@@ -3,6 +3,7 @@ import { z } from "zod";
 export const WSOL_MINT = "So11111111111111111111111111111111111111112";
 export const HAFNIR_TRENCHES_FEE_BPS = 100; // 1.00%
 
+export type SolanaTradingNetwork = "solana" | "solana-devnet";
 export type TradeDirection = "buy" | "sell";
 export type PriorityPreset = "standard" | "fast" | "turbo";
 
@@ -13,7 +14,7 @@ export const PRIORITY_LAMPORTS: Record<PriorityPreset, number> = {
 };
 
 export const tradeQuoteRequestSchema = z.object({
-  network: z.literal("solana").default("solana"),
+  network: z.enum(["solana", "solana-devnet"]).default("solana"),
   tokenMint: z.string().trim().min(32).max(64),
   direction: z.enum(["buy", "sell"]),
   amountBaseUnits: z
@@ -34,6 +35,7 @@ export const prepareTradeRequestSchema = tradeQuoteRequestSchema.extend({
 export type PrepareTradeRequest = z.infer<typeof prepareTradeRequestSchema>;
 
 export const confirmTradeRequestSchema = z.object({
+  network: z.enum(["solana", "solana-devnet"]).optional(),
   tradeId: z.string().trim().min(4).max(128),
   txSignature: z.string().trim().min(32).max(128),
 });
@@ -41,6 +43,7 @@ export const confirmTradeRequestSchema = z.object({
 export type ConfirmTradeRequest = z.infer<typeof confirmTradeRequestSchema>;
 
 export const failTradeRequestSchema = z.object({
+  network: z.enum(["solana", "solana-devnet"]).optional(),
   tradeId: z.string().trim().min(4).max(128),
   txSignature: z.string().trim().min(32).max(128).optional(),
   reason: z.string().trim().min(1).max(500),
@@ -82,8 +85,8 @@ export interface JupiterQuoteResponsePayload {
 }
 
 export interface SolanaTradeQuoteResult {
-  network: "solana";
-  venue: "jupiter" | "pumpfun";
+  network: SolanaTradingNetwork;
+  venue: "jupiter" | "pumpfun" | "meteora_dbc" | "meteora_damm_v2";
   direction: TradeDirection;
   tokenMint: string;
   inputMint: string;
@@ -101,18 +104,29 @@ export interface SolanaTradeQuoteResult {
   swapMode: "ExactIn";
   estimatedNetworkFeeLamports: number;
   routeLabels: string[];
+  dbcTotalFeeBps?: number;
+  dbcHafnirFeeBps?: number;
+  dbcMeteoraFeeBps?: number;
+  additionalPlatformFeeBps?: number;
+  dbcTradingFeeRaw?: string;
+  dbcProtocolFeeRaw?: string;
+  dammV2PoolFeeBps?: number;
+  dammV2PoolFeeRaw?: string;
+  poolAddress?: string;
+  configAddress?: string;
   rawQuote?: JupiterQuoteResponsePayload | null;
   quotedAt: number;
 }
 
 export interface PreparedSolanaTradeResult {
   tradeId: string;
-  network: "solana";
+  network: SolanaTradingNetwork;
   direction: TradeDirection;
   tokenMint: string;
   userWallet: string;
   serializedTransaction: string;
   preparedMessageHash: string;
+  blockhash?: string;
   lastValidBlockHeight: number;
   feeRecipient: string;
   feeAccount: string;
@@ -122,7 +136,7 @@ export interface PreparedSolanaTradeResult {
 export interface ConfirmedSolanaTradeResult {
   tradeId: string;
   txSignature: string;
-  network: "solana";
+  network: SolanaTradingNetwork;
   direction: TradeDirection;
   tokenMint: string;
   userWallet: string;

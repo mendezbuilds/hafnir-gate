@@ -22,8 +22,33 @@ export const HAFNIR_DBC_CURVE_SUPPLY_PCT = 80;
 export const HAFNIR_DBC_MIGRATION_SUPPLY_PCT = 20;
 export const HAFNIR_DBC_PARTNER_LOCKED_LP_PCT = 50;
 export const HAFNIR_DBC_CREATOR_LOCKED_LP_PCT = 50;
-export const HAFNIR_DBC_GROSS_FEE_BPS = 100;
+export const HAFNIR_DBC_DEVNET_GROSS_FEE_BPS = 125;
+export const HAFNIR_DBC_DEVNET_CLIFF_FEE_NUMERATOR = BigInt("12500000"); // 1.25% gross (100 bps HAFNIR / 25 bps Meteora)
+export const HAFNIR_DBC_MAINNET_GROSS_FEE_BPS = 125;
+export const HAFNIR_DBC_MAINNET_CLIFF_FEE_NUMERATOR = BigInt("12500000"); // 1.25% gross (100 bps HAFNIR / 25 bps Meteora)
+/** @deprecated Use HAFNIR_DBC_DEVNET_GROSS_FEE_BPS or HAFNIR_DBC_MAINNET_GROSS_FEE_BPS */
+export const HAFNIR_DBC_GROSS_FEE_BPS = HAFNIR_DBC_DEVNET_GROSS_FEE_BPS;
+export const HAFNIR_DBC_LEGACY_MAINNET_100BPS_CONFIG =
+  "hkseGcdsG1XwkYrgYcfYPfHcm7Bt5K5PmSMm1PtgpHQ";
 export const METEORA_DBC_POOL_CONFIG_SIZE = 1048;
+
+export type HafnirDbcCluster = "devnet" | "mainnet-beta";
+
+export function getHafnirDbcFeeConfigForCluster(cluster: HafnirDbcCluster): {
+  grossFeeBps: number;
+  cliffFeeNumerator: bigint;
+} {
+  if (cluster === "mainnet-beta") {
+    return {
+      grossFeeBps: HAFNIR_DBC_MAINNET_GROSS_FEE_BPS,
+      cliffFeeNumerator: HAFNIR_DBC_MAINNET_CLIFF_FEE_NUMERATOR,
+    };
+  }
+  return {
+    grossFeeBps: HAFNIR_DBC_DEVNET_GROSS_FEE_BPS,
+    cliffFeeNumerator: HAFNIR_DBC_DEVNET_CLIFF_FEE_NUMERATOR,
+  };
+}
 
 export const CREATE_CONFIG_DISCRIMINATOR = Buffer.from([
   201, 207, 243, 114, 75, 111, 47, 189,
@@ -38,9 +63,14 @@ export const HAFNIR_DBC_DEVNET_CURVE_PARAMS = {
   sqrtStartPrice: BigInt("3006451726777632"),
   curveEndSqrtPrice: BigInt("12025805833348501"),
   curveLiquidityQ64: BigInt("3206881651005116541896085947590635"),
-  cliffFeeNumerator: BigInt("10000000"), // 1% gross base fee (80% HAFNIR / 20% Meteora)
+  cliffFeeNumerator: HAFNIR_DBC_DEVNET_CLIFF_FEE_NUMERATOR, // 1.25% gross base fee (100 bps HAFNIR / 25 bps Meteora)
   preMigrationTokenSupply: HAFNIR_DBC_FIXED_TOTAL_SUPPLY_RAW,
   postMigrationTokenSupply: HAFNIR_DBC_FIXED_TOTAL_SUPPLY_RAW,
+} as const;
+
+export const HAFNIR_DBC_MAINNET_CURVE_PARAMS = {
+  ...HAFNIR_DBC_DEVNET_CURVE_PARAMS,
+  cliffFeeNumerator: HAFNIR_DBC_MAINNET_CLIFF_FEE_NUMERATOR, // 1.25% gross base fee (100 bps HAFNIR / 25 bps Meteora)
 } as const;
 
 function u8(v: number): Buffer {
@@ -97,11 +127,14 @@ export function poolConfigAccountDiscriminator(): Buffer {
  * Serializes Anchor `create_config` instruction data matching the on-chain
  * Meteora DBC IDL (`dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN`).
  */
-export function buildHafnirDevnetDbcConfigData(): Buffer {
+export function buildHafnirDbcConfigData(
+  cluster: HafnirDbcCluster = "devnet",
+): Buffer {
+  const { cliffFeeNumerator } = getHafnirDbcFeeConfigForCluster(cluster);
   return Buffer.concat([
     CREATE_CONFIG_DISCRIMINATOR,
     // pool_fees.base_fee: cliff_fee_numerator, first_factor, second_factor, third_factor, base_fee_mode
-    u64(HAFNIR_DBC_DEVNET_CURVE_PARAMS.cliffFeeNumerator),
+    u64(cliffFeeNumerator),
     u16(0),
     u64(BigInt(0)),
     u64(BigInt(0)),
@@ -175,6 +208,10 @@ export function buildHafnirDevnetDbcConfigData(): Buffer {
   ]);
 }
 
+export function buildHafnirDevnetDbcConfigData(): Buffer {
+  return buildHafnirDbcConfigData("devnet");
+}
+
 export async function findMeteoraDbcEventAuthority(): Promise<PublicKey> {
   const [eventAuthority] = await PublicKey.findProgramAddress(
     [Buffer.from("__event_authority")],
@@ -189,7 +226,9 @@ export async function createMeteoraDbcConfigInstruction(params: {
   feeClaimer?: PublicKey;
   leftoverReceiver?: PublicKey;
   quoteMint?: PublicKey;
+  cluster?: HafnirDbcCluster;
 }): Promise<TransactionInstruction> {
+  const cluster = params.cluster ?? "devnet";
   const feeClaimer =
     params.feeClaimer ?? new PublicKey(HAFNIR_DBC_DEVNET_FEE_CLAIMER);
   const leftoverReceiver =
@@ -211,7 +250,7 @@ export async function createMeteoraDbcConfigInstruction(params: {
       { pubkey: eventAuthority, isSigner: false, isWritable: false },
       { pubkey: METEORA_DBC_PROGRAM_ID, isSigner: false, isWritable: false },
     ],
-    data: buildHafnirDevnetDbcConfigData(),
+    data: buildHafnirDbcConfigData(cluster),
   });
 }
 
@@ -274,23 +313,38 @@ export function decodeMeteoraDbcPoolConfigAccount(
   };
 }
 
+export interface ExpectedDbcPoolConfigRecipients {
+  feeClaimer: string;
+  leftoverReceiver: string;
+  cluster?: HafnirDbcCluster;
+}
+
 export function validateHafnirDbcPoolConfigRules(
   decoded: DecodedDbcPoolConfig,
+  expectedRecipients?: ExpectedDbcPoolConfigRecipients,
 ): string[] {
+  const cluster = expectedRecipients?.cluster ?? "devnet";
+  const expectedFeeClaimer =
+    expectedRecipients?.feeClaimer ?? HAFNIR_DBC_DEVNET_FEE_CLAIMER;
+  const expectedLeftoverReceiver =
+    expectedRecipients?.leftoverReceiver ?? HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER;
+  const { cliffFeeNumerator: expectedCliffFeeNumerator, grossFeeBps } =
+    getHafnirDbcFeeConfigForCluster(cluster);
+
   const conflicts: string[] = [];
   if (decoded.quoteMint !== HAFNIR_DBC_DEVNET_QUOTE_MINT) {
     conflicts.push(
       `quoteMint is ${decoded.quoteMint} (expected ${HAFNIR_DBC_DEVNET_QUOTE_MINT})`,
     );
   }
-  if (decoded.feeClaimer !== HAFNIR_DBC_DEVNET_FEE_CLAIMER) {
+  if (decoded.feeClaimer !== expectedFeeClaimer) {
     conflicts.push(
-      `feeClaimer is ${decoded.feeClaimer} (expected ${HAFNIR_DBC_DEVNET_FEE_CLAIMER})`,
+      `feeClaimer is ${decoded.feeClaimer} (expected ${expectedFeeClaimer})`,
     );
   }
-  if (decoded.leftoverReceiver !== HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER) {
+  if (decoded.leftoverReceiver !== expectedLeftoverReceiver) {
     conflicts.push(
-      `leftoverReceiver is ${decoded.leftoverReceiver} (expected ${HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER})`,
+      `leftoverReceiver is ${decoded.leftoverReceiver} (expected ${expectedLeftoverReceiver})`,
     );
   }
   if (decoded.fixedTokenSupplyFlag !== 1) {
@@ -314,9 +368,14 @@ export function validateHafnirDbcPoolConfigRules(
       `tokenDecimal is ${decoded.tokenDecimal} (expected ${HAFNIR_DBC_TOKEN_DECIMAL})`,
     );
   }
-  if (decoded.cliffFeeNumerator !== HAFNIR_DBC_DEVNET_CURVE_PARAMS.cliffFeeNumerator.toString()) {
+  if (decoded.cliffFeeNumerator !== expectedCliffFeeNumerator.toString()) {
+    const legacyNote =
+      cluster === "mainnet-beta" &&
+      decoded.cliffFeeNumerator === "10000000"
+        ? "; legacy 100 bps PoolConfig is not valid for new 125 bps Mainnet launches"
+        : "";
     conflicts.push(
-      `cliffFeeNumerator is ${decoded.cliffFeeNumerator} (expected ${HAFNIR_DBC_DEVNET_CURVE_PARAMS.cliffFeeNumerator.toString()})`,
+      `cliffFeeNumerator is ${decoded.cliffFeeNumerator} (expected ${expectedCliffFeeNumerator.toString()} for ${cluster} ${grossFeeBps} bps${legacyNote})`,
     );
   }
   if (decoded.creatorTradingFeePercentage !== 0) {

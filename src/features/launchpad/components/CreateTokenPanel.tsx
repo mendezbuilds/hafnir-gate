@@ -26,10 +26,11 @@ import {
 import { useEffect, useRef, useState } from "react";
 import { createPublicClient, http } from "viem";
 import { useAccount, useSendTransaction, useSwitchChain } from "wagmi";
-import { Badge, GlassPanel, Input } from "@/components/ui";
+import { Badge, Input } from "@/components/ui";
 import { useGlobalNetwork } from "@/features/network/NetworkContext";
 import { useWalletModal } from "@/features/wallet/components/WalletProviders";
 import { getSolanaBrowserRpcUrl } from "@/features/wallet/lib/solana-rpc";
+import { getExplorerTxUrl } from "@/lib/explorer";
 import {
   PLATFORM_GRADUATION_TARGETS,
   type LaunchMechanism,
@@ -174,6 +175,7 @@ export function CreateTokenPanel({
     connected: solConnected,
     connecting: solConnecting,
     wallet: solWallet,
+    connect: connectSolana,
     signTransaction: signSolTx,
     sendTransaction: sendSolTx,
   } = useWallet();
@@ -572,6 +574,20 @@ export function CreateTokenPanel({
           }
         }
       } else {
+        if (solWallet?.adapter && !solWallet.adapter.connected) {
+          setStatusMessage("Reconnecting Solana wallet for signature...");
+          if (typeof connectSolana === "function") {
+            await connectSolana();
+          } else {
+            await solWallet.adapter.connect();
+          }
+          if (!solWallet.adapter.connected) {
+            throw new Error(
+              "Solana wallet is not connected. Please reconnect your wallet and try again.",
+            );
+          }
+        }
+
         if (
           typeof activePrepared.lastValidBlockHeight !== "number" ||
           !Number.isFinite(activePrepared.lastValidBlockHeight) ||
@@ -696,17 +712,41 @@ export function CreateTokenPanel({
 
           let sig: string;
           try {
-            if (signSolTx) {
+            const adapter = solWallet?.adapter;
+            const adapterSignTx =
+              adapter &&
+              adapter.connected &&
+              "signTransaction" in adapter &&
+              typeof adapter.signTransaction === "function"
+                ? adapter.signTransaction.bind(adapter)
+                : null;
+
+            if (solConnected && signSolTx) {
               const signed = await signSolTx(tx);
               setStatusMessage(`Submitting ${label} to Solana...`);
               sig = await connection.sendRawTransaction(signed.serialize(), {
                 skipPreflight: false,
                 maxRetries: BigInt(2),
               });
-            } else {
+            } else if (adapterSignTx) {
+              const signed = await adapterSignTx(tx);
+              setStatusMessage(`Submitting ${label} to Solana...`);
+              sig = await connection.sendRawTransaction(signed.serialize(), {
+                skipPreflight: false,
+                maxRetries: BigInt(2),
+              });
+            } else if (solConnected && sendSolTx) {
               sig = await sendSolTx(tx, connection, {
                 skipPreflight: false,
               });
+            } else if (adapter?.connected) {
+              sig = await adapter.sendTransaction(tx, connection, {
+                skipPreflight: false,
+              });
+            } else {
+              throw new Error(
+                "Solana wallet is not connected. Please reconnect your wallet and try again.",
+              );
             }
           } catch (txErr) {
             console.error(`[Launchpad][signing][${label}]`, txErr);
@@ -1035,9 +1075,9 @@ export function CreateTokenPanel({
   return (
     <div className="grid grid-cols-1 gap-5 lg:grid-cols-12">
       {/* Left Column: Multi-Step Creation Form or Final Transaction Review */}
-      <GlassPanel padding="lg" className="flex flex-col gap-5 lg:col-span-7">
+      <div className="hafnir-launchpad-panel flex flex-col gap-5 rounded-2xl p-6 lg:col-span-7">
         {/* Multi-step launch progress indicator */}
-        <div className="grid grid-cols-5 gap-1.5 rounded-xl border border-white/[0.06] bg-white/[0.02] p-2 text-[10px] font-medium">
+        <div className="hafnir-launchpad-well grid grid-cols-5 gap-1.5 rounded-xl p-2 text-[10px] font-medium">
           {[
             { id: "configure", label: "1. Details" },
             { id: "review", label: "2. Review" },
@@ -1182,15 +1222,10 @@ export function CreateTokenPanel({
             <div className="flex flex-wrap items-center gap-2 pt-1">
               {confirmedLaunch.txSignature ? (
                 <a
-                  href={
-                    confirmedLaunch.network === "robinhood"
-                      ? `https://robinhoodchain.blockscout.com/tx/${confirmedLaunch.txSignature}`
-                      : `https://explorer.solana.com/tx/${confirmedLaunch.txSignature}${
-                          confirmedLaunch.network === "solana-devnet"
-                            ? "?cluster=devnet"
-                            : ""
-                        }`
-                  }
+                  href={getExplorerTxUrl(
+                    confirmedLaunch.network,
+                    confirmedLaunch.txSignature,
+                  )}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1.5 rounded-lg border border-white/[0.12] bg-white/[0.05] px-3 py-1.5 text-xs text-[#f4f8fa] hover:border-[#19e6a2]/40"
@@ -1200,7 +1235,8 @@ export function CreateTokenPanel({
                 </a>
               ) : null}
               {(confirmedLaunch.network === "robinhood" ||
-                confirmedLaunch.network === "solana") && (
+                confirmedLaunch.network === "solana" ||
+                confirmedLaunch.network === "solana-devnet") && (
                 <Link
                   href={`/launchpad/tokens/${confirmedLaunch.network}/${encodeURIComponent(confirmedLaunch.tokenMintAddress)}`}
                   className="inline-flex items-center gap-1.5 rounded-lg border border-[#19e6a2]/45 bg-[#19e6a2]/20 px-3 py-1.5 text-xs font-semibold text-[#84fbe0] hover:bg-[#19e6a2]/28"
@@ -1525,6 +1561,7 @@ export function CreateTokenPanel({
                         completedSignaturesRef.current = {};
                         setLaunchIntentKey(newIntentKey());
                         if (!isEvm) {
+                          setInitialSupply("1000000000");
                           setDbcCreatorBuyEnabled(false);
                           setInitialBuyAmount("");
                         }
@@ -1867,11 +1904,11 @@ export function CreateTokenPanel({
             </div>
           </form>
         )}
-      </GlassPanel>
+      </div>
 
       {/* Right Column: Live Token Preview & Platform Standards */}
       <div className="flex flex-col gap-4 lg:col-span-5">
-        <GlassPanel padding="lg" className="flex flex-col gap-4">
+        <div className="hafnir-launchpad-panel flex flex-col gap-4 rounded-2xl p-6">
           <div className="flex items-center justify-between">
             <div className="flex items-center gap-2">
               <Sparkles className="h-4 w-4 text-[#19e6a2]" />
@@ -1888,7 +1925,7 @@ export function CreateTokenPanel({
             </Badge>
           </div>
 
-          <GlassPanel variant="nested" padding="md" className="flex flex-col gap-3">
+          <div className="hafnir-launchpad-well flex flex-col gap-3 rounded-xl p-4">
             <div className="flex items-center gap-3">
               {imageDataUrl ? (
                 // eslint-disable-next-line @next/next/no-img-element
@@ -1926,7 +1963,9 @@ export function CreateTokenPanel({
               <div>
                 <p className="text-[#5e727e]">Supply</p>
                 <p className="font-mono text-[#f4f8fa]">
-                  {initialSupply || "0"}
+                  {!isEvm && launchMechanism === "bonding_curve"
+                    ? "1,000,000,000"
+                    : initialSupply || "0"}
                 </p>
               </div>
               <div>
@@ -1969,9 +2008,9 @@ export function CreateTokenPanel({
                 {discordUrl ? <Badge variant="neutral">Discord</Badge> : null}
               </div>
             )}
-          </GlassPanel>
+          </div>
 
-          <GlassPanel variant="nested" padding="sm" className="flex flex-col gap-1.5">
+          <div className="hafnir-launchpad-well flex flex-col gap-1.5 rounded-xl p-3.5">
             <div className="flex items-center gap-1.5 text-xs font-semibold text-[#6ff7cb]">
               <ShieldCheck className="h-3.5 w-3.5" />
               <span>Platform-Managed Standards</span>
@@ -1985,8 +2024,8 @@ export function CreateTokenPanel({
                       : "Standard fixed-supply SPL launch."
                   }`}
             </p>
-          </GlassPanel>
-        </GlassPanel>
+          </div>
+        </div>
       </div>
     </div>
   );

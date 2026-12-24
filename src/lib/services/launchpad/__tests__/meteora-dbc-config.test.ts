@@ -11,11 +11,15 @@ import {
   HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER,
   HAFNIR_DBC_DEVNET_QUOTE_MINT,
   HAFNIR_DBC_FIXED_TOTAL_SUPPLY_RAW,
+  HAFNIR_DBC_MAINNET_CLIFF_FEE_NUMERATOR,
+  HAFNIR_DBC_MAINNET_CURVE_PARAMS,
+  HAFNIR_DBC_MAINNET_GROSS_FEE_BPS,
   HAFNIR_DBC_MIGRATION_DAMM_V2,
   HAFNIR_DBC_PARTNER_LOCKED_LP_PCT,
   HAFNIR_DBC_TOKEN_DECIMAL,
   METEORA_DBC_POOL_CONFIG_SIZE,
   poolConfigAccountDiscriminator,
+  validateHafnirDbcPoolConfigRules,
   verifyInitializedDbcDevnetConfig,
 } from "../meteora-dbc-config";
 import { METEORA_DBC_PROGRAM_ID } from "../solana-instructions";
@@ -171,5 +175,46 @@ describe("Meteora DBC Devnet PoolConfig Initializer", () => {
     if (!fail.ok) {
       expect(fail.error).toMatch(/owned by/i);
     }
+  });
+
+  it("targets 125 bps (12,500,000) on both Mainnet and Devnet and flags legacy 100 bps", async () => {
+    const configKp = await Keypair.generate();
+    const payerKp = await Keypair.generate();
+    const mainnetIx = await createMeteoraDbcConfigInstruction({
+      config: configKp.publicKey,
+      payer: payerKp.publicKey,
+      cluster: "mainnet-beta",
+    });
+
+    expect(HAFNIR_DBC_MAINNET_GROSS_FEE_BPS).toBe(125);
+    expect(HAFNIR_DBC_MAINNET_CLIFF_FEE_NUMERATOR).toBe(BigInt("12500000"));
+    expect(Buffer.from(mainnetIx.data).readBigUInt64LE(8)).toBe(
+      HAFNIR_DBC_MAINNET_CURVE_PARAMS.cliffFeeNumerator,
+    );
+
+    const target125BpsDecoded = decodeMeteoraDbcPoolConfigAccount(
+      makePoolConfigBuffer({}),
+    )!;
+    expect(
+      validateHafnirDbcPoolConfigRules(target125BpsDecoded, {
+        feeClaimer: HAFNIR_DBC_DEVNET_FEE_CLAIMER,
+        leftoverReceiver: HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER,
+        cluster: "devnet",
+      }),
+    ).toEqual([]);
+
+    const legacyBuf = makePoolConfigBuffer({});
+    legacyBuf.writeBigUInt64LE(BigInt("10000000"), 104);
+    const legacy100BpsDecoded = decodeMeteoraDbcPoolConfigAccount(legacyBuf)!;
+
+    const mainnetConflicts = validateHafnirDbcPoolConfigRules(
+      legacy100BpsDecoded,
+      {
+        feeClaimer: HAFNIR_DBC_DEVNET_FEE_CLAIMER,
+        leftoverReceiver: HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER,
+        cluster: "mainnet-beta",
+      },
+    );
+    expect(mainnetConflicts.some((c) => /legacy 100 bps/i.test(c))).toBe(true);
   });
 });

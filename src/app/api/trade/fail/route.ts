@@ -79,9 +79,12 @@ export async function POST(request: NextRequest) {
     return NextResponse.json({ ok: true });
   }
 
-  if (network !== "solana") {
+  if (network !== "solana" && network !== "solana-devnet") {
     return NextResponse.json(
-      { error: "Unsupported network. Expected 'solana' or 'robinhood'." },
+      {
+        error:
+          "Unsupported network. Expected 'solana', 'solana-devnet', or 'robinhood'.",
+      },
       { status: 400 },
     );
   }

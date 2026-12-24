@@ -3,6 +3,7 @@ import { DynamicBondingCurveClient } from "@meteora-ag/dynamic-bonding-curve-sdk
 import {
   type Connection,
   PublicKey,
+  SystemProgram,
   Transaction,
   TransactionInstruction,
 } from "@solana/web3.js";
@@ -21,11 +22,110 @@ import {
   METEORA_DAMM_V2_PROGRAM_ID,
   METEORA_DBC_PROGRAM_ID,
   SPL_TOKEN_PROGRAM_ID,
+  TOKEN_2022_PROGRAM_ID,
 } from "./solana-instructions";
 import { type SolanaLaunchCluster, SOLANA_WSOL_MINT } from "./types";
 
 export const HAFNIR_DBC_FEE_RECIPIENT = HAFNIR_DBC_DEVNET_FEE_CLAIMER;
 export const HAFNIR_DBC_LEFTOVER_RECIPIENT = HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER;
+
+export function resolveDbcFeeClaimerForCluster(
+  cluster: SolanaLaunchCluster,
+): { ok: true; address: string } | { ok: false; error: string } {
+  if (cluster === "devnet") {
+    const rawDevnet =
+      process.env.HAFNIR_DBC_DEVNET_FEE_CLAIMER?.trim() ||
+      HAFNIR_DBC_DEVNET_FEE_CLAIMER;
+    try {
+      const addr = new PublicKey(rawDevnet).toBase58();
+      if (
+        addr === SystemProgram.programId.toBase58() ||
+        addr === SOLANA_WSOL_MINT
+      ) {
+        return {
+          ok: false,
+          error: "Devnet DBC fee claimer cannot be SystemProgram or WSOL.",
+        };
+      }
+      return { ok: true, address: addr };
+    } catch {
+      return {
+        ok: false,
+        error: "HAFNIR_DBC_DEVNET_FEE_CLAIMER is not a valid Solana public key.",
+      };
+    }
+  }
+
+  const rawMainnet =
+    process.env.HAFNIR_DBC_MAINNET_FEE_CLAIMER?.trim() ||
+    process.env.HAFNIR_SOLANA_FEE_RECIPIENT?.trim();
+  if (!rawMainnet) {
+    return {
+      ok: false,
+      error:
+        "Mainnet DBC fee recipient is not configured (set HAFNIR_DBC_MAINNET_FEE_CLAIMER or HAFNIR_SOLANA_FEE_RECIPIENT).",
+    };
+  }
+  try {
+    const addr = new PublicKey(rawMainnet).toBase58();
+    if (
+      addr === SystemProgram.programId.toBase58() ||
+      addr === SOLANA_WSOL_MINT
+    ) {
+      return {
+        ok: false,
+        error: "Mainnet DBC fee claimer cannot be SystemProgram or WSOL.",
+      };
+    }
+    if (addr === HAFNIR_DBC_DEVNET_FEE_CLAIMER) {
+      return {
+        ok: false,
+        error:
+          "Mainnet DBC fee recipient cannot use the Devnet fee claimer address.",
+      };
+    }
+    return { ok: true, address: addr };
+  } catch {
+    return {
+      ok: false,
+      error: "Mainnet DBC fee recipient is not a valid Solana public key.",
+    };
+  }
+}
+
+export function resolveDbcLeftoverReceiverForCluster(
+  cluster: SolanaLaunchCluster,
+): { ok: true; address: string } | { ok: false; error: string } {
+  if (cluster === "devnet") {
+    return { ok: true, address: HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER };
+  }
+  const explicitMainnet =
+    process.env.HAFNIR_DBC_MAINNET_LEFTOVER_RECEIVER?.trim();
+  if (explicitMainnet) {
+    try {
+      const addr = new PublicKey(explicitMainnet).toBase58();
+      if (
+        addr === SystemProgram.programId.toBase58() ||
+        addr === SOLANA_WSOL_MINT ||
+        addr === HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER
+      ) {
+        return {
+          ok: false,
+          error:
+            "Mainnet DBC leftover receiver cannot be SystemProgram, WSOL, or the Devnet address.",
+        };
+      }
+      return { ok: true, address: addr };
+    } catch {
+      return {
+        ok: false,
+        error:
+          "HAFNIR_DBC_MAINNET_LEFTOVER_RECEIVER is not a valid Solana public key.",
+      };
+    }
+  }
+  return resolveDbcFeeClaimerForCluster("mainnet-beta");
+}
 
 export type DbcRevenueClaimType =
   | "dbc_partner_fee"
@@ -289,6 +389,7 @@ export async function inspectDbcConfigPoolsRevenue(
 export async function inspectDammV2PositionRights(
   connection: Connection,
   positionAddress: string,
+  cluster: SolanaLaunchCluster = "devnet",
 ): Promise<DammV2PositionRightsSnapshot | null> {
   const posPubkey = new PublicKey(positionAddress);
   const info = await connection.getAccountInfo(posPubkey, "confirmed");
@@ -330,13 +431,16 @@ export async function inspectDammV2PositionRights(
     nftOwnerWallet = null;
   }
 
+  const feeClaimerRes = resolveDbcFeeClaimerForCluster(cluster);
+  const expectedOwner = feeClaimerRes.ok ? feeClaimerRes.address : null;
+
   return {
     positionAddress: posPubkey.toBase58(),
     poolAddress,
     nftMint: nftMint.toBase58(),
     positionNftAccount: positionNftAccount.toBase58(),
     nftOwnerWallet,
-    isHafnirOwner: nftOwnerWallet === HAFNIR_DBC_FEE_RECIPIENT,
+    isHafnirOwner: Boolean(expectedOwner && nftOwnerWallet === expectedOwner),
     unlockedLiquidity: unlockedLiquidity.toString(),
     vestedLiquidity: vestedLiquidity.toString(),
     permanentLockedLiquidity: permanentLockedLiquidity.toString(),
@@ -354,10 +458,17 @@ export async function buildClaimDbcPartnerFeeTransaction(params: {
   poolAddress: string;
   payer: PublicKey;
   receiver?: PublicKey;
+  cluster?: SolanaLaunchCluster;
 }): Promise<
   | { ok: true; transaction: Transaction; snapshot: DbcPoolRevenueSnapshot }
   | { ok: false; error: string }
 > {
+  const cluster = params.cluster ?? "devnet";
+  const recipientCfg = resolveDbcFeeClaimerForCluster(cluster);
+  if (!recipientCfg.ok) {
+    return recipientCfg;
+  }
+
   const snapshot = await inspectDbcPoolRevenue(
     params.connection,
     params.poolAddress,
@@ -368,10 +479,10 @@ export async function buildClaimDbcPartnerFeeTransaction(params: {
       error: `Meteora DBC pool ${params.poolAddress} was not found on-chain.`,
     };
   }
-  if (snapshot.feeClaimer !== HAFNIR_DBC_FEE_RECIPIENT) {
+  if (snapshot.feeClaimer !== recipientCfg.address) {
     return {
       ok: false,
-      error: `Pool feeClaimer is ${snapshot.feeClaimer}, expected HAFNIR recipient ${HAFNIR_DBC_FEE_RECIPIENT}.`,
+      error: `Pool feeClaimer is ${snapshot.feeClaimer}, expected HAFNIR ${cluster} recipient ${recipientCfg.address}.`,
     };
   }
 
@@ -408,10 +519,17 @@ export async function buildWithdrawDbcLeftoverTransaction(params: {
   connection: Connection;
   poolAddress: string;
   payer: PublicKey;
+  cluster?: SolanaLaunchCluster;
 }): Promise<
   | { ok: true; transaction: Transaction; snapshot: DbcPoolRevenueSnapshot }
   | { ok: false; error: string }
 > {
+  const cluster = params.cluster ?? "devnet";
+  const leftoverCfg = resolveDbcLeftoverReceiverForCluster(cluster);
+  if (!leftoverCfg.ok) {
+    return leftoverCfg;
+  }
+
   const snapshot = await inspectDbcPoolRevenue(
     params.connection,
     params.poolAddress,
@@ -428,10 +546,10 @@ export async function buildWithdrawDbcLeftoverTransaction(params: {
       error: "Leftover tokens can only be withdrawn after the DBC pool graduates.",
     };
   }
-  if (snapshot.leftoverReceiver !== HAFNIR_DBC_LEFTOVER_RECIPIENT) {
+  if (snapshot.leftoverReceiver !== leftoverCfg.address) {
     return {
       ok: false,
-      error: `Pool leftoverReceiver is ${snapshot.leftoverReceiver}, expected ${HAFNIR_DBC_LEFTOVER_RECIPIENT}.`,
+      error: `Pool leftoverReceiver is ${snapshot.leftoverReceiver}, expected ${leftoverCfg.address}.`,
     };
   }
 
@@ -511,6 +629,7 @@ export async function buildClaimDammV2PositionFeeTransaction(params: {
   tokenBMint: PublicKey;
   owner: PublicKey;
   payer: PublicKey;
+  cluster?: SolanaLaunchCluster;
 }): Promise<
   | {
       ok: true;
@@ -522,6 +641,7 @@ export async function buildClaimDammV2PositionFeeTransaction(params: {
   const rights = await inspectDammV2PositionRights(
     params.connection,
     params.positionAddress,
+    params.cluster ?? "devnet",
   );
   if (!rights) {
     return {
@@ -626,9 +746,45 @@ export async function buildClaimDammV2PositionFeeTransaction(params: {
   return { ok: true, transaction: tx, rights };
 }
 
+function extractTopLevelIxProgramAndAccounts(tx: NonNullable<Awaited<ReturnType<Connection["getTransaction"]>>>) {
+  const msg = tx.transaction.message as unknown as {
+    getAccountKeys: (opts?: { accountKeysFromLookups?: unknown }) => {
+      length: number;
+      get: (i: number) => PublicKey | undefined;
+    };
+    compiledInstructions?: Array<{
+      programIdIndex: number;
+      accountKeyIndexes?: number[];
+      accounts?: number[];
+    }>;
+    instructions?: Array<{
+      programIdIndex: number;
+      accountKeyIndexes?: number[];
+      accounts?: number[];
+    }>;
+  };
+  const resolved = msg.getAccountKeys({
+    accountKeysFromLookups: tx.meta?.loadedAddresses,
+  });
+  const accountKeys: string[] = [];
+  for (let i = 0; i < resolved.length; i += 1) {
+    const k = resolved.get(i);
+    accountKeys.push(k ? k.toBase58() : "");
+  }
+  const rawIxs = msg.compiledInstructions ?? msg.instructions ?? [];
+  const instructions = rawIxs.map((ix) => {
+    const idxs = ix.accountKeyIndexes ?? ix.accounts ?? [];
+    return {
+      programId: accountKeys[ix.programIdIndex] ?? "",
+      accounts: idxs.map((idx) => accountKeys[idx] ?? "").filter(Boolean),
+    };
+  });
+  return { accountKeys, instructions };
+}
+
 /**
- * Verifies a confirmed claim transaction on-chain and records it idempotently
- * in `dbc_revenue_claim`. Duplicate calls with the same `txSignature` are no-ops.
+ * Verifies a confirmed claim transaction on-chain (program ID, expected pool/position,
+ * recipient balance delta) and records it idempotently in `dbc_revenue_claim`.
  */
 export async function recordDbcRevenueClaim(params: {
   connection: Connection;
@@ -647,6 +803,12 @@ export async function recordDbcRevenueClaim(params: {
     }
   | { ok: false; error: string }
 > {
+  const recipientCfg = resolveDbcFeeClaimerForCluster(params.cluster);
+  if (!recipientCfg.ok) {
+    return recipientCfg;
+  }
+  const expectedRecipient = recipientCfg.address;
+
   const db = getDb();
   const existing = await db
     .select()
@@ -659,6 +821,13 @@ export async function recordDbcRevenueClaim(params: {
       duplicate: true,
       quoteAmountRaw: existing[0].quoteAmountRaw,
       baseAmountRaw: existing[0].baseAmountRaw,
+    };
+  }
+
+  if (params.claimType === "damm_v2_position_fee" && !params.positionAddress) {
+    return {
+      ok: false,
+      error: "positionAddress is required for DAMM v2 position fee claims.",
     };
   }
 
@@ -679,13 +848,53 @@ export async function recordDbcRevenueClaim(params: {
     };
   }
 
-  const keys = tx.transaction.message.getAccountKeys({
-    accountKeysFromLookups: tx.meta?.loadedAddresses,
+  const { accountKeys, instructions } = extractTopLevelIxProgramAndAccounts(tx);
+  const expectedProgramId =
+    params.claimType === "damm_v2_position_fee"
+      ? METEORA_DAMM_V2_PROGRAM_ID.toBase58()
+      : METEORA_DBC_PROGRAM_ID.toBase58();
+
+  const matchingIx = instructions.find((ix) => {
+    if (ix.programId !== expectedProgramId) return false;
+    if (!ix.accounts.includes(params.poolAddress)) return false;
+    if (
+      params.claimType === "damm_v2_position_fee" &&
+      params.positionAddress &&
+      !ix.accounts.includes(params.positionAddress)
+    ) {
+      return false;
+    }
+    return true;
   });
+
+  if (!matchingIx) {
+    return {
+      ok: false,
+      error:
+        params.claimType === "damm_v2_position_fee"
+          ? `Claim transaction ${params.txSignature} did not invoke Meteora DAMM v2 for pool ${params.poolAddress} and position ${params.positionAddress}.`
+          : `Claim transaction ${params.txSignature} did not invoke Meteora DBC for pool ${params.poolAddress}.`,
+    };
+  }
+
+  if (params.claimType === "damm_v2_position_fee" && params.positionAddress) {
+    const rights = await inspectDammV2PositionRights(
+      params.connection,
+      params.positionAddress,
+      params.cluster,
+    ).catch(() => null);
+    if (!rights || !rights.isHafnirOwner || rights.poolAddress !== params.poolAddress) {
+      return {
+        ok: false,
+        error: `DAMM v2 position ${params.positionAddress} is not owned by HAFNIR ${params.cluster} fee claimer for pool ${params.poolAddress}.`,
+      };
+    }
+  }
+
   let quoteDelta = BigInt(0);
   if (tx.meta?.preBalances && tx.meta?.postBalances) {
-    for (let i = 0; i < keys.length; i += 1) {
-      if (keys.get(i)?.toBase58() === HAFNIR_DBC_FEE_RECIPIENT) {
+    for (let i = 0; i < accountKeys.length; i += 1) {
+      if (accountKeys[i] === expectedRecipient) {
         const diff =
           BigInt(tx.meta.postBalances[i]) - BigInt(tx.meta.preBalances[i]);
         if (diff > BigInt(0)) quoteDelta += diff;
@@ -700,7 +909,7 @@ export async function recordDbcRevenueClaim(params: {
     preTokens.map((t) => [t.accountIndex, BigInt(t.uiTokenAmount.amount)]),
   );
   for (const post of postTokens) {
-    if (post.owner !== HAFNIR_DBC_FEE_RECIPIENT) continue;
+    if (post.owner !== expectedRecipient) continue;
     const preAmt = preByIdx.get(post.accountIndex) ?? BigInt(0);
     const diff = BigInt(post.uiTokenAmount.amount) - preAmt;
     if (diff <= BigInt(0)) continue;
@@ -714,7 +923,7 @@ export async function recordDbcRevenueClaim(params: {
   if (quoteDelta <= BigInt(0) && baseDelta <= BigInt(0)) {
     return {
       ok: false,
-      error: `Claim transaction ${params.txSignature} did not credit HAFNIR recipient ${HAFNIR_DBC_FEE_RECIPIENT}.`,
+      error: `Claim transaction ${params.txSignature} did not credit HAFNIR ${params.cluster} recipient ${expectedRecipient}.`,
     };
   }
 
@@ -732,7 +941,7 @@ export async function recordDbcRevenueClaim(params: {
       poolAddress: params.poolAddress,
       positionAddress: params.positionAddress ?? null,
       tokenMint: params.tokenMint,
-      recipientWallet: HAFNIR_DBC_FEE_RECIPIENT,
+      recipientWallet: expectedRecipient,
       quoteAmountRaw: quoteDelta.toString(),
       baseAmountRaw: baseDelta.toString(),
       txSignature: params.txSignature,
@@ -749,20 +958,143 @@ export async function recordDbcRevenueClaim(params: {
   };
 }
 
+export async function discoverHafnirDammV2Positions(
+  connection: Connection,
+  cluster: SolanaLaunchCluster = "devnet",
+): Promise<DammV2PositionRightsSnapshot[]> {
+  const recipientCfg = resolveDbcFeeClaimerForCluster(cluster);
+  if (!recipientCfg.ok) return [];
+
+  const ownerAddress = recipientCfg.address;
+  const ownerPk = new PublicKey(ownerAddress);
+
+  const [splAccounts, token2022Accounts] = await Promise.all([
+    connection
+      .getParsedTokenAccountsByOwner(
+        ownerPk,
+        { programId: SPL_TOKEN_PROGRAM_ID },
+        "confirmed",
+      )
+      .catch(() => ({ value: [] })),
+    connection
+      .getParsedTokenAccountsByOwner(
+        ownerPk,
+        { programId: TOKEN_2022_PROGRAM_ID },
+        "confirmed",
+      )
+      .catch(() => ({ value: [] })),
+  ]);
+
+  const nftMints: PublicKey[] = [];
+  const seenMints = new Set<string>();
+  for (const item of [...splAccounts.value, ...token2022Accounts.value]) {
+    const info = (
+      item.account?.data as {
+        parsed?: {
+          info?: {
+            mint?: string;
+            tokenAmount?: { amount?: string; decimals?: number };
+          };
+        };
+      } | null
+    )?.parsed?.info;
+    if (
+      !info?.mint ||
+      info.tokenAmount?.amount !== "1" ||
+      info.tokenAmount?.decimals !== 0
+    ) {
+      continue;
+    }
+    if (seenMints.has(info.mint)) continue;
+    try {
+      const pk = new PublicKey(info.mint);
+      seenMints.add(info.mint);
+      nftMints.push(pk);
+    } catch {
+      // Skip invalid mint
+    }
+  }
+
+  if (nftMints.length === 0) return [];
+
+  const positionPdas = await Promise.all(
+    nftMints.map((m) => deriveDammV2PositionPda(m)),
+  );
+  const posInfos = await connection
+    .getMultipleAccountsInfo(positionPdas, "confirmed")
+    .catch(() => []);
+
+  const posDisc = accountDiscriminator("Position");
+  const dammProgramStr = METEORA_DAMM_V2_PROGRAM_ID.toBase58();
+  const discovered: DammV2PositionRightsSnapshot[] = [];
+
+  for (let i = 0; i < positionPdas.length; i += 1) {
+    const info = posInfos[i];
+    if (!info || String(info.owner) !== dammProgramStr || info.data.length < 200) {
+      continue;
+    }
+    const buf = Buffer.from(info.data);
+    if (!buf.subarray(0, 8).equals(posDisc)) continue;
+
+    const poolAddress = new PublicKey(
+      new Uint8Array(buf.subarray(8, 40)),
+    ).toBase58();
+    const nftMint = new PublicKey(new Uint8Array(buf.subarray(40, 72)));
+    const feeAPendingRaw = buf.readBigUInt64LE(136).toString();
+    const feeBPendingRaw = buf.readBigUInt64LE(144).toString();
+    const unlockedLiquidity = readU128LE(buf, 152);
+    const vestedLiquidity = readU128LE(buf, 168);
+    const permanentLockedLiquidity = readU128LE(buf, 184);
+    const positionNftAccount = await deriveDammV2PositionNftAccountPda(nftMint);
+
+    discovered.push({
+      positionAddress: positionPdas[i]!.toBase58(),
+      poolAddress,
+      nftMint: nftMint.toBase58(),
+      positionNftAccount: positionNftAccount.toBase58(),
+      nftOwnerWallet: ownerAddress,
+      isHafnirOwner: true,
+      unlockedLiquidity: unlockedLiquidity.toString(),
+      vestedLiquidity: vestedLiquidity.toString(),
+      permanentLockedLiquidity: permanentLockedLiquidity.toString(),
+      isPermanentlyLockedOnly:
+        permanentLockedLiquidity > BigInt(0) &&
+        unlockedLiquidity === BigInt(0) &&
+        vestedLiquidity === BigInt(0),
+      feeAPendingRaw,
+      feeBPendingRaw,
+    });
+  }
+
+  return discovered;
+}
+
 export async function getHafnirDbcRevenueSummary(params: {
   connection: Connection;
   cluster: SolanaLaunchCluster;
   configAddress?: string | null;
 }) {
-  const pools = params.configAddress
-    ? await inspectDbcConfigPoolsRevenue(params.connection, params.configAddress)
-    : [];
+  const [pools, dammV2Positions] = await Promise.all([
+    params.configAddress
+      ? inspectDbcConfigPoolsRevenue(params.connection, params.configAddress)
+      : Promise.resolve([]),
+    discoverHafnirDammV2Positions(params.connection, params.cluster).catch(
+      () => [],
+    ),
+  ]);
 
   let unclaimedPartnerQuoteLamports = BigInt(0);
   let unclaimedPartnerBaseRaw = BigInt(0);
   for (const p of pools) {
     unclaimedPartnerQuoteLamports += BigInt(p.partnerQuoteFeeRaw);
     unclaimedPartnerBaseRaw += BigInt(p.partnerBaseFeeRaw);
+  }
+
+  let dammV2FeeAPendingTotal = BigInt(0);
+  let dammV2FeeBPendingTotal = BigInt(0);
+  for (const pos of dammV2Positions) {
+    dammV2FeeAPendingTotal += BigInt(pos.feeAPendingRaw);
+    dammV2FeeBPendingTotal += BigInt(pos.feeBPendingRaw);
   }
 
   const db = getDb();
@@ -775,26 +1107,51 @@ export async function getHafnirDbcRevenueSummary(params: {
 
   let claimedQuoteLamports = BigInt(0);
   let claimedBaseRaw = BigInt(0);
+  let claimedDbcQuoteLamports = BigInt(0);
+  let claimedDbcBaseRaw = BigInt(0);
+  let claimedDammV2QuoteLamports = BigInt(0);
+  let claimedDammV2BaseRaw = BigInt(0);
+
   for (const c of claims) {
-    claimedQuoteLamports += BigInt(c.quoteAmountRaw);
-    claimedBaseRaw += BigInt(c.baseAmountRaw);
+    const q = BigInt(c.quoteAmountRaw);
+    const b = BigInt(c.baseAmountRaw);
+    claimedQuoteLamports += q;
+    claimedBaseRaw += b;
+    if (c.claimType === "damm_v2_position_fee") {
+      claimedDammV2QuoteLamports += q;
+      claimedDammV2BaseRaw += b;
+    } else {
+      claimedDbcQuoteLamports += q;
+      claimedDbcBaseRaw += b;
+    }
   }
+
+  const recipientCfg = resolveDbcFeeClaimerForCluster(params.cluster);
 
   return {
     cluster: params.cluster,
-    recipientWallet: HAFNIR_DBC_FEE_RECIPIENT,
+    recipientWallet: recipientCfg.ok ? recipientCfg.address : null,
+    recipientConfigError: recipientCfg.ok ? null : recipientCfg.error,
     configAddress: params.configAddress ?? null,
     poolsCount: pools.length,
+    dammV2PositionsCount: dammV2Positions.length,
     unclaimed: {
       partnerQuoteLamports: unclaimedPartnerQuoteLamports.toString(),
       partnerBaseRaw: unclaimedPartnerBaseRaw.toString(),
+      dammV2FeeAPendingTotal: dammV2FeeAPendingTotal.toString(),
+      dammV2FeeBPendingTotal: dammV2FeeBPendingTotal.toString(),
     },
     claimed: {
       quoteLamports: claimedQuoteLamports.toString(),
       baseRaw: claimedBaseRaw.toString(),
+      dbcQuoteLamports: claimedDbcQuoteLamports.toString(),
+      dbcBaseRaw: claimedDbcBaseRaw.toString(),
+      dammV2QuoteLamports: claimedDammV2QuoteLamports.toString(),
+      dammV2BaseRaw: claimedDammV2BaseRaw.toString(),
       claimsCount: claims.length,
     },
     pools,
+    dammV2Positions,
     recentClaims: claims,
   };
 }

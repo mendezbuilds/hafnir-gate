@@ -16,7 +16,9 @@ import {
   recordIdempotentPlatformActivity,
 } from "@/lib/services/activity";
 import { getDb } from "@/lib/db";
+import { processConfirmedTradeEffects } from "@/lib/services/unified-activity";
 import {
+  nativeTokenLaunch,
   platformActivity,
   platformFeeLedger,
   solanaTradeExecution,
@@ -30,6 +32,8 @@ import {
   resolveTradeNotionalUsdValuation,
   resolveTrustedFeeAttribution,
 } from "@/lib/services/fee-ledger";
+import { decodeMeteoraDbcPoolConfigAccount } from "@/lib/services/launchpad/meteora-dbc-config";
+import { findMeteoraDammV2Addresses } from "@/lib/services/launchpad/solana-instructions";
 import { getSolanaTradingRpcUrl } from "./config";
 import {
   computeMessageSha256,
@@ -55,6 +59,8 @@ const COMPUTE_BUDGET_PROGRAM_ID =
 const MEMO_PROGRAM_ID = "MemoSq4gqABAXKb96qnH8TysNcWxMyWCqXgDLGmfcHr";
 const MEMO_V1_PROGRAM_ID = "Memo1UhkJRfHyvLMcVucJwxXeuD728EqVDDwQDxFMNo";
 const PUMP_FUN_PROGRAM_ID_STR = "6EF8rrecthR5Dkzon8Nwu78hRvfCKubJ14M5uBEwF6P";
+const METEORA_DBC_PROGRAM_ID_STR = "dbcij3LWUppWqq96dh6gJWwBifmcGfLSB5D4DuSMaqN";
+const METEORA_DAMM_V2_PROGRAM_ID_STR = "cpamdpZCGKUy5JxQXB4dcpGPiikHawvSWAd6mEn1sGG";
 const ALLOWED_NON_JUPITER_TOP_LEVEL_PROGRAMS = new Set<string>([
   SYSTEM_PROGRAM_ID,
   SPL_TOKEN_PROGRAM_ID,
@@ -72,7 +78,7 @@ function serializeTradeRecord(
   return {
     tradeId: row.id,
     txSignature: row.txSignature ?? "",
-    network: "solana",
+    network: row.network === "solana-devnet" ? "solana-devnet" : "solana",
     direction: row.direction as "buy" | "sell",
     tokenMint: row.tokenMint,
     userWallet: row.userWallet,
@@ -1440,6 +1446,311 @@ export function verifyPumpFunExecutionInstruction(params: {
   return pumpCount === 1;
 }
 
+export function verifyMeteoraDbcExecutionInstruction(params: {
+  onChainTx: OnChainTxResult;
+  accountKeys: string[];
+}): boolean {
+  const { onChainTx, accountKeys } = params;
+  const topLevel = getTopLevelInstructions(onChainTx);
+  if (topLevel.length === 0) return false;
+
+  let dbcCount = 0;
+  for (const ix of topLevel) {
+    const programId = resolveAccountKey(accountKeys, ix.programIdIndex);
+    if (!programId) return false;
+    if (programId === METEORA_DBC_PROGRAM_ID_STR) {
+      dbcCount += 1;
+    } else if (!ALLOWED_NON_JUPITER_TOP_LEVEL_PROGRAMS.has(programId)) {
+      return false;
+    }
+  }
+  return dbcCount === 1;
+}
+
+export function verifyMeteoraDammV2ExecutionInstruction(params: {
+  onChainTx: OnChainTxResult;
+  accountKeys: string[];
+}): boolean {
+  const { onChainTx, accountKeys } = params;
+  const topLevel = getTopLevelInstructions(onChainTx);
+  if (topLevel.length === 0) return false;
+
+  let dammCount = 0;
+  for (const ix of topLevel) {
+    const programId = resolveAccountKey(accountKeys, ix.programIdIndex);
+    if (!programId) return false;
+    if (programId === METEORA_DAMM_V2_PROGRAM_ID_STR) {
+      dammCount += 1;
+    } else if (!ALLOWED_NON_JUPITER_TOP_LEVEL_PROGRAMS.has(programId)) {
+      return false;
+    }
+  }
+  return dammCount === 1;
+}
+
+export function extractMeteoraDammV2SwapAccounts(params: {
+  onChainTx: OnChainTxResult;
+  accountKeys: string[];
+}): { poolAddress: string | null } {
+  const topLevel = getTopLevelInstructions(params.onChainTx);
+  for (const ix of topLevel) {
+    const programId = resolveAccountKey(params.accountKeys, ix.programIdIndex);
+    if (programId === METEORA_DAMM_V2_PROGRAM_ID_STR) {
+      const indices = getInstructionAccountIndices(ix);
+      return {
+        poolAddress: resolveAccountKey(params.accountKeys, indices[1]),
+      };
+    }
+  }
+  return { poolAddress: null };
+}
+
+/**
+ * Extracts verified gross SOL notional for a Meteora DBC bonding-curve swap
+ * directly from on-chain lamport and token balance snapshots.
+ */
+export function extractMeteoraDbcNotional(params: {
+  onChainTx: OnChainTxResult;
+  accountKeys: string[];
+  userWallet: string;
+  tokenMint: string;
+  direction: "buy" | "sell";
+  feeDelta: bigint;
+  venue?: "meteora_dbc" | "meteora_damm_v2";
+}):
+  | { ok: true; grossSolAmount: string; withheldFeeAmount: string }
+  | { ok: false; reason: string } {
+  const { onChainTx, accountKeys, userWallet, tokenMint, direction, feeDelta } =
+    params;
+
+  const isDammV2 = params.venue === "meteora_damm_v2";
+  const ixValid = isDammV2
+    ? verifyMeteoraDammV2ExecutionInstruction({ onChainTx, accountKeys })
+    : verifyMeteoraDbcExecutionInstruction({ onChainTx, accountKeys });
+  if (!ixValid) {
+    return {
+      ok: false,
+      reason: isDammV2
+        ? "Transaction does not contain a verified Meteora DAMM v2 instruction."
+        : "Transaction does not contain a verified Meteora DBC instruction.",
+    };
+  }
+
+  const meta = onChainTx.meta;
+  if (
+    !meta ||
+    !Array.isArray(meta.preBalances) ||
+    !Array.isArray(meta.postBalances) ||
+    meta.preBalances.length !== meta.postBalances.length ||
+    meta.preBalances.length === 0
+  ) {
+    return {
+      ok: false,
+      reason: "On-chain transaction is missing native balance snapshots.",
+    };
+  }
+
+  const walletIdx = accountKeys.indexOf(userWallet);
+  if (
+    walletIdx !== 0 ||
+    walletIdx >= meta.preBalances.length ||
+    walletIdx >= meta.postBalances.length
+  ) {
+    return {
+      ok: false,
+      reason: "User wallet fee-payer balance snapshot is missing or invalid.",
+    };
+  }
+
+  if (feeDelta < BigInt(0)) {
+    return {
+      ok: false,
+      reason: "Verified SOL fee delta cannot be negative for notional extraction.",
+    };
+  }
+
+  const preTokens = (meta.preTokenBalances ?? []) as TokenBalanceLike[];
+  const postTokens = (meta.postTokenBalances ?? []) as TokenBalanceLike[];
+
+  const preTokByIdx = new Map<number, bigint>();
+  for (const b of preTokens) {
+    preTokByIdx.set(b.accountIndex, BigInt(b.uiTokenAmount?.amount ?? "0"));
+  }
+  const postTokByIdx = new Map<number, bigint>();
+  for (const b of postTokens) {
+    postTokByIdx.set(b.accountIndex, BigInt(b.uiTokenAmount?.amount ?? "0"));
+  }
+
+  let tokenDelta = BigInt(0);
+  let createdAtaRent = BigInt(0);
+  let closedWsolLamports = BigInt(0);
+  const seenIndices = new Set<number>();
+
+  for (const b of [...preTokens, ...postTokens]) {
+    if (b.owner !== userWallet || b.accountIndex === walletIdx) continue;
+    if (b.mint === tokenMint && !seenIndices.has(b.accountIndex)) {
+      const preAmt = preTokByIdx.get(b.accountIndex) ?? BigInt(0);
+      const postAmt = postTokByIdx.get(b.accountIndex) ?? BigInt(0);
+      tokenDelta += postAmt - preAmt;
+    }
+    if (seenIndices.has(b.accountIndex)) continue;
+    seenIndices.add(b.accountIndex);
+
+    if (b.accountIndex >= meta.preBalances.length) continue;
+    const preLamports = BigInt(meta.preBalances[b.accountIndex]!);
+    const postLamports = BigInt(meta.postBalances[b.accountIndex]!);
+    if (preLamports === BigInt(0) && postLamports > BigInt(0)) {
+      createdAtaRent += postLamports;
+    } else if (
+      b.mint === WSOL_MINT &&
+      preLamports > BigInt(0) &&
+      postLamports === BigInt(0)
+    ) {
+      closedWsolLamports += preLamports;
+    }
+  }
+
+  if (direction === "buy" && tokenDelta <= BigInt(0)) {
+    return {
+      ok: false,
+      reason: "Buy transaction did not deliver tokens to user wallet.",
+    };
+  }
+  if (direction === "sell" && tokenDelta >= BigInt(0)) {
+    return {
+      ok: false,
+      reason: "Sell transaction did not debit tokens from user wallet.",
+    };
+  }
+
+  const txFee = BigInt(meta.fee ?? 0);
+  const preSol = BigInt(meta.preBalances[walletIdx]!);
+  const postSol = BigInt(meta.postBalances[walletIdx]!);
+
+  const grossSol =
+    direction === "buy"
+      ? preSol - postSol - txFee - createdAtaRent + closedWsolLamports
+      : postSol - preSol + txFee + feeDelta - closedWsolLamports;
+
+  if (grossSol <= BigInt(0) || grossSol < feeDelta) {
+    return {
+      ok: false,
+      reason: "Derived Meteora DBC gross SOL notional is inconsistent with fee delta.",
+    };
+  }
+
+  return {
+    ok: true,
+    grossSolAmount: grossSol.toString(),
+    withheldFeeAmount: "0",
+  };
+}
+
+export function extractMeteoraDbcSwapAccounts(params: {
+  onChainTx: OnChainTxResult;
+  accountKeys: string[];
+}): { configAddress: string | null; poolAddress: string | null } {
+  const topLevel = getTopLevelInstructions(params.onChainTx);
+  for (const ix of topLevel) {
+    const programId = resolveAccountKey(params.accountKeys, ix.programIdIndex);
+    if (programId === METEORA_DBC_PROGRAM_ID_STR) {
+      const indices = getInstructionAccountIndices(ix);
+      return {
+        configAddress: resolveAccountKey(params.accountKeys, indices[1]),
+        poolAddress: resolveAccountKey(params.accountKeys, indices[2]),
+      };
+    }
+  }
+  return { configAddress: null, poolAddress: null };
+}
+
+/**
+ * Reconciles Meteora DBC trades where the single 1.25% fee (1.00% HAFNIR partner
+ * / 0.25% Meteora protocol) is collected on-chain inside the DBC virtualPool
+ * rather than via a separate SystemProgram.transfer to feeRecipient.
+ */
+export function reconcileMeteoraDbcPoolFeeFlow(params: {
+  onChainTx: OnChainTxResult;
+  accountKeys: string[];
+  userWallet: string;
+  tokenMint: string;
+  direction: "buy" | "sell";
+  expectedPartnerFeeAmount: bigint;
+}): FeeAccountReconciliationResult & { grossSolAmount: string | null } {
+  const notional = extractMeteoraDbcNotional({
+    onChainTx: params.onChainTx,
+    accountKeys: params.accountKeys,
+    userWallet: params.userWallet,
+    tokenMint: params.tokenMint,
+    direction: params.direction,
+    feeDelta: BigInt(0),
+  });
+
+  if (!notional.ok) {
+    return {
+      reconciled: false,
+      feeDelta: BigInt(0),
+      hasBalanceEvidence: false,
+      reason: notional.reason,
+      grossSolAmount: null,
+    };
+  }
+
+  if (params.expectedPartnerFeeAmount <= BigInt(0)) {
+    return {
+      reconciled: false,
+      feeDelta: BigInt(0),
+      hasBalanceEvidence: true,
+      reason: "Expected DBC partner fee must be positive.",
+      grossSolAmount: notional.grossSolAmount,
+    };
+  }
+
+  return {
+    reconciled: true,
+    feeDelta: params.expectedPartnerFeeAmount,
+    hasBalanceEvidence: true,
+    reason: null,
+    grossSolAmount: notional.grossSolAmount,
+  };
+}
+
+export function reconcileMeteoraDammV2PoolFeeFlow(params: {
+  onChainTx: OnChainTxResult;
+  accountKeys: string[];
+  userWallet: string;
+  tokenMint: string;
+  direction: "buy" | "sell";
+}): FeeAccountReconciliationResult & { grossSolAmount: string | null } {
+  const notional = extractMeteoraDbcNotional({
+    onChainTx: params.onChainTx,
+    accountKeys: params.accountKeys,
+    userWallet: params.userWallet,
+    tokenMint: params.tokenMint,
+    direction: params.direction,
+    feeDelta: BigInt(0),
+    venue: "meteora_damm_v2",
+  });
+
+  if (!notional.ok) {
+    return {
+      reconciled: false,
+      feeDelta: BigInt(0),
+      hasBalanceEvidence: false,
+      reason: notional.reason,
+      grossSolAmount: null,
+    };
+  }
+
+  return {
+    reconciled: true,
+    feeDelta: BigInt(0),
+    hasBalanceEvidence: true,
+    reason: null,
+    grossSolAmount: notional.grossSolAmount,
+  };
+}
+
 export function reconcilePumpFunSolFeeFlow(params: {
   onChainTx: OnChainTxResult;
   accountKeys: string[];
@@ -2493,6 +2804,15 @@ export async function confirmAndReconcileSolanaTrade(
   if (trade.userId !== userId) {
     return { ok: false, error: "Forbidden: trade belongs to another user." };
   }
+  if (input.network && input.network !== trade.network) {
+    return {
+      ok: false,
+      error: `Network mismatch: execution belongs to ${trade.network}, not ${input.network}.`,
+    };
+  }
+  const tradeNetwork =
+    trade.network === "solana-devnet" ? "solana-devnet" : "solana";
+  const isDevnetTrade = tradeNetwork === "solana-devnet";
 
   // Idempotent replay handling (MED-3: verify & recover missing accounting records)
   if (
@@ -2532,7 +2852,9 @@ export async function confirmAndReconcileSolanaTrade(
     });
 
     const needLedger =
-      trade.reconciliationStatus === "reconciled" && !existingLedger;
+      !isDevnetTrade &&
+      trade.reconciliationStatus === "reconciled" &&
+      !existingLedger;
     const needActivity = !existingActivity;
 
     if (!needLedger && !needActivity) {
@@ -2549,7 +2871,10 @@ export async function confirmAndReconcileSolanaTrade(
       }
 
       if (!validStoredFee) {
-        const connection = new Connection(getSolanaTradingRpcUrl(), "confirmed");
+        const connection = new Connection(
+          getSolanaTradingRpcUrl(tradeNetwork),
+          "confirmed",
+        );
         let onChainTx;
         try {
           onChainTx = await connection.getTransaction(trade.txSignature, {
@@ -2581,15 +2906,27 @@ export async function confirmAndReconcileSolanaTrade(
           };
         }
         const isPumpFunRecovery = trade.venue === "pumpfun";
+        const isMeteoraDbcRecovery = trade.venue === "meteora_dbc";
+        const isMeteoraDammV2Recovery = trade.venue === "meteora_damm_v2";
         const recoveryIxOk = isPumpFunRecovery
           ? verifyPumpFunExecutionInstruction({
               onChainTx,
               accountKeys: identity.accountKeys,
             })
-          : verifyJupiterExecutionInstruction({
-              onChainTx,
-              accountKeys: identity.accountKeys,
-            });
+          : isMeteoraDbcRecovery
+            ? verifyMeteoraDbcExecutionInstruction({
+                onChainTx,
+                accountKeys: identity.accountKeys,
+              })
+            : isMeteoraDammV2Recovery
+              ? verifyMeteoraDammV2ExecutionInstruction({
+                  onChainTx,
+                  accountKeys: identity.accountKeys,
+                })
+              : verifyJupiterExecutionInstruction({
+                  onChainTx,
+                  accountKeys: identity.accountKeys,
+                });
         if (!recoveryIxOk) {
           return {
             ok: false,
@@ -2598,21 +2935,22 @@ export async function confirmAndReconcileSolanaTrade(
           };
         }
         const recoveredFeeMint = trade.feeMint ?? WSOL_MINT;
-        const recoveryFlow = isPumpFunRecovery
-          ? reconcilePumpFunSolFeeFlow({
-              onChainTx,
-              accountKeys: identity.accountKeys,
-              feeRecipient: trade.feeRecipient,
-              expectedFeeAmount: BigInt(trade.hafnirFeeAmount),
-            })
-          : reconcileSolanaFeeAccountFlow({
-              onChainTx,
-              accountKeys: identity.accountKeys,
-              feeAccount: trade.feeAccount,
-              feeRecipient: trade.feeRecipient,
-              feeMint: recoveredFeeMint,
-              expectedFeeAmount: BigInt(trade.hafnirFeeAmount),
-            });
+        const recoveryFlow =
+          isPumpFunRecovery || isMeteoraDbcRecovery
+            ? reconcilePumpFunSolFeeFlow({
+                onChainTx,
+                accountKeys: identity.accountKeys,
+                feeRecipient: trade.feeRecipient,
+                expectedFeeAmount: BigInt(trade.hafnirFeeAmount),
+              })
+            : reconcileSolanaFeeAccountFlow({
+                onChainTx,
+                accountKeys: identity.accountKeys,
+                feeAccount: trade.feeAccount,
+                feeRecipient: trade.feeRecipient,
+                feeMint: recoveredFeeMint,
+                expectedFeeAmount: BigInt(trade.hafnirFeeAmount),
+              });
         if (!recoveryFlow.reconciled) {
           return {
             ok: false,
@@ -2661,12 +2999,25 @@ export async function confirmAndReconcileSolanaTrade(
         ? buildVerifiedFeeLedgerValues({
             network: "solana",
             chainId: null,
-            productCategory: "spot",
-            venue: "jupiter",
+            productCategory:
+              trade.venue === "pumpfun" || trade.venue === "meteora_dbc"
+                ? "trench"
+                : "spot",
+            venue:
+              trade.venue === "pumpfun"
+                ? "pumpfun"
+                : trade.venue === "meteora_dbc"
+                  ? "meteora_dbc"
+                  : "jupiter",
             solanaExecutionId: trade.id,
             evmExecutionId: null,
             txReference: trade.txSignature,
-            eventName: "JupiterPlatformFee",
+            eventName:
+              trade.venue === "pumpfun"
+                ? "PumpFunPlatformFee"
+                : trade.venue === "meteora_dbc"
+                  ? "MeteoraDbcPlatformFee"
+                  : "JupiterPlatformFee",
             eventLogIndex: null,
             tokenAddress: trade.tokenMint,
             direction: trade.direction as "buy" | "sell",
@@ -2785,7 +3136,10 @@ export async function confirmAndReconcileSolanaTrade(
     };
   }
 
-  const connection = new Connection(getSolanaTradingRpcUrl(), "confirmed");
+  const connection = new Connection(
+    getSolanaTradingRpcUrl(tradeNetwork),
+    "confirmed",
+  );
   let onChainTx;
   try {
     onChainTx = await connection.getTransaction(input.txSignature, {
@@ -2842,50 +3196,228 @@ export async function confirmAndReconcileSolanaTrade(
 
   const { txBlockTimeMs, accountKeys } = identity;
   const isPumpFun = trade.venue === "pumpfun";
+  const isMeteoraDbc = trade.venue === "meteora_dbc";
+  const isMeteoraDammV2 = trade.venue === "meteora_damm_v2";
 
   const ixVerified = isPumpFun
     ? verifyPumpFunExecutionInstruction({ onChainTx, accountKeys })
-    : verifyJupiterExecutionInstruction({ onChainTx, accountKeys });
+    : isMeteoraDbc
+      ? verifyMeteoraDbcExecutionInstruction({ onChainTx, accountKeys })
+      : isMeteoraDammV2
+        ? verifyMeteoraDammV2ExecutionInstruction({ onChainTx, accountKeys })
+        : verifyJupiterExecutionInstruction({ onChainTx, accountKeys });
   if (!ixVerified) {
     return {
       ok: false,
       error: isPumpFun
         ? "On-chain transaction does not contain a verified Pump.fun bonding-curve instruction."
-        : "On-chain transaction does not contain a verified Jupiter swap instruction.",
+        : isMeteoraDbc
+          ? "On-chain transaction does not contain a verified Meteora DBC bonding-curve instruction."
+          : isMeteoraDammV2
+            ? "On-chain transaction does not contain a verified Meteora DAMM v2 swap instruction."
+            : "On-chain transaction does not contain a verified Jupiter swap instruction.",
     };
   }
 
   const preBalances = onChainTx.meta?.preTokenBalances ?? [];
   const postBalances = onChainTx.meta?.postTokenBalances ?? [];
 
-  const expectedFee = BigInt(trade.hafnirFeeAmount);
-  const feeFlow = isPumpFun
-    ? reconcilePumpFunSolFeeFlow({
+  let expectedFee = BigInt(trade.hafnirFeeAmount);
+  let actualDbcTotalFeeBps = 125;
+  let actualDbcPartnerFeeBps = 100;
+  let actualDbcProtocolFeeBps = 25;
+  let verifiedDbcConfigAddress: string | null = null;
+  let verifiedDbcPoolAddress: string | null = null;
+
+  const dbcReconcile = isMeteoraDbc
+    ? reconcileMeteoraDbcPoolFeeFlow({
         onChainTx,
         accountKeys,
-        feeRecipient: trade.feeRecipient,
-        expectedFeeAmount: expectedFee,
+        userWallet: trade.userWallet,
+        tokenMint: trade.tokenMint,
+        direction: trade.direction as "buy" | "sell",
+        expectedPartnerFeeAmount: expectedFee,
       })
-    : reconcileSolanaFeeAccountFlow({
+    : null;
+
+  if (isMeteoraDbc && dbcReconcile?.reconciled && dbcReconcile.grossSolAmount) {
+    const swapAddrs = extractMeteoraDbcSwapAccounts({ onChainTx, accountKeys });
+    verifiedDbcConfigAddress = swapAddrs.configAddress;
+    verifiedDbcPoolAddress = swapAddrs.poolAddress;
+
+    // Bind DBC swap pool to trusted server-side nativeTokenLaunch record when present
+    const launchFinder = (
+      db.query as unknown as {
+        nativeTokenLaunch?: {
+          findFirst?: (args: unknown) => Promise<{
+            curveAddress?: string | null;
+            poolAddress?: string | null;
+          } | null>;
+        };
+      }
+    )?.nativeTokenLaunch?.findFirst;
+    if (typeof launchFinder === "function") {
+      const launchRow = await launchFinder({
+        where: and(
+          eq(nativeTokenLaunch.network, tradeNetwork),
+          eq(nativeTokenLaunch.tokenMintAddress, trade.tokenMint),
+        ),
+      }).catch(() => null);
+      const expectedLaunchPool =
+        launchRow?.curveAddress ?? launchRow?.poolAddress ?? null;
+      if (
+        expectedLaunchPool &&
+        verifiedDbcPoolAddress !== expectedLaunchPool
+      ) {
+        return {
+          ok: false,
+          error: `On-chain DBC pool (${verifiedDbcPoolAddress ?? "missing"}) does not match expected launch pool (${expectedLaunchPool}).`,
+        };
+      }
+    }
+
+    if (swapAddrs.configAddress) {
+      try {
+        const cfgInfo = await connection.getAccountInfo(
+          new PublicKey(swapAddrs.configAddress),
+          "confirmed",
+        );
+        if (cfgInfo?.data) {
+          const decodedCfg = decodeMeteoraDbcPoolConfigAccount(cfgInfo.data);
+          if (decodedCfg?.discriminatorOk) {
+            if (decodedCfg.cliffFeeNumerator === "10000000") {
+              actualDbcTotalFeeBps = 100;
+              actualDbcPartnerFeeBps = 80;
+              actualDbcProtocolFeeBps = 20;
+            } else if (decodedCfg.cliffFeeNumerator === "12500000") {
+              actualDbcTotalFeeBps = 125;
+              actualDbcPartnerFeeBps = 100;
+              actualDbcProtocolFeeBps = 25;
+            }
+            const computedPartnerFee =
+              (BigInt(dbcReconcile.grossSolAmount) *
+                BigInt(actualDbcPartnerFeeBps)) /
+              BigInt(10_000);
+            if (computedPartnerFee > BigInt(0)) {
+              expectedFee = computedPartnerFee;
+              dbcReconcile.feeDelta = computedPartnerFee;
+            }
+          }
+        }
+      } catch {
+        // Non-fatal: fall back to prepared trade expected fee if config lookup unavailable
+      }
+    }
+  }
+  const dammV2Reconcile = isMeteoraDammV2
+    ? reconcileMeteoraDammV2PoolFeeFlow({
         onChainTx,
         accountKeys,
-        feeAccount: trade.feeAccount,
-        feeRecipient: trade.feeRecipient,
-        feeMint: trade.feeMint,
-        expectedFeeAmount: expectedFee,
-      });
+        userWallet: trade.userWallet,
+        tokenMint: trade.tokenMint,
+        direction: trade.direction as "buy" | "sell",
+      })
+    : null;
+  const verifiedDammV2PoolAddress = isMeteoraDammV2
+    ? extractMeteoraDammV2SwapAccounts({ onChainTx, accountKeys }).poolAddress
+    : null;
+
+  if (isMeteoraDammV2) {
+    const expectedDammAddrs = await findMeteoraDammV2Addresses({
+      tokenAMint: new PublicKey(trade.tokenMint),
+      tokenBMint: new PublicKey(WSOL_MINT),
+    });
+    const expectedDammPool = expectedDammAddrs.pool.toBase58();
+    if (verifiedDammV2PoolAddress !== expectedDammPool) {
+      return {
+        ok: false,
+        error: `On-chain DAMM v2 pool (${verifiedDammV2PoolAddress ?? "missing"}) does not match expected graduated pool (${expectedDammPool}).`,
+      };
+    }
+
+    const launchFinder = (
+      db.query as unknown as {
+        nativeTokenLaunch?: {
+          findFirst?: (args: unknown) => Promise<{
+            graduatedPoolAddress?: string | null;
+          } | null>;
+        };
+      }
+    )?.nativeTokenLaunch?.findFirst;
+    if (typeof launchFinder === "function") {
+      const launchRow = await launchFinder({
+        where: and(
+          eq(nativeTokenLaunch.network, tradeNetwork),
+          eq(nativeTokenLaunch.tokenMintAddress, trade.tokenMint),
+        ),
+      }).catch(() => null);
+      if (
+        launchRow?.graduatedPoolAddress &&
+        launchRow.graduatedPoolAddress !== expectedDammPool
+      ) {
+        return {
+          ok: false,
+          error: `Launch graduatedPoolAddress (${launchRow.graduatedPoolAddress}) does not match derived DAMM v2 pool (${expectedDammPool}).`,
+        };
+      }
+    }
+  }
+
+  const feeFlow = isMeteoraDbc
+    ? dbcReconcile!
+    : isMeteoraDammV2
+      ? dammV2Reconcile!
+      : isPumpFun
+        ? reconcilePumpFunSolFeeFlow({
+            onChainTx,
+            accountKeys,
+            feeRecipient: trade.feeRecipient,
+            expectedFeeAmount: expectedFee,
+          })
+        : reconcileSolanaFeeAccountFlow({
+            onChainTx,
+            accountKeys,
+            feeAccount: trade.feeAccount,
+            feeRecipient: trade.feeRecipient,
+            feeMint: trade.feeMint,
+            expectedFeeAmount: expectedFee,
+          });
   const feeDelta = feeFlow.feeDelta;
   const reconciliationStatus = feeFlow.reconciled ? "reconciled" : "mismatch";
 
-  const actualNotional = extractActualSolanaNotional({
-    onChainTx,
-    accountKeys,
-    userWallet: trade.userWallet,
-    tokenMint: trade.tokenMint,
-    feeAccount: trade.feeAccount,
-    direction: trade.direction as "buy" | "sell",
-    feeDelta,
-  });
+  const actualNotional = isMeteoraDbc
+    ? dbcReconcile?.grossSolAmount
+      ? {
+          ok: true as const,
+          grossSolAmount: dbcReconcile.grossSolAmount,
+          withheldFeeAmount: "0",
+        }
+      : {
+          ok: false as const,
+          reason: dbcReconcile?.reason ?? "DBC notional extraction failed.",
+        }
+    : isMeteoraDammV2
+      ? dammV2Reconcile?.grossSolAmount
+        ? {
+            ok: true as const,
+            grossSolAmount: dammV2Reconcile.grossSolAmount,
+            withheldFeeAmount: "0",
+          }
+        : {
+            ok: false as const,
+            reason:
+              dammV2Reconcile?.reason ??
+              "DAMM v2 notional extraction failed.",
+          }
+      : extractActualSolanaNotional({
+        onChainTx,
+        accountKeys,
+        userWallet: trade.userWallet,
+        tokenMint: trade.tokenMint,
+        feeAccount: trade.feeAccount,
+        direction: trade.direction as "buy" | "sell",
+        feeDelta,
+      });
 
   const confirmedAt = new Date(txBlockTimeMs);
   const feeAmountRaw = feeDelta.toString();
@@ -2956,59 +3488,117 @@ export async function confirmAndReconcileSolanaTrade(
     traderWallet: trade.userWallet,
   });
 
-  const ledgerValues = buildVerifiedFeeLedgerValues({
-    network: "solana",
-    chainId: null,
-    productCategory: isPumpFun ? "trench" : "spot",
-    venue: isPumpFun ? "pumpfun" : "jupiter",
-    solanaExecutionId: trade.id,
-    evmExecutionId: null,
-    txReference: input.txSignature,
-    eventName: isPumpFun ? "PumpFunPlatformFee" : "JupiterPlatformFee",
-    eventLogIndex: null,
-    tokenAddress: trade.tokenMint,
-    direction: trade.direction as "buy" | "sell",
-    feeAssetAddress: trade.feeMint,
-    feeAssetSymbol,
-    feeAssetDecimals,
-    feeBps: trade.hafnirFeeBps,
-    feeAmountRaw,
-    feeRecipient: trade.feeRecipient,
-    feeAccount: trade.feeAccount,
-    reconciliationStatus,
-    confirmedAt,
-    valuation,
-    attribution,
-    auditMetadata: {
-      expectedFeeAmount: trade.hafnirFeeAmount,
-      onChainFeeDelta: feeAmountRaw,
-      feeBalanceEvidencePresent: feeFlow.hasBalanceEvidence,
-      feeReconciliationReason: feeFlow.reason,
-      quotedGrossSolAmount: trade.grossSolAmount,
-      verifiedGrossSolAmount: actualNotional.ok
-        ? actualNotional.grossSolAmount
-        : null,
-      token2022WithheldFeeAmount: actualNotional.ok
-        ? actualNotional.withheldFeeAmount
-        : null,
-      notionalVerificationReason: actualNotional.ok
-        ? null
-        : actualNotional.reason,
-    },
-  });
+  // platform_fee_ledger enforces network IN ('solana', 'robinhood'); Devnet DBC partner fees
+  // accrue on-chain in virtualPool.partnerQuoteFee and are tracked via dbc_revenue_claim.
+  const ledgerValues = isDevnetTrade
+    ? null
+    : buildVerifiedFeeLedgerValues({
+        network: "solana",
+        chainId: null,
+        productCategory: isPumpFun || isMeteoraDbc ? "trench" : "spot",
+        venue: isPumpFun ? "pumpfun" : isMeteoraDbc ? "meteora_dbc" : "jupiter",
+        solanaExecutionId: trade.id,
+        evmExecutionId: null,
+        txReference: input.txSignature,
+        eventName: isPumpFun
+          ? "PumpFunPlatformFee"
+          : isMeteoraDbc
+            ? "MeteoraDbcPartnerFeeAccrual"
+            : "JupiterPlatformFee",
+        eventLogIndex: null,
+        tokenAddress: trade.tokenMint,
+        direction: trade.direction as "buy" | "sell",
+        feeAssetAddress: trade.feeMint,
+        feeAssetSymbol,
+        feeAssetDecimals,
+        feeBps: isMeteoraDbc ? actualDbcPartnerFeeBps : trade.hafnirFeeBps,
+        feeAmountRaw,
+        feeRecipient: trade.feeRecipient,
+        feeAccount: trade.feeAccount,
+        reconciliationStatus,
+        confirmedAt,
+        valuation,
+        attribution,
+        auditMetadata: {
+          expectedFeeAmount: expectedFee.toString(),
+          onChainFeeDelta: feeAmountRaw,
+          feeBalanceEvidencePresent: feeFlow.hasBalanceEvidence,
+          feeReconciliationReason: feeFlow.reason,
+          quotedGrossSolAmount: trade.grossSolAmount,
+          verifiedGrossSolAmount: actualNotional.ok
+            ? actualNotional.grossSolAmount
+            : null,
+          token2022WithheldFeeAmount: actualNotional.ok
+            ? actualNotional.withheldFeeAmount
+            : null,
+          notionalVerificationReason: actualNotional.ok
+            ? null
+            : actualNotional.reason,
+          ...(isMeteoraDbc
+            ? {
+                feeModel: `dbc_${actualDbcTotalFeeBps}bps_total`,
+                hafnirPartnerFeeBps: actualDbcPartnerFeeBps,
+                meteoraProtocolFeeBps: actualDbcProtocolFeeBps,
+                additionalPlatformFeeBps: 0,
+                verifiedDbcConfigAddress,
+                verifiedDbcPoolAddress,
+                collectionMechanism: "on_chain_dbc_virtual_pool_accrual",
+              }
+            : {}),
+        },
+      });
 
-  const activityValues = buildConfirmedTradeActivityValues({
-    tradeId: trade.id,
-    userId: trade.userId,
-    network: "solana",
-    direction: trade.direction as "buy" | "sell",
-    tokenAddress: trade.tokenMint,
-    txReference: input.txSignature,
-    feeAssetSymbol,
-    feeAmountRaw,
-    reconciliationStatus,
-    valuation,
-  });
+  const activityValues = isDevnetTrade
+    ? {
+        id: `activity_trade_${trade.id}`,
+        userId: trade.userId,
+        category: "trading",
+        eventType: PLATFORM_ACTIVITY_EVENTS.SOLANA_SWAP_CONFIRMED,
+        title: `Solana Devnet ${trade.direction === "buy" ? "Buy" : "Sell"} Confirmed`,
+        detail: `Confirmed Devnet ${trade.direction} for ${trade.tokenMint} (${input.txSignature.slice(0, 12)}…)`,
+        metadata: JSON.stringify({
+          tradeId: trade.id,
+          network: "solana-devnet",
+          productCategory: "trench",
+          venue: trade.venue,
+          direction: trade.direction,
+          tokenAddress: trade.tokenMint,
+          txReference: input.txSignature,
+          feeAssetSymbol,
+          feeAmountRaw,
+          ...(isMeteoraDbc
+            ? {
+                dbcTotalFeeBps: actualDbcTotalFeeBps,
+                dbcHafnirFeeBps: actualDbcPartnerFeeBps,
+                dbcMeteoraFeeBps: actualDbcProtocolFeeBps,
+                verifiedDbcConfigAddress,
+                verifiedDbcPoolAddress,
+              }
+            : {}),
+          ...(isMeteoraDammV2
+            ? {
+                verifiedDammV2PoolAddress,
+                dammV2PoolFeeBps: 25,
+                additionalPlatformFeeBps: 0,
+              }
+            : {}),
+          reconciliationStatus,
+          status: "confirmed",
+          isFeeGenerating: false,
+        }),
+      }
+    : buildConfirmedTradeActivityValues({
+        tradeId: trade.id,
+        userId: trade.userId,
+        network: "solana",
+        direction: trade.direction as "buy" | "sell",
+        tokenAddress: trade.tokenMint,
+        txReference: input.txSignature,
+        feeAssetSymbol,
+        feeAmountRaw,
+        reconciliationStatus,
+        valuation,
+      });
 
   // H3: Atomic state transition from prepared/submitted -> confirmed + ledger + activity
   let updatedRows: Array<typeof solanaTradeExecution.$inferSelect>;
@@ -3121,7 +3711,23 @@ export async function confirmAndReconcileSolanaTrade(
     };
   }
 
-  return { ok: true, data: serializeTradeRecord(updatedRows[0]!) };
+  const confirmed = updatedRows[0]!;
+  try {
+    await processConfirmedTradeEffects({
+      chainFamily: "solana",
+      executionId: confirmed.id,
+      userId: confirmed.userId,
+      network: confirmed.network,
+      tokenAddress: confirmed.tokenMint,
+      productCategory: confirmed.productCategory,
+      tradeUsdAmount: confirmed.tradeUsdAmount,
+      confirmedAt: confirmed.confirmedAt ?? new Date(),
+    });
+  } catch (err) {
+    console.warn("[HAFNIR UnifiedActivity] Non-fatal Solana post-trade hook error:", err);
+  }
+
+  return { ok: true, data: serializeTradeRecord(confirmed) };
 }
 
 /**
@@ -3151,6 +3757,15 @@ export async function markSolanaTradeFailed(
   if (trade.userId !== userId) {
     return { ok: false, error: "Forbidden: trade belongs to another user." };
   }
+  if (input.network && input.network !== trade.network) {
+    return {
+      ok: false,
+      error: `Network mismatch: execution belongs to ${trade.network}, not ${input.network}.`,
+    };
+  }
+  const tradeNetwork =
+    trade.network === "solana-devnet" ? "solana-devnet" : "solana";
+  const isDevnetTrade = tradeNetwork === "solana-devnet";
   if (trade.executionStatus === "confirmed") {
     return {
       ok: false,
@@ -3181,7 +3796,10 @@ export async function markSolanaTradeFailed(
   let errorMessage = input.reason;
 
   if (candidateSignature) {
-    const connection = new Connection(getSolanaTradingRpcUrl(), "confirmed");
+    const connection = new Connection(
+      getSolanaTradingRpcUrl(tradeNetwork),
+      "confirmed",
+    );
     let onChainTx: Awaited<ReturnType<Connection["getTransaction"]>>;
     try {
       onChainTx = await connection.getTransaction(candidateSignature, {

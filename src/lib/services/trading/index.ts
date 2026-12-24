@@ -30,11 +30,23 @@ export {
   resetPumpFunGlobalCacheForTests,
 } from "./pumpfun-execution";
 export {
+  fetchMeteoraDbcPoolContext,
+  fetchMeteoraDbcTradeQuote,
+  prepareMeteoraDbcTrade,
+} from "./meteora-dbc-execution";
+export {
+  fetchMeteoraDammV2PoolContext,
+  fetchMeteoraDammV2TradeQuote,
+  prepareMeteoraDammV2Trade,
+} from "./meteora-damm-v2-execution";
+export {
   confirmAndReconcileSolanaTrade,
+  extractMeteoraDbcNotional,
   extractWsolFeeDelta,
   markSolanaTradeFailed,
   reconcilePumpFunSolFeeFlow,
   reconcileSolanaFeeAccountFlow,
+  verifyMeteoraDbcExecutionInstruction,
   verifyPumpFunExecutionInstruction,
 } from "./fee-reconciliation";
 export {
@@ -43,11 +55,19 @@ export {
   type TradeRateLimitAction,
 } from "./rate-limit";
 
-import { eq } from "drizzle-orm";
+import { and, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/lib/db";
-import { marketAsset } from "@/lib/db/schema";
+import { marketAsset, nativeTokenLaunch } from "@/lib/db/schema";
 import { buildSpotCanonicalId, normalizeDexId } from "@/lib/market-engine";
 import { fetchJupiterTradeQuote, prepareJupiterTrade } from "./jupiter-execution";
+import {
+  fetchMeteoraDammV2TradeQuote,
+  prepareMeteoraDammV2Trade,
+} from "./meteora-damm-v2-execution";
+import {
+  fetchMeteoraDbcTradeQuote,
+  prepareMeteoraDbcTrade,
+} from "./meteora-dbc-execution";
 import { fetchPumpFunTradeQuote, preparePumpFunTrade } from "./pumpfun-execution";
 import type {
   PreparedSolanaTradeResult,
@@ -56,9 +76,29 @@ import type {
   TradeQuoteRequest,
 } from "./types";
 
-async function resolveSolanaExecutionRoute(
+export async function resolveSolanaExecutionRoute(
   tokenMint: string,
-): Promise<"jupiter" | "pumpfun" | "unsupported"> {
+  network: "solana" | "solana-devnet" = "solana",
+): Promise<"jupiter" | "pumpfun" | "meteora_dbc" | "meteora_damm_v2" | "unsupported"> {
+  if (network === "solana-devnet") {
+    try {
+      const db = getDb();
+      const launch = await db.query?.nativeTokenLaunch?.findFirst?.({
+        where: and(
+          eq(nativeTokenLaunch.network, "solana-devnet"),
+          eq(nativeTokenLaunch.tokenMintAddress, tokenMint),
+          inArray(nativeTokenLaunch.launchStatus, ["confirmed", "graduated"]),
+        ),
+        columns: { graduated: true },
+      });
+      if (launch?.graduated === true) {
+        return "meteora_damm_v2";
+      }
+    } catch {
+      // Fall back to DBC when launch lookup is unavailable
+    }
+    return "meteora_dbc";
+  }
   try {
     const db = getDb();
     const canonicalId = buildSpotCanonicalId("solana", tokenMint);
@@ -67,6 +107,9 @@ async function resolveSolanaExecutionRoute(
     });
     if (!row) return "jupiter";
     if (row.graduated === false && row.origin !== "hafnir_instant_pool") {
+      if (row.origin === "hafnir_bonding") {
+        return "meteora_dbc";
+      }
       const normDex = normalizeDexId(row.launchPlatform);
       if (
         row.origin === "pumpfun" ||
@@ -88,7 +131,16 @@ export async function fetchSolanaTradeQuote(
 ): Promise<
   { ok: true; data: SolanaTradeQuoteResult } | { ok: false; error: string }
 > {
-  const route = await resolveSolanaExecutionRoute(input.tokenMint);
+  const route = await resolveSolanaExecutionRoute(
+    input.tokenMint,
+    input.network ?? "solana",
+  );
+  if (route === "meteora_damm_v2") {
+    return fetchMeteoraDammV2TradeQuote(input);
+  }
+  if (route === "meteora_dbc") {
+    return fetchMeteoraDbcTradeQuote(input);
+  }
   if (route === "pumpfun") {
     return fetchPumpFunTradeQuote(input);
   }
@@ -107,7 +159,16 @@ export async function prepareSolanaTrade(
 ): Promise<
   { ok: true; data: PreparedSolanaTradeResult } | { ok: false; error: string }
 > {
-  const route = await resolveSolanaExecutionRoute(input.tokenMint);
+  const route = await resolveSolanaExecutionRoute(
+    input.tokenMint,
+    input.network ?? "solana",
+  );
+  if (route === "meteora_damm_v2") {
+    return prepareMeteoraDammV2Trade(userId, input);
+  }
+  if (route === "meteora_dbc") {
+    return prepareMeteoraDbcTrade(userId, input);
+  }
   if (route === "pumpfun") {
     return preparePumpFunTrade(userId, input);
   }

@@ -19,6 +19,7 @@ import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, Button, GlassPanel, Input } from "@/components/ui";
 import { useOptionalUnifiedWallet } from "@/features/wallet/components/UnifiedWalletContext";
 import { useOptionalWalletModal } from "@/features/wallet/components/WalletModalContext";
+import { getSolscanTxUrl } from "@/lib/explorer";
 import {
   isExecutionEligibleSpotAsset,
   type SpotAsset,
@@ -1042,7 +1043,11 @@ export function JupiterSwapPanel({
             </span>
           </div>
           <div className="flex items-center justify-between">
-            <span className="text-[#8fa3ae]">HAFNIR Platform Fee (1%)</span>
+            <span className="text-[#8fa3ae]">
+              {quote.venue === "meteora_dbc"
+                ? "DBC Trading Fee (1.25%: 1% HAFNIR / 0.25% Meteora)"
+                : "HAFNIR Platform Fee (1%)"}
+            </span>
             <span className="font-mono text-[#84fbe0]">
               {formatBaseUnits(
                 quote.hafnirFeeAmount,
@@ -1136,7 +1141,7 @@ export function JupiterSwapPanel({
           </div>
           <p className="text-[11px] text-amber-100/90">{pendingTrade.message}</p>
           <a
-            href={`https://solscan.io/tx/${encodeURIComponent(pendingTrade.txSignature)}`}
+            href={getSolscanTxUrl(pendingTrade.txSignature)}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1 font-mono text-[11px] underline"
@@ -1179,7 +1184,7 @@ export function JupiterSwapPanel({
             </span>
           </div>
           <a
-            href={`https://solscan.io/tx/${encodeURIComponent(confirmedTrade.txSignature)}`}
+            href={getSolscanTxUrl(confirmedTrade.txSignature)}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1 font-mono text-[11px] underline"

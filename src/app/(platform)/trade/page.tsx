@@ -16,11 +16,12 @@ const VALID_ECOSYSTEMS = new Set<EcosystemId>([
 export default async function TradePage({
   searchParams,
 }: {
-  searchParams?: Promise<{ ecosystem?: string; token?: string }>;
+  searchParams?: Promise<{ ecosystem?: string; network?: string; token?: string }>;
 }) {
   const sp = searchParams ? await searchParams : {};
   const session = await getServerSession();
   let initialEcosystem: EcosystemId = "all";
+  let initialSolanaCluster: "mainnet-beta" | "devnet" = "mainnet-beta";
 
   if (session) {
     const prefRes = await getUserMarketPreference(session.user.id);
@@ -29,13 +30,28 @@ export default async function TradePage({
     }
   }
 
+  const requestedNetwork = sp.network?.trim().toLowerCase();
+  const isDevnetRequested =
+    requestedNetwork === "solana-devnet" || requestedNetwork === "devnet";
+  if (isDevnetRequested) {
+    initialEcosystem = "solana";
+    initialSolanaCluster = "devnet";
+  }
+
   const requestedEcosystem = sp.ecosystem?.trim().toLowerCase() as
     | EcosystemId
     | undefined;
-  if (requestedEcosystem && VALID_ECOSYSTEMS.has(requestedEcosystem)) {
+  const hasExplicitEcosystem = Boolean(
+    requestedEcosystem && VALID_ECOSYSTEMS.has(requestedEcosystem),
+  );
+  if (hasExplicitEcosystem && requestedEcosystem) {
     initialEcosystem = requestedEcosystem;
+    if (isDevnetRequested) {
+      initialEcosystem = "solana";
+    }
   }
 
+  const hasExplicitUrlEcosystem = isDevnetRequested || hasExplicitEcosystem;
   const initialTokenAddress = sp.token?.trim() || null;
   const initialHistory = await getAssetMarketHistory("SOL", "24H");
 
@@ -43,7 +59,9 @@ export default async function TradePage({
     <PageContainer className="gap-4">
       <MultiChainTradeTerminal
         initialEcosystem={initialEcosystem}
+        initialSolanaCluster={initialSolanaCluster}
         initialTokenAddress={initialTokenAddress}
+        hasExplicitUrlEcosystem={hasExplicitUrlEcosystem}
         isAuthenticated={Boolean(session)}
       />
 

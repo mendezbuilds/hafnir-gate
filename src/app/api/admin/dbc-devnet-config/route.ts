@@ -8,7 +8,7 @@ import {
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { z } from "zod";
-import { getServerSession } from "@/lib/auth/session";
+import { requireAdminSession } from "@/lib/auth/session";
 import { getSolanaLaunchRpcUrl } from "@/lib/services/launchpad/launch-service";
 import {
   createMeteoraDbcConfigInstruction,
@@ -40,9 +40,12 @@ const postSchema = z.discriminatedUnion("action", [
 ]);
 
 export async function GET() {
-  const session = await getServerSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const adminAuth = await requireAdminSession();
+  if (!adminAuth.ok) {
+    return NextResponse.json(
+      { error: adminAuth.error },
+      { status: adminAuth.status },
+    );
   }
 
   const connection = new Connection(
@@ -93,9 +96,12 @@ export async function GET() {
 }
 
 export async function POST(request: NextRequest) {
-  const session = await getServerSession();
-  if (!session) {
-    return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  const adminAuth = await requireAdminSession();
+  if (!adminAuth.ok) {
+    return NextResponse.json(
+      { error: adminAuth.error },
+      { status: adminAuth.status },
+    );
   }
 
   let body: unknown;

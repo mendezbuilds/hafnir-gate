@@ -179,6 +179,47 @@ export function isPumpFunBondingAsset(
   );
 }
 
+export function isHafnirDbcBondingAsset(
+  asset: Pick<
+    SpotAsset,
+    "dexId" | "primaryPoolAddress" | "bondingCurve" | "graduated" | "origin"
+  >,
+): boolean {
+  if (asset.origin !== "hafnir_bonding" || asset.graduated === true) {
+    return false;
+  }
+  if (asset.bondingCurve != null && asset.bondingCurve.graduated === true) {
+    return false;
+  }
+  const hasPoolAddress =
+    typeof asset.primaryPoolAddress === "string" &&
+    asset.primaryPoolAddress.trim().length >= 32;
+  const hasVerifiedCurveState =
+    asset.bondingCurve != null &&
+    asset.bondingCurve.graduated === false &&
+    Number.isFinite(asset.bondingCurve.progressPct) &&
+    asset.bondingCurve.progressPct >= 0 &&
+    asset.bondingCurve.progressPct < 100;
+
+  if (!hasPoolAddress && !hasVerifiedCurveState) {
+    return false;
+  }
+
+  if (asset.dexId) {
+    const normDex = normalizeDexId(asset.dexId);
+    if (
+      normDex !== "hafnir" &&
+      normDex !== "meteora_dbc" &&
+      normDex !== "meteora-dbc" &&
+      !normDex.includes("meteora")
+    ) {
+      return false;
+    }
+  }
+
+  return true;
+}
+
 export function isExecutionEligibleSpotAsset(
   asset: Pick<
     SpotAsset,
@@ -210,7 +251,7 @@ export function isExecutionEligibleSpotAsset(
     return true;
   }
 
-  return isPumpFunBondingAsset(asset);
+  return isPumpFunBondingAsset(asset) || isHafnirDbcBondingAsset(asset);
 }
 
 /**

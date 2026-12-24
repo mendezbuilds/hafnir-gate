@@ -354,7 +354,7 @@ export function HistoricalMarketChart({
         <div ref={containerRef} className="w-full" />
 
         {isLoading ? (
-          <div className="absolute inset-0 flex items-center justify-center rounded-2xl bg-[#040709]/70 backdrop-blur-xs">
+          <div className="hafnir-glass-overlay absolute inset-0 flex items-center justify-center rounded-2xl">
             <div className="flex items-center gap-2.5 text-xs text-[#96aab6]">
               <Loader2 className="h-4 w-4 animate-spin text-[#19e6a2]" />
               <span>Loading {asset} {timeframe} market history...</span>

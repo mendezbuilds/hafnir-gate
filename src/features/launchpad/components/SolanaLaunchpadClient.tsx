@@ -22,12 +22,13 @@ import { PageContainer } from "@/components/layout/PageContainer";
 import {
   Badge,
   Button,
-  GlassPanel,
   Input,
-  KpiCard,
+  SegmentedControl,
+  SkeletonTableRows,
 } from "@/components/ui";
 import { OhlcCandlestickChart } from "@/features/markets/components/OhlcCandlestickChart";
 import { useGlobalNetwork } from "@/features/network/NetworkContext";
+import { formatUsdCompact } from "@/lib/format-metrics";
 import type { DexPool } from "@/lib/market-engine";
 import type { LaunchpadDiscoveryItem } from "@/lib/services/launchpad/discovery";
 import { TOKEN_CATEGORIES } from "@/lib/services/launchpad/types";
@@ -60,15 +61,7 @@ interface AssetInspectResponse {
 }
 
 function formatUsd(v: number | null): string {
-  if (v === null || !Number.isFinite(v)) return "Unavailable";
-  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
-  if (v >= 1_000) {
-    return `$${v.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
-  }
-  return `$${v.toLocaleString("en-US", {
-    minimumFractionDigits: v < 1 ? 4 : 2,
-    maximumFractionDigits: v < 0.01 ? 6 : 4,
-  })}`;
+  return formatUsdCompact(v);
 }
 
 function shortenAddress(address: string): string {
@@ -77,66 +70,102 @@ function shortenAddress(address: string): string {
 }
 
 function networkLabel(network: string): string {
-  return network === "robinhood" ? "Robinhood Chain (4663)" : "Solana";
+  if (network === "robinhood") return "Robinhood Chain (4663)";
+  if (network === "solana-devnet") return "Solana Devnet";
+  return "Solana";
 }
 
 function LaunchCard({ item }: { item: LaunchpadDiscoveryItem }) {
   const profileHref = `/launchpad/tokens/${item.network}/${encodeURIComponent(item.tokenMintAddress)}`;
+  const isDevnet = item.network === "solana-devnet";
+  const tradeHref = isDevnet
+    ? `/trade?ecosystem=solana&network=solana-devnet&token=${encodeURIComponent(item.tokenMintAddress)}`
+    : `/trade?ecosystem=${item.network === "robinhood" ? "robinhood" : "solana"}&token=${encodeURIComponent(item.tokenMintAddress)}`;
 
   return (
-    <Link
-      href={profileHref}
-      className="group flex flex-col justify-between rounded-2xl border border-white/[0.08] bg-[#0c1218]/80 p-4 transition-all hover:border-[#19e6a2]/35 hover:bg-[#101820]/90"
-    >
-      <div>
+    <div className="hafnir-launchpad-card group relative flex flex-col justify-between overflow-hidden rounded-2xl p-5">
+      {/* Subtle top-right emerald aura */}
+      <div
+        aria-hidden="true"
+        className="pointer-events-none absolute -right-10 -top-10 h-28 w-28 rounded-full bg-[#19e6a2]/8 blur-2xl transition-opacity duration-200 group-hover:opacity-100 opacity-50"
+      />
+
+      <div className="relative z-10">
         <div className="flex items-start justify-between gap-3">
-          <div className="flex min-w-0 items-center gap-3">
-            <TokenImage
-              src={item.imageUrl}
-              alt={item.tokenName}
-              size="md"
-            />
+          <Link href={profileHref} className="flex min-w-0 items-center gap-3.5">
+            <div className="shrink-0 rounded-2xl border border-[#19e6a2]/25 bg-[#04080c] p-0.5 shadow-[0_6px_18px_-6px_rgba(25,230,162,0.35)]">
+              <TokenImage
+                src={item.imageUrl}
+                alt={item.tokenName}
+                size="md"
+              />
+            </div>
             <div className="min-w-0">
-              <div className="flex items-center gap-1.5">
-                <p className="truncate text-sm font-semibold text-[#f4f8fa] group-hover:text-[#19e6a2]">
+              <div className="flex items-center gap-2">
+                <p className="hafnir-display truncate text-base font-bold text-[#f4f8fa] transition-colors group-hover:text-[#84fbe0]">
                   {item.tokenName}
                 </p>
-                <span className="shrink-0 rounded bg-white/[0.06] px-1.5 py-0.5 font-mono text-[10px] text-[#b4c6d0]">
+                <span className="shrink-0 rounded-md border border-[#19e6a2]/25 bg-[#19e6a2]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#84fbe0]">
                   ${item.tokenSymbol}
                 </span>
               </div>
-              <p className="mt-0.5 font-mono text-[11px] text-[#7a8f9b]">
-                {shortenAddress(item.tokenMintAddress)}
-              </p>
+              <div className="mt-1 flex items-center gap-2 font-mono text-[11px] text-[#7a8f9b]">
+                <span>{shortenAddress(item.tokenMintAddress)}</span>
+                <span className="text-white/20">·</span>
+                <span className="text-[#9eb2be]">
+                  {item.launchMechanism === "bonding_curve"
+                    ? "Bonding Curve"
+                    : "Instant Pool"}
+                </span>
+              </div>
             </div>
-          </div>
+          </Link>
 
           <Badge
-            variant={item.network === "robinhood" ? "emerald" : "silver"}
-            className="shrink-0 text-[10px]"
+            variant={
+              item.network === "robinhood"
+                ? "emerald"
+                : isDevnet
+                  ? "warning"
+                  : "silver"
+            }
+            className="shrink-0 font-mono text-[10px]"
           >
-            {item.network === "robinhood" ? "RH 4663" : "SOL"}
+            {item.network === "robinhood"
+              ? "RH 4663"
+              : isDevnet
+                ? "DEVNET"
+                : "SOL"}
           </Badge>
         </div>
 
-        {item.description && (
-          <p className="mt-3 line-clamp-2 text-xs leading-relaxed text-[#92a6b3]">
+        {item.description ? (
+          <p className="mt-3.5 line-clamp-2 text-xs leading-relaxed text-[#95aab7]">
             {item.description}
+          </p>
+        ) : (
+          <p className="mt-3.5 text-xs italic text-[#5e727e]">
+            Immutable HAFNIR-deployed token contract.
           </p>
         )}
       </div>
 
-      <div className="mt-4 space-y-2.5 border-t border-white/[0.06] pt-3">
-        <div className="grid grid-cols-3 gap-2 text-[11px]">
-          <div>
-            <p className="text-[#728794]">Price</p>
-            <p className="font-mono font-medium text-[#e4edf2]">
+      <div className="relative z-10 mt-4 space-y-3">
+        {/* Recessed 3-Column Metrics Strip */}
+        <div className="hafnir-launchpad-well grid grid-cols-3 divide-x divide-white/[0.06] rounded-xl">
+          <div className="px-3 py-2.5">
+            <p className="font-mono text-[9px] uppercase tracking-wider text-[#6f8592]">
+              Price
+            </p>
+            <p className="mt-0.5 font-mono text-xs font-semibold text-[#f4f8fa] tabular-nums">
               {item.priceUsd !== null ? formatUsd(item.priceUsd) : "Pending"}
             </p>
           </div>
-          <div>
-            <p className="text-[#728794]">Liquidity</p>
-            <p className="font-mono font-medium text-[#e4edf2]">
+          <div className="px-3 py-2.5">
+            <p className="font-mono text-[9px] uppercase tracking-wider text-[#6f8592]">
+              Liquidity
+            </p>
+            <p className="mt-0.5 font-mono text-xs font-semibold text-[#f4f8fa] tabular-nums">
               {item.liquidityUsd !== null
                 ? formatUsd(item.liquidityUsd)
                 : item.initialLiquidity
@@ -144,9 +173,11 @@ function LaunchCard({ item }: { item: LaunchpadDiscoveryItem }) {
                   : "Pending"}
             </p>
           </div>
-          <div>
-            <p className="text-[#728794]">MCap</p>
-            <p className="font-mono font-medium text-[#e4edf2]">
+          <div className="px-3 py-2.5">
+            <p className="font-mono text-[9px] uppercase tracking-wider text-[#6f8592]">
+              MCap
+            </p>
+            <p className="mt-0.5 font-mono text-xs font-semibold text-[#f4f8fa] tabular-nums">
               {item.marketCapUsd !== null
                 ? formatUsd(item.marketCapUsd)
                 : "Pending"}
@@ -154,18 +185,29 @@ function LaunchCard({ item }: { item: LaunchpadDiscoveryItem }) {
           </div>
         </div>
 
-        <div className="flex items-center justify-between text-[11px]">
-          <span className="inline-flex items-center gap-1 text-[#19e6a2]">
-            <ShieldCheck className="h-3 w-3" />
-            {item.authoritiesRevoked ? "Fixed Supply" : "Verified"}
+        <div className="flex items-center justify-between gap-2 pt-0.5 text-[11px]">
+          <span className="inline-flex items-center gap-1.5 font-mono text-[#19e6a2]">
+            <ShieldCheck className="h-3.5 w-3.5" />
+            {item.authoritiesRevoked ? "Fixed 1B · Revoked" : "Verified"}
           </span>
-          <span className="inline-flex items-center gap-1 font-medium text-[#8fd3ff] group-hover:translate-x-0.5 transition-transform">
-            View Profile
-            <ArrowUpRight className="h-3 w-3" />
-          </span>
+          <div className="flex items-center gap-2">
+            <Link
+              href={profileHref}
+              className="rounded-lg border border-white/[0.1] bg-white/[0.03] px-2.5 py-1 font-medium text-[#cfdce3] transition-colors hover:border-white/[0.22] hover:text-[#f4f8fa]"
+            >
+              Profile
+            </Link>
+            <Link
+              href={tradeHref}
+              className="inline-flex items-center gap-1 rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/14 px-2.5 py-1 font-semibold text-[#84fbe0] transition-colors hover:bg-[#19e6a2]/22"
+            >
+              Trade
+              <ArrowUpRight className="h-3 w-3" />
+            </Link>
+          </div>
         </div>
       </div>
-    </Link>
+    </div>
   );
 }
 
@@ -258,92 +300,85 @@ export function SolanaLaunchpadClient() {
   }
 
   return (
-    <PageContainer className="space-y-6">
-      {/* Hero Banner */}
-      <GlassPanel
-        padding="lg"
-        className="relative overflow-hidden border-[#19e6a2]/20"
-      >
-        <div className="flex flex-col gap-6 lg:flex-row lg:items-center lg:justify-between">
+    <PageContainer className="space-y-5 pb-24 lg:pb-8">
+      {/* Launchpad Studio Command Header */}
+      <div className="hafnir-launchpad-hero relative overflow-hidden rounded-2xl p-6 sm:p-7">
+        <div className="flex flex-col gap-5 lg:flex-row lg:items-end lg:justify-between">
           <div className="space-y-3">
             <div className="flex flex-wrap items-center gap-2">
               <Badge variant="emerald" dot>
                 HAFNIR Native Launchpad
               </Badge>
-              <Badge variant="silver">Robinhood Chain (4663) · Instant Pool</Badge>
+              <Badge variant="silver">
+                Solana DBC · Robinhood Chain (4663)
+              </Badge>
             </div>
-            <div className="flex items-center gap-3">
-              <HafnirCrystalPrism className="h-9 w-9" />
+            <div className="flex items-start gap-3.5">
+              <HafnirCrystalPrism className="mt-0.5 h-9 w-9 shrink-0" />
               <div>
-                <h1 className="text-2xl font-bold tracking-tight text-[#f4f8fa] sm:text-3xl">
-                  Create &amp; Launch Meme Tokens on HAFNIR
+                <h1 className="hafnir-display text-2xl font-bold tracking-tight text-[#f4f8fa] sm:text-3xl">
+                  Launchpad{" "}
+                  <span className="font-editorial-serif font-normal italic text-[#84fbe0]">
+                    Studio
+                  </span>
                 </h1>
-                <p className="mt-1 text-sm text-[#95aab7]">
-                  First-party immutable fixed-supply ERC-20 deployment, $1.00
-                  transparent creation fee, and instant Uniswap v3 liquidity on
-                  Robinhood Chain.
+                <p className="mt-1 max-w-2xl text-xs leading-relaxed text-[#9eb2be] sm:text-sm">
+                  Immutable fixed-supply 1B bonding curve launches on Solana
+                  (Meteora DBC) and instant Uniswap v3 pools on Robinhood Chain
+                  for a transparent $1.00 creation fee.
                 </p>
               </div>
-            </div>
-
-            <div className="pt-1">
-              <LaunchpadNavBar
-                activeOverride={
-                  activeView === "my_launches" ? "my_launches" : "discover"
-                }
-                onSelectTab={(tab) => setActiveView(tab)}
-              />
             </div>
           </div>
 
           <div className="flex shrink-0 flex-wrap items-center gap-3">
-            <Link href="/create-token">
-              <Button variant="primary" size="lg" className="gap-2">
-                <PlusCircle className="h-4 w-4" />
-                Create Token
-              </Button>
-            </Link>
-            <Link href="/launchpad/my-launches">
-              <Button variant="glass" size="lg" className="gap-2">
-                <Rocket className="h-4 w-4" />
-                My Launches
-              </Button>
-            </Link>
+            <LaunchpadNavBar
+              activeOverride={
+                activeView === "my_launches" ? "my_launches" : "discover"
+              }
+              onSelectTab={(tab) => setActiveView(tab)}
+            />
           </div>
         </div>
-      </GlassPanel>
 
-      {/* KPI Statistics */}
-      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
-        <KpiCard
-          label="HAFNIR Launches"
-          value={
-            discovered ? String(discovered.stats.totalLaunches) : "—"
-          }
-          sublabel="Verified first-party tokens"
-        />
-        <KpiCard
-          label="Robinhood Chain (4663)"
-          value={
-            discovered ? String(discovered.stats.robinhoodLaunches) : "—"
-          }
-          sublabel="Instant Pool (Uniswap v3)"
-        />
-        <KpiCard
-          label="Verified Pool Liquidity"
-          value={
-            discovered?.stats.totalLiquidityUsd !== null &&
-            discovered?.stats.totalLiquidityUsd !== undefined
-              ? formatUsd(discovered.stats.totalLiquidityUsd)
-              : "Unavailable"
-          }
-          sublabel="On-chain + indexed TVL"
-        />
-        <KpiCard
-          label="Creation Fee"
-          value="$1.00"
-          sublabel="Paid in ETH on launch"
-        />
+        {/* Integrated Recessed Telemetry Strip (Replaces 4 repetitive boxes) */}
+        <div className="hafnir-launchpad-well mt-6 grid grid-cols-2 divide-y divide-white/[0.06] rounded-xl sm:grid-cols-4 sm:divide-x sm:divide-y-0">
+          <div className="px-4 py-3">
+            <p className="font-mono text-[10px] uppercase tracking-wider text-[#7c919e]">
+              HAFNIR Launches
+            </p>
+            <p className="mt-1 font-mono text-lg font-semibold text-[#f4f8fa] tabular-nums">
+              {discovered ? String(discovered.stats.totalLaunches) : "—"}
+            </p>
+          </div>
+          <div className="px-4 py-3">
+            <p className="font-mono text-[10px] uppercase tracking-wider text-[#7c919e]">
+              Robinhood (4663)
+            </p>
+            <p className="mt-1 font-mono text-lg font-semibold text-[#f4f8fa] tabular-nums">
+              {discovered ? String(discovered.stats.robinhoodLaunches) : "—"}
+            </p>
+          </div>
+          <div className="px-4 py-3">
+            <p className="font-mono text-[10px] uppercase tracking-wider text-[#7c919e]">
+              Pool Liquidity
+            </p>
+            <p className="mt-1 font-mono text-lg font-semibold text-[#f4f8fa] tabular-nums">
+              {discovered?.stats.totalLiquidityUsd !== null &&
+              discovered?.stats.totalLiquidityUsd !== undefined
+                ? formatUsd(discovered.stats.totalLiquidityUsd)
+                : "Unavailable"}
+            </p>
+          </div>
+          <div className="px-4 py-3">
+            <p className="font-mono text-[10px] uppercase tracking-wider text-[#7c919e]">
+              Creation Fee
+            </p>
+            <p className="mt-1 font-mono text-lg font-semibold text-[#19e6a2] tabular-nums">
+              $1.00
+            </p>
+          </div>
+        </div>
       </div>
 
       {activeView === "my_launches" ? (
@@ -353,88 +388,73 @@ export function SolanaLaunchpadClient() {
           }}
         />
       ) : (
-        <div className="space-y-6">
-          {/* Search & Filter Bar */}
-          <GlassPanel padding="md">
-            <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-              <div className="relative flex-1">
-                <Search className="pointer-events-none absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-[#728794]" />
-                <Input
-                  value={searchQuery}
-                  onChange={(e) => setSearchQuery(e.target.value)}
-                  placeholder="Search HAFNIR tokens by name, symbol, or contract address..."
-                  className="pl-9"
-                />
-              </div>
-
-              <div className="flex flex-wrap items-center gap-2">
-                {(["all", "robinhood", "solana"] as const).map((net) => (
-                  <button
-                    key={net}
-                    type="button"
-                    onClick={() => setNetworkFilter(net)}
-                    className={`rounded-lg px-3 py-1.5 text-xs font-medium transition-colors ${
-                      networkFilter === net
-                        ? "border border-[#19e6a2]/40 bg-[#19e6a2]/15 text-[#19e6a2]"
-                        : "border border-white/[0.08] bg-white/[0.02] text-[#9eb1bd] hover:text-[#f4f8fa]"
-                    }`}
-                  >
-                    {net === "all"
-                      ? "All Networks"
-                      : net === "robinhood"
-                        ? "Robinhood (4663)"
-                        : "Solana"}
-                  </button>
-                ))}
-
-                <select
-                  aria-label="Category filter"
-                  value={categoryFilter}
-                  onChange={(e) => setCategoryFilter(e.target.value)}
-                  className="rounded-lg border border-white/[0.1] bg-[#0d141b] px-2.5 py-1.5 text-xs text-[#d6e2e9]"
-                >
-                  <option value="all">All Categories</option>
-                  {TOKEN_CATEGORIES.map((c) => (
-                    <option key={c.id} value={c.id}>
-                      {c.label}
-                    </option>
-                  ))}
-                </select>
-
-                <select
-                  aria-label="Sort launches"
-                  value={sortBy}
-                  onChange={(e) =>
-                    setSortBy(
-                      e.target.value as
-                        | "newest"
-                        | "trending"
-                        | "liquidity"
-                        | "market_cap",
-                    )
-                  }
-                  className="rounded-lg border border-white/[0.1] bg-[#0d141b] px-2.5 py-1.5 text-xs text-[#d6e2e9]"
-                >
-                  <option value="newest">Recently Launched</option>
-                  <option value="trending">Trending</option>
-                  <option value="liquidity">Highest Liquidity</option>
-                  <option value="market_cap">Market Cap</option>
-                </select>
-              </div>
+        <div className="space-y-5">
+          {/* Clean Inline Search & Filter Toolbar */}
+          <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
+            <div className="flex-1">
+              <Input
+                value={searchQuery}
+                onChange={(e) => setSearchQuery(e.target.value)}
+                leftAddon={<Search className="h-4 w-4" />}
+                placeholder="Search HAFNIR tokens by name, symbol, or contract address..."
+              />
             </div>
-          </GlassPanel>
+
+            <div className="flex flex-wrap items-center gap-2">
+              <SegmentedControl
+                ariaLabel="Filter by network"
+                value={networkFilter}
+                onChange={setNetworkFilter}
+                options={[
+                  { value: "all", label: "All" },
+                  { value: "robinhood", label: "Robinhood" },
+                  { value: "solana", label: "Solana" },
+                ]}
+              />
+
+              <select
+                aria-label="Category filter"
+                value={categoryFilter}
+                onChange={(e) => setCategoryFilter(e.target.value)}
+                className="hafnir-select h-9 rounded-xl px-3 text-xs"
+              >
+                <option value="all">All Categories</option>
+                {TOKEN_CATEGORIES.map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.label}
+                  </option>
+                ))}
+              </select>
+
+              <select
+                aria-label="Sort launches"
+                value={sortBy}
+                onChange={(e) =>
+                  setSortBy(
+                    e.target.value as
+                      | "newest"
+                      | "trending"
+                      | "liquidity"
+                      | "market_cap",
+                  )
+                }
+                className="hafnir-select h-9 rounded-xl px-3 text-xs"
+              >
+                <option value="newest">Recently Launched</option>
+                <option value="trending">Trending</option>
+                <option value="liquidity">Highest Liquidity</option>
+                <option value="market_cap">Market Cap</option>
+              </select>
+            </div>
+          </div>
 
           {/* Loading / Empty / Discovery Sections */}
           {isLoading ? (
-            <GlassPanel
-              padding="lg"
-              className="flex items-center justify-center gap-2 py-12 text-sm text-[#96aab6]"
-            >
-              <Loader2 className="h-4 w-4 animate-spin text-[#19e6a2]" />
-              <span>Loading HAFNIR first-party launches...</span>
-            </GlassPanel>
+            <div className="hafnir-launchpad-panel rounded-2xl p-5">
+              <SkeletonTableRows rows={4} />
+            </div>
           ) : items.length === 0 ? (
-            <GlassPanel padding="lg" className="py-12 text-center">
+            <div className="hafnir-launchpad-panel rounded-2xl px-6 py-12 text-center">
               <div className="mx-auto flex max-w-md flex-col items-center gap-3">
                 <div className="flex h-12 w-12 items-center justify-center rounded-2xl border border-[#19e6a2]/30 bg-[#19e6a2]/10 text-[#19e6a2]">
                   <Rocket className="h-5 w-5" />
@@ -454,7 +474,7 @@ export function SolanaLaunchpadClient() {
                   </Button>
                 </Link>
               </div>
-            </GlassPanel>
+            </div>
           ) : (
             <div className="space-y-6">
               {/* Featured Launches */}
@@ -518,7 +538,7 @@ export function SolanaLaunchpadClient() {
           )}
 
           {/* Fixed Multi-Chain Token Inspector (Robinhood 4663 & Solana) */}
-          <GlassPanel padding="lg" className="space-y-4">
+          <div className="hafnir-launchpad-panel space-y-4 rounded-2xl p-6">
             <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
               <div>
                 <h2 className="text-sm font-semibold text-[#f4f8fa]">
@@ -566,7 +586,7 @@ export function SolanaLaunchpadClient() {
             )}
 
             {inspectData && !loadingInspect && (
-              <div className="space-y-3 rounded-xl border border-white/[0.08] bg-black/25 p-4">
+              <div className="hafnir-launchpad-well space-y-3 rounded-xl p-4">
                 <div className="flex flex-wrap items-center justify-between gap-2">
                   <div>
                     <p className="text-xs font-semibold text-[#f4f8fa]">
@@ -593,7 +613,7 @@ export function SolanaLaunchpadClient() {
                 )}
               </div>
             )}
-          </GlassPanel>
+          </div>
         </div>
       )}
     </PageContainer>

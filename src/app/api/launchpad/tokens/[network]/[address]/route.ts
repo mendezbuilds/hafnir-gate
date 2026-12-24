@@ -4,7 +4,7 @@ import { z } from "zod";
 import { getPublicLaunchTokenProfile } from "@/lib/services/launchpad";
 
 const paramsSchema = z.object({
-  network: z.enum(["robinhood", "solana"]),
+  network: z.enum(["robinhood", "solana", "solana-devnet"]),
   address: z.string().trim().min(3).max(128),
 });
 
@@ -34,5 +34,9 @@ export async function GET(
     );
   }
 
-  return NextResponse.json(profile);
+  return NextResponse.json(profile, {
+    headers: {
+      "Cache-Control": "public, s-maxage=10, stale-while-revalidate=20",
+    },
+  });
 }

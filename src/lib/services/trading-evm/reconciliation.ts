@@ -9,6 +9,7 @@ import {
   recordIdempotentPlatformActivity,
 } from "@/lib/services/activity";
 import { getDb } from "@/lib/db";
+import { processConfirmedTradeEffects } from "@/lib/services/unified-activity";
 import {
   evmTradeExecution,
   platformActivity,
@@ -726,7 +727,23 @@ export async function confirmAndReconcileEvmTrade(
     };
   }
 
-  return { ok: true, data: serializeEvmTradeRecord(updatedRows[0]!) };
+  const confirmed = updatedRows[0]!;
+  try {
+    await processConfirmedTradeEffects({
+      chainFamily: "evm",
+      executionId: confirmed.id,
+      userId: confirmed.userId,
+      network: "robinhood",
+      tokenAddress: confirmed.tokenAddress,
+      productCategory: confirmed.productCategory,
+      tradeUsdAmount: confirmed.tradeUsdAmount,
+      confirmedAt: confirmed.confirmedAt ?? new Date(),
+    });
+  } catch (err) {
+    console.warn("[HAFNIR UnifiedActivity] Non-fatal EVM post-trade hook error:", err);
+  }
+
+  return { ok: true, data: serializeEvmTradeRecord(confirmed) };
 }
 
 /**

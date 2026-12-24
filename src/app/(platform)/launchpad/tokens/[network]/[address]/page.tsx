@@ -5,7 +5,11 @@ export default async function LaunchpadTokenProfilePage(props: {
   params: Promise<{ network: string; address: string }>;
 }) {
   const { network, address } = await props.params;
-  if (network !== "robinhood" && network !== "solana") {
+  if (
+    network !== "robinhood" &&
+    network !== "solana" &&
+    network !== "solana-devnet"
+  ) {
     notFound();
   }
 

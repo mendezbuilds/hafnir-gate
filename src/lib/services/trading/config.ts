@@ -3,8 +3,10 @@ import {
   findAssociatedTokenAddress,
   SPL_TOKEN_PROGRAM_ID,
 } from "@/lib/services/launchpad/solana-instructions";
+import { HAFNIR_DBC_DEVNET_FEE_CLAIMER } from "@/lib/services/launchpad/meteora-dbc-config";
 import {
   HAFNIR_TRENCHES_FEE_BPS,
+  type SolanaTradingNetwork,
   type TradingFeatureStatus,
   WSOL_MINT,
 } from "./types";
@@ -12,14 +14,31 @@ import {
 const SYSTEM_PROGRAM_ID = "11111111111111111111111111111111";
 
 /**
- * Explicit feature flag for executable Solana Jupiter trading.
- * Disabled by default for safety.
+ * Explicit feature flag for executable Solana trading.
+ * Mainnet ("solana") is disabled by default for safety.
+ * Devnet ("solana-devnet") is enabled unless explicitly set to "false".
  */
-export function isSolanaTradingEnabled(): boolean {
+export function isSolanaTradingEnabled(
+  network: SolanaTradingNetwork = "solana",
+): boolean {
+  if (network === "solana-devnet") {
+    return (
+      process.env.SOLANA_DEVNET_TRADING_ENABLED?.trim().toLowerCase() !==
+      "false"
+    );
+  }
   return process.env.SOLANA_TRADING_ENABLED?.trim().toLowerCase() === "true";
 }
 
-export function getSolanaTradingRpcUrl(): string {
+export function getSolanaTradingRpcUrl(
+  network: SolanaTradingNetwork = "solana",
+): string {
+  if (network === "solana-devnet") {
+    return (
+      process.env.SOLANA_DEVNET_RPC_URL?.trim() ||
+      "https://api.devnet.solana.com"
+    );
+  }
   return (
     process.env.SOLANA_RPC_URL?.trim() || "https://api.mainnet-beta.solana.com"
   );
@@ -54,16 +73,24 @@ export interface ResolvedHafnirFeeConfig {
  */
 export async function resolveHafnirFeeConfig(
   expectedFeeMint?: string,
+  network: SolanaTradingNetwork = "solana",
 ): Promise<
   | { ok: true; data: ResolvedHafnirFeeConfig }
   | { ok: false; error: string }
 > {
-  const rawRecipient = process.env.HAFNIR_SOLANA_FEE_RECIPIENT?.trim();
+  const rawRecipient =
+    network === "solana-devnet"
+      ? process.env.HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT?.trim() ||
+        process.env.HAFNIR_DBC_DEVNET_FEE_CLAIMER?.trim() ||
+        HAFNIR_DBC_DEVNET_FEE_CLAIMER
+      : process.env.HAFNIR_SOLANA_FEE_RECIPIENT?.trim();
   if (!rawRecipient) {
     return {
       ok: false,
       error:
-        "HAFNIR_SOLANA_FEE_RECIPIENT is not configured. Platform fee collection cannot be guaranteed.",
+        network === "solana-devnet"
+          ? "HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT is not configured."
+          : "HAFNIR_SOLANA_FEE_RECIPIENT is not configured. Platform fee collection cannot be guaranteed.",
     };
   }
 

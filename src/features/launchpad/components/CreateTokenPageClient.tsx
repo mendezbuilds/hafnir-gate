@@ -19,8 +19,8 @@ export function CreateTokenPageClient() {
   return (
     <PageContainer>
       <PageHeader
-        title="Create Token"
-        description="Launch an immutable fixed-supply meme token on Robinhood Chain (4663) or Solana"
+        title="Launch Studio"
+        description="Deploy an immutable fixed-supply 1B token on Solana (Meteora DBC) or Robinhood Chain (4663) for $1.00."
         actions={
           <div className="flex flex-wrap items-center gap-2">
             <Badge variant="emerald" dot>

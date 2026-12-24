@@ -9,6 +9,8 @@ import {
 } from "@/lib/db/schema";
 import { robinhoodRpcAdapter } from "@/lib/market-engine";
 import { getMarketDataSnapshot } from "@/lib/services/market-data";
+import { cachedMarketQuery } from "@/lib/services/market-query-cache";
+import { getDevnetDbcPoolSnapshot } from "./devnet-dbc-terminal";
 
 export interface LaunchpadDiscoveryItem {
   launchId: string;
@@ -79,9 +81,14 @@ export async function listFirstPartyLaunchpadTokens(
     totalLiquidityUsd: number | null;
   };
 }> {
-  const db = getDb();
   const page = Math.max(1, params.page ?? 1);
   const limit = Math.min(50, Math.max(1, params.limit ?? 24));
+  const search = params.search?.trim();
+  const cacheKey = `launchpad_discover:${params.network ?? "all"}:${params.category ?? "all"}:${search?.toLowerCase() ?? ""}:${params.sort ?? "newest"}:${page}:${limit}`;
+  const ttlMs = search ? 5_000 : 15_000;
+
+  return cachedMarketQuery(cacheKey, ttlMs, async () => {
+  const db = getDb();
   const offset = (page - 1) * limit;
 
   const conditions = [
@@ -99,7 +106,6 @@ export async function listFirstPartyLaunchpadTokens(
     conditions.push(eq(nativeTokenLaunch.category, params.category));
   }
 
-  const search = params.search?.trim();
   if (search) {
     const pattern = `%${search}%`;
     conditions.push(
@@ -124,7 +130,7 @@ export async function listFirstPartyLaunchpadTokens(
               sql`COALESCE(${nativeTokenLaunch.confirmedAt}, ${nativeTokenLaunch.createdAt})`,
             );
 
-  const [rows, countRows, statsRows] = await Promise.all([
+  const [rows, statsRows] = await Promise.all([
     db
       .select({
         launch: nativeTokenLaunch,
@@ -136,11 +142,6 @@ export async function listFirstPartyLaunchpadTokens(
       .orderBy(orderBy, desc(nativeTokenLaunch.createdAt))
       .limit(limit)
       .offset(offset),
-    db
-      .select({ count: sql<number>`count(*)::int` })
-      .from(nativeTokenLaunch)
-      .leftJoin(marketAsset, eq(nativeTokenLaunch.assetId, marketAsset.id))
-      .where(whereClause),
     db
       .select({
         totalLaunches: sql<number>`count(*)::int`,
@@ -157,6 +158,15 @@ export async function listFirstPartyLaunchpadTokens(
         ),
       ),
   ]);
+
+  const needCount = page > 1 || rows.length === limit;
+  const countRows = needCount
+    ? await db
+        .select({ count: sql<number>`count(*)::int` })
+        .from(nativeTokenLaunch)
+        .leftJoin(marketAsset, eq(nativeTokenLaunch.assetId, marketAsset.id))
+        .where(whereClause)
+    : [];
 
   const items: LaunchpadDiscoveryItem[] = rows.map(({ launch, asset }) => ({
     launchId: launch.id,
@@ -202,7 +212,7 @@ export async function listFirstPartyLaunchpadTokens(
 
   return {
     items,
-    total: Number(countRows[0]?.count ?? 0),
+    total: needCount ? Number(countRows[0]?.count ?? 0) : rows.length,
     stats: {
       totalLaunches: Number(statsRow?.totalLaunches ?? 0),
       robinhoodLaunches: Number(statsRow?.robinhoodLaunches ?? 0),
@@ -213,6 +223,7 @@ export async function listFirstPartyLaunchpadTokens(
           : null,
     },
   };
+  });
 }
 
 export interface PublicTokenProfileData {
@@ -287,7 +298,7 @@ export interface PublicTokenProfileData {
 }
 
 export async function getPublicLaunchTokenProfile(
-  network: "robinhood" | "solana",
+  network: "robinhood" | "solana" | "solana-devnet",
   address: string,
 ): Promise<PublicTokenProfileData | null> {
   const db = getDb();
@@ -382,6 +393,23 @@ export async function getPublicLaunchTokenProfile(
     }
   }
 
+  if (network === "solana-devnet") {
+    try {
+      const devnetSnap = await getDevnetDbcPoolSnapshot({
+        mintAddress: launch.tokenMintAddress,
+        poolAddress: launch.poolAddress ?? null,
+      });
+      if (devnetSnap) {
+        if (devnetSnap.priceUsd !== null) livePriceUsd = devnetSnap.priceUsd;
+        if (devnetSnap.liquidityUsd !== null) liveLiquidityUsd = devnetSnap.liquidityUsd;
+        if (devnetSnap.marketCapUsd !== null) liveMarketCapUsd = devnetSnap.marketCapUsd;
+        tokenBalanceFormatted = devnetSnap.baseReserveFormatted;
+      }
+    } catch {
+      // Non-fatal: fall back to persisted launch record
+    }
+  }
+
   let parsedIndicators: Array<{
     code: string;
     severity: string;
@@ -417,9 +445,11 @@ export async function getPublicLaunchTokenProfile(
   }
 
   const publicTradingEnabled =
-    network === "robinhood"
-      ? process.env.ROBINHOOD_TRADING_ENABLED?.trim().toLowerCase() === "true"
-      : process.env.SOLANA_TRADING_ENABLED?.trim().toLowerCase() === "true";
+    network === "solana-devnet"
+      ? true
+      : network === "robinhood"
+        ? process.env.ROBINHOOD_TRADING_ENABLED?.trim().toLowerCase() === "true"
+        : process.env.SOLANA_TRADING_ENABLED?.trim().toLowerCase() === "true";
 
   return {
     launch: {

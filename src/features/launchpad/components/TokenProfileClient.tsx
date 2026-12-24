@@ -15,21 +15,19 @@ import {
 import Link from "next/link";
 import { TokenImage } from "@/components/brand/TokenImage";
 import { PageContainer } from "@/components/layout/PageContainer";
-import { Badge, GlassPanel, KpiCard } from "@/components/ui";
+import { Badge, KpiCard } from "@/components/ui";
 import { OhlcCandlestickChart } from "@/features/markets/components/OhlcCandlestickChart";
+import {
+  getExplorerAddressUrl,
+  getExplorerTokenUrl,
+  getExplorerTxUrl,
+} from "@/lib/explorer";
+import { formatUsdCompact, formatUsdPrice } from "@/lib/format-metrics";
 import type { PublicTokenProfileData } from "@/lib/services/launchpad/discovery";
 import { LaunchpadNavBar } from "./LaunchpadNavBar";
 
 function formatUsd(v: number | null): string {
-  if (v === null || !Number.isFinite(v)) return "Unavailable";
-  if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
-  if (v >= 1_000) {
-    return `$${v.toLocaleString("en-US", { maximumFractionDigits: 2 })}`;
-  }
-  return `$${v.toLocaleString("en-US", {
-    minimumFractionDigits: v < 1 ? 4 : 2,
-    maximumFractionDigits: v < 0.01 ? 6 : 4,
-  })}`;
+  return formatUsdCompact(v);
 }
 
 function shortenAddress(address: string): string {
@@ -38,24 +36,22 @@ function shortenAddress(address: string): string {
 }
 
 function explorerAddressUrl(network: string, address: string): string {
-  if (network === "robinhood") {
-    return `https://robinhoodchain.blockscout.com/address/${address}`;
-  }
-  return `https://explorer.solana.com/address/${address}`;
+  return getExplorerAddressUrl(network, address);
+}
+
+function explorerTokenUrl(network: string, address: string): string {
+  return getExplorerTokenUrl(network, address);
 }
 
 function explorerTxUrl(network: string, txHash: string): string {
-  if (network === "robinhood") {
-    return `https://robinhoodchain.blockscout.com/tx/${txHash}`;
-  }
-  return `https://explorer.solana.com/tx/${txHash}`;
+  return getExplorerTxUrl(network, txHash);
 }
 
 export function TokenProfileClient({
   network,
   address,
 }: {
-  network: "robinhood" | "solana";
+  network: "robinhood" | "solana" | "solana-devnet";
   address: string;
 }) {
   const { data, isLoading, error } = useQuery<PublicTokenProfileData>({
@@ -76,13 +72,10 @@ export function TokenProfileClient({
   if (isLoading) {
     return (
       <PageContainer>
-        <GlassPanel
-          padding="lg"
-          className="flex items-center justify-center gap-2 py-16 text-sm text-[#96aab6]"
-        >
+        <div className="hafnir-launchpad-panel flex items-center justify-center gap-2 rounded-2xl px-6 py-16 text-sm text-[#96aab6]">
           <Loader2 className="h-4 w-4 animate-spin text-[#19e6a2]" />
           <span>Loading token profile...</span>
-        </GlassPanel>
+        </div>
       </PageContainer>
     );
   }
@@ -91,7 +84,7 @@ export function TokenProfileClient({
     return (
       <PageContainer className="space-y-4">
         <LaunchpadNavBar />
-        <GlassPanel padding="lg" className="space-y-3 py-12 text-center">
+        <div className="hafnir-launchpad-panel space-y-3 rounded-2xl px-6 py-12 text-center">
           <p className="text-base font-semibold text-[#f4f8fa]">
             HAFNIR Token Profile Not Found
           </p>
@@ -107,7 +100,7 @@ export function TokenProfileClient({
             <ArrowLeft className="h-3.5 w-3.5" />
             Back to Launchpad Discover
           </Link>
-        </GlassPanel>
+        </div>
       </PageContainer>
     );
   }
@@ -169,7 +162,7 @@ export function TokenProfileClient({
       </div>
 
       {/* Token Header */}
-      <GlassPanel padding="lg">
+      <div className="hafnir-launchpad-hero rounded-2xl p-6">
         <div className="flex flex-col gap-5 lg:flex-row lg:items-start lg:justify-between">
           <div className="flex items-start gap-4">
             <TokenImage
@@ -179,14 +172,18 @@ export function TokenProfileClient({
             />
             <div className="space-y-2">
               <div className="flex flex-wrap items-center gap-2">
-                <h1 className="text-2xl font-bold text-[#f4f8fa]">
+                <h1 className="hafnir-display text-2xl font-bold text-[#f4f8fa]">
                   {launch.tokenName}
                 </h1>
                 <span className="rounded-lg bg-white/[0.08] px-2 py-0.5 font-mono text-xs font-semibold text-[#19e6a2]">
                   ${launch.tokenSymbol}
                 </span>
-                <Badge variant={network === "robinhood" ? "emerald" : "silver"}>
-                  {network === "robinhood" ? "Robinhood Chain (4663)" : "Solana"}
+                <Badge variant={network === "robinhood" ? "emerald" : network === "solana-devnet" ? "warning" : "silver"}>
+                  {network === "robinhood"
+                    ? "Robinhood Chain (4663)"
+                    : network === "solana-devnet"
+                      ? "Solana Devnet"
+                      : "Solana"}
                 </Badge>
                 <Badge variant="neutral">{launch.category}</Badge>
               </div>
@@ -199,7 +196,7 @@ export function TokenProfileClient({
 
               <div className="flex flex-wrap items-center gap-3 pt-1 text-xs text-[#8fa3ae]">
                 <a
-                  href={explorerAddressUrl(network, launch.tokenMintAddress)}
+                  href={explorerTokenUrl(network, launch.tokenMintAddress)}
                   target="_blank"
                   rel="noreferrer"
                   className="inline-flex items-center gap-1 font-mono text-[#d7e2e8] hover:text-[#19e6a2]"
@@ -270,7 +267,7 @@ export function TokenProfileClient({
             )}
           </div>
         </div>
-      </GlassPanel>
+      </div>
 
       {/* Market KPI Strip */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
@@ -278,7 +275,7 @@ export function TokenProfileClient({
           label="Price"
           value={
             market.priceUsd !== null
-              ? formatUsd(market.priceUsd)
+              ? formatUsdPrice(market.priceUsd)
               : market.priceEth !== null
                 ? `${market.priceEth.toExponential(3)} ETH`
                 : "Unavailable"
@@ -320,7 +317,7 @@ export function TokenProfileClient({
       <div className="grid gap-6 lg:grid-cols-3">
         <div className="space-y-6 lg:col-span-2">
           {/* Price Chart */}
-          <GlassPanel padding="lg" className="space-y-3">
+          <div className="hafnir-launchpad-panel space-y-3 rounded-2xl p-6">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-[#f4f8fa]">
                 Price Chart
@@ -331,7 +328,18 @@ export function TokenProfileClient({
                 </span>
               )}
             </div>
-            {pool.poolAddress ? (
+            {network === "solana-devnet" ? (
+              <div className="hafnir-launchpad-well rounded-xl p-6 text-center text-xs text-[#8fa3ae]">
+                OHLCV candlestick indexing is unavailable on Solana Devnet. Use the{" "}
+                <Link
+                  href={`/trade?ecosystem=solana&network=solana-devnet&token=${encodeURIComponent(launch.tokenMintAddress)}`}
+                  className="text-[#19e6a2] underline"
+                >
+                  Devnet Trading Terminal
+                </Link>{" "}
+                to view live bonding curve reserves and execute Devnet swaps.
+              </div>
+            ) : pool.poolAddress ? (
               <OhlcCandlestickChart
                 kind="spot"
                 networkOrVenue={network}
@@ -339,14 +347,14 @@ export function TokenProfileClient({
                 label={launch.tokenSymbol}
               />
             ) : (
-              <div className="rounded-xl border border-white/[0.06] bg-black/25 p-8 text-center text-xs text-[#8fa3ae]">
+              <div className="hafnir-launchpad-well rounded-xl p-8 text-center text-xs text-[#8fa3ae]">
                 Pool address unavailable for chart rendering.
               </div>
             )}
-          </GlassPanel>
+          </div>
 
           {/* Recent Launch Transactions */}
-          <GlassPanel padding="lg" className="space-y-4">
+          <div className="hafnir-launchpad-panel space-y-4 rounded-2xl p-6">
             <h2 className="text-sm font-semibold text-[#f4f8fa]">
               Verified Launch Transactions
             </h2>
@@ -359,7 +367,7 @@ export function TokenProfileClient({
                 {txEvents.map((ev) => (
                   <div
                     key={ev.hash}
-                    className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-white/[0.06] bg-white/[0.02] px-3.5 py-2.5 text-xs"
+                    className="hafnir-launchpad-well flex flex-wrap items-center justify-between gap-2 rounded-xl px-3.5 py-2.5 text-xs"
                   >
                     <div>
                       <p className="font-medium text-[#f4f8fa]">{ev.label}</p>
@@ -378,13 +386,13 @@ export function TokenProfileClient({
                 ))}
               </div>
             )}
-          </GlassPanel>
+          </div>
         </div>
 
         {/* Right Column: Trading Status + Immutable Supply Verification */}
         <div className="space-y-6">
           {/* Buy / Sell Interface (Disabled until public trading activation) */}
-          <GlassPanel padding="lg" className="space-y-3">
+          <div className="hafnir-launchpad-panel space-y-3 rounded-2xl p-6">
             <div className="flex items-center justify-between">
               <h2 className="text-sm font-semibold text-[#f4f8fa]">
                 Trade {launch.tokenSymbol}
@@ -395,7 +403,7 @@ export function TokenProfileClient({
             </div>
             {market.publicTradingEnabled ? (
               <Link
-                href={`/trade?network=${network}&token=${encodeURIComponent(launch.tokenMintAddress)}`}
+                href={`/trade?ecosystem=${network === "robinhood" ? "robinhood" : "solana"}&network=${network}&token=${encodeURIComponent(launch.tokenMintAddress)}`}
                 className="block rounded-xl border border-[#19e6a2]/40 bg-[#19e6a2]/15 px-4 py-2.5 text-center text-xs font-semibold text-[#19e6a2]"
               >
                 Open in Trading Terminal
@@ -413,10 +421,10 @@ export function TokenProfileClient({
                 </p>
               </div>
             )}
-          </GlassPanel>
+          </div>
 
           {/* Immutable Supply Verification */}
-          <GlassPanel padding="lg" className="space-y-3">
+          <div className="hafnir-launchpad-panel space-y-3 rounded-2xl p-6">
             <div className="flex items-center gap-2">
               <ShieldCheck className="h-4 w-4 text-[#19e6a2]" />
               <h2 className="text-sm font-semibold text-[#f4f8fa]">
@@ -425,21 +433,21 @@ export function TokenProfileClient({
             </div>
 
             <div className="space-y-2 text-xs">
-              <div className="flex items-center justify-between rounded-lg bg-white/[0.02] px-3 py-2">
+              <div className="hafnir-launchpad-well flex items-center justify-between rounded-lg px-3 py-2">
                 <span className="text-[#8fa3ae]">Supply Guarantee</span>
                 <span className="inline-flex items-center gap-1 font-medium text-[#19e6a2]">
                   <CheckCircle2 className="h-3.5 w-3.5" />
                   {launch.authoritiesRevoked ? "Immutable Fixed Supply" : "Standard"}
                 </span>
               </div>
-              <div className="flex items-center justify-between rounded-lg bg-white/[0.02] px-3 py-2">
+              <div className="hafnir-launchpad-well flex items-center justify-between rounded-lg px-3 py-2">
                 <span className="text-[#8fa3ae]">Total Supply</span>
                 <span className="font-mono text-[#e4edf2]">
                   {Number(launch.initialSupply).toLocaleString("en-US")} (
                   {launch.decimals} dec)
                 </span>
               </div>
-              <div className="flex items-center justify-between rounded-lg bg-white/[0.02] px-3 py-2">
+              <div className="hafnir-launchpad-well flex items-center justify-between rounded-lg px-3 py-2">
                 <span className="text-[#8fa3ae]">Initial Liquidity</span>
                 <span className="font-mono text-[#e4edf2]">
                   {launch.initialLiquidity
@@ -448,7 +456,7 @@ export function TokenProfileClient({
                 </span>
               </div>
               {launch.initialBuyAmount && Number(launch.initialBuyAmount) > 0 && (
-                <div className="flex items-center justify-between rounded-lg bg-white/[0.02] px-3 py-2">
+                <div className="hafnir-launchpad-well flex items-center justify-between rounded-lg px-3 py-2">
                   <span className="text-[#8fa3ae]">Creator Initial Buy</span>
                   <span className="font-mono text-[#e4edf2]">
                     {launch.initialBuyAmount} {launch.quoteSymbol ?? "ETH"}
@@ -456,7 +464,7 @@ export function TokenProfileClient({
                 </div>
               )}
               {verification && (
-                <div className="flex items-center justify-between rounded-lg bg-white/[0.02] px-3 py-2">
+                <div className="hafnir-launchpad-well flex items-center justify-between rounded-lg px-3 py-2">
                   <span className="text-[#8fa3ae]">Pool Verification</span>
                   <Badge
                     variant={
@@ -470,7 +478,7 @@ export function TokenProfileClient({
                 </div>
               )}
             </div>
-          </GlassPanel>
+          </div>
         </div>
       </div>
     </PageContainer>
