@@ -26,6 +26,7 @@ const SECTION_SUBTITLES: Record<string, string> = {
   assets: "Multi-chain spot market discovery",
   trenches: "Solana Trenches token discovery & bonding curves",
   perps: "Perpetual futures — coming soon",
+  arena: "Daily & weekly missions, special quests, campaigns & leaderboards",
   competition: "Verified trading rankings & competitive arena",
   referrals: "Invite traders and track qualifying volume attribution",
   rewards: "Earned rewards, payout requests, and settlement certificates",

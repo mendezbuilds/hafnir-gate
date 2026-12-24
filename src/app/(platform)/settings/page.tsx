@@ -20,6 +20,10 @@ export default async function SettingsPage() {
         email: user.email ?? null,
         emailVerified: user.emailVerified,
         image: user.image ?? null,
+        bio: user.bio ?? null,
+        websiteUrl: user.websiteUrl ?? null,
+        xHandle: user.xHandle ?? null,
+        isPublicProfile: user.isPublicProfile ?? false,
       }}
       initialWallets={wallets.map((w) => ({
         id: w.id,

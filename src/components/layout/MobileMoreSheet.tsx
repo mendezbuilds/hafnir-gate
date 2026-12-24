@@ -17,6 +17,7 @@ import {
   Rocket,
   Search,
   Settings,
+  Swords,
   TrendingUp,
   Trophy,
   UserCircle2,
@@ -41,6 +42,7 @@ const SHEET_ICONS: Record<NavSectionId, typeof LayoutDashboard> = {
   assets: Coins,
   trenches: Flame,
   perps: TrendingUp,
+  arena: Swords,
   competition: Trophy,
   referrals: Users,
   rewards: Gift,
@@ -61,8 +63,8 @@ interface MobileMoreSheetProps {
 }
 
 /**
- * Bottom-up mobile navigation sheet with circular HAFNIR icon treatments
- * and wallet connection controls.
+ * Bottom-up HAFNIR navigation sheet for mobile viewports with circular icon tiles,
+ * quick market search, and wallet status summary.
  */
 export function MobileMoreSheet({
   open,
@@ -72,8 +74,7 @@ export function MobileMoreSheet({
   const pathname = usePathname();
   const router = useRouter();
   const { openWalletModal } = useWalletModal();
-  const [searchQuery, setSearchQuery] = useState("");
-  const primaryWallet = wallets[0];
+  const [searchValue, setSearchValue] = useState("");
 
   useEffect(() => {
     if (!open) return;
@@ -86,6 +87,19 @@ export function MobileMoreSheet({
 
   if (!open) return null;
 
+  const primaryWallet = wallets[0];
+
+  function handleSearch(e: React.FormEvent) {
+    e.preventDefault();
+    const q = searchValue.trim();
+    onClose();
+    if (q) {
+      router.push(`/assets?q=${encodeURIComponent(q)}`);
+    } else {
+      router.push("/assets");
+    }
+  }
+
   return (
     <div
       className="fixed inset-0 z-50 flex items-end justify-center lg:hidden"
@@ -93,58 +107,49 @@ export function MobileMoreSheet({
       aria-modal="true"
       aria-label="HAFNIR navigation menu"
     >
-      {/* Backdrop */}
       <div
-        className="fixed inset-0 bg-[#020406]/80 backdrop-blur-sm transition-opacity duration-200"
+        className="hafnir-glass-overlay fixed inset-0"
         onClick={onClose}
-        aria-hidden="true"
       />
 
-      {/* Bottom-up Sheet */}
-      <div className="hafnir-glass-elevated relative z-10 w-full max-w-lg rounded-t-3xl border-t border-[#19e6a2]/35 px-4 pb-[max(1.25rem,env(safe-area-inset-bottom))] pt-3 shadow-[0_-20px_60px_-15px_rgba(0,0,0,0.95),0_-4px_24px_-8px_rgba(25,230,162,0.22)] animate-[hafnir-sheet-up_220ms_cubic-bezier(0.16,1,0.3,1)]">
-        {/* Handle + Header */}
+      <div className="hafnir-glass-elevated relative z-10 w-full max-w-lg rounded-t-3xl border-b-0 px-5 pb-[max(1.5rem,env(safe-area-inset-bottom))] pt-3">
         <div className="mx-auto mb-3 h-1 w-10 rounded-full bg-white/20" />
-        <div className="mb-4 flex items-center justify-between px-1">
+
+        <div className="mb-3 flex items-center justify-between">
           <div>
-            <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#84fbe0]">
-              HAFNIR ECOSYSTEM
+            <p className="font-mono text-[10px] uppercase tracking-widest text-[#84fbe0]">
+              HAFNIR Navigation
             </p>
-            <p className="text-sm font-semibold text-[#f4f8fa]">
+            <h2 className="text-base font-semibold text-[#f4f8fa]">
               All Destinations
-            </p>
+            </h2>
           </div>
           <button
             type="button"
             onClick={onClose}
-            aria-label="Close menu"
-            className="flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.12] bg-white/[0.04] text-[#96aab6] transition-colors hover:text-[#f4f8fa] cursor-pointer"
+            aria-label="Close navigation menu"
+            className="flex h-8 w-8 items-center justify-center rounded-full border border-white/[0.1] bg-white/[0.04] text-[#96aab6] hover:text-[#f4f8fa] cursor-pointer"
           >
             <X className="h-4 w-4" />
           </button>
         </div>
 
-        {/* Quick Search */}
-        <form
-          onSubmit={(e) => {
-            e.preventDefault();
-            const q = searchQuery.trim();
-            onClose();
-            router.push(q ? `/assets?q=${encodeURIComponent(q)}` : "/assets");
-          }}
-          className="mb-3 flex items-center gap-2 rounded-2xl border border-[rgba(132,251,224,0.18)] bg-[#04070a]/85 px-3 py-2 text-xs text-[#96aab6] focus-within:border-[#19e6a2]/55"
-        >
-          <Search className="h-4 w-4 shrink-0 text-[#19e6a2]" />
-          <input
-            type="search"
-            value={searchQuery}
-            onChange={(e) => setSearchQuery(e.target.value)}
-            placeholder="Search tokens, mints, or markets..."
-            aria-label="Mobile market search"
-            className="w-full bg-transparent text-base text-[#f4f8fa] placeholder:text-[#5e727e] focus:outline-none sm:text-xs"
-          />
+        {/* Quick Market Search */}
+        <form onSubmit={handleSearch} className="mb-4 flex items-center gap-2">
+          <div className="relative flex-1">
+            <Search className="pointer-events-none absolute left-3 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-[#6b7f8b]" />
+            <input
+              type="search"
+              value={searchValue}
+              onChange={(e) => setSearchValue(e.target.value)}
+              placeholder="Search tokens, spots, trenches..."
+              aria-label="Mobile market search"
+              className="h-9 w-full rounded-xl border border-white/[0.1] bg-white/[0.04] pl-9 pr-3 text-xs text-[#f4f8fa] placeholder:text-[#6b7f8b] focus:border-[#19e6a2]/45 focus:outline-none"
+            />
+          </div>
           <button
             type="submit"
-            className="shrink-0 rounded-lg border border-[#19e6a2]/35 bg-[#19e6a2]/14 px-2.5 py-1 text-[11px] font-semibold text-[#84fbe0] cursor-pointer"
+            className="h-9 rounded-xl border border-[#19e6a2]/35 bg-[#19e6a2]/15 px-3 text-xs font-medium text-[#84fbe0] hover:bg-[#19e6a2]/25 cursor-pointer"
           >
             Go
           </button>
@@ -224,17 +229,17 @@ export function MobileMoreSheet({
                   <Badge variant="emerald" dot className="font-mono text-[10px]">
                     Connected
                   </Badge>
-                  <p className="mt-0.5 truncate font-mono text-xs font-semibold text-[#f4f8fa]">
+                  <p className="mt-0.5 truncate font-mono text-xs text-[#f4f8fa]">
                     {shortenAddress(primaryWallet.address)}
                   </p>
                 </div>
               ) : (
                 <div className="min-w-0">
-                  <p className="text-xs font-semibold text-[#f4f8fa]">
-                    Non-Custodial Wallet
+                  <p className="text-xs font-medium text-[#f4f8fa]">
+                    No wallet connected
                   </p>
-                  <p className="truncate text-[11px] text-[#96aab6]">
-                    Link EVM or Solana identity
+                  <p className="text-[11px] text-[#96aab6]">
+                    Link Solana or EVM wallet
                   </p>
                 </div>
               )}
@@ -250,7 +255,7 @@ export function MobileMoreSheet({
                 });
               }}
             >
-              {primaryWallet ? "Manage" : "Connect"}
+              {primaryWallet ? "Add Wallet" : "Connect"}
             </Button>
           </div>
         </GlassPanel>

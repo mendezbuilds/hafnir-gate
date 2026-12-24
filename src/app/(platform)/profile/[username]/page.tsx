@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import { notFound } from "next/navigation";
 import { UserProfileClient } from "@/features/profile/components/UserProfileClient";
 import { getServerSession } from "@/lib/auth/session";
@@ -19,5 +20,9 @@ export default async function PublicProfilePage({
     notFound();
   }
 
-  return <UserProfileClient profile={resolved.profile} />;
+  return (
+    <Suspense fallback={null}>
+      <UserProfileClient profile={resolved.profile} />
+    </Suspense>
+  );
 }

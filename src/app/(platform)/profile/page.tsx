@@ -1,3 +1,4 @@
+import { Suspense } from "react";
 import Link from "next/link";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { PageHeader } from "@/components/layout/PageHeader";
@@ -55,5 +56,9 @@ export default async function ProfilePage() {
     );
   }
 
-  return <UserProfileClient profile={resolved.profile} />;
+  return (
+    <Suspense fallback={null}>
+      <UserProfileClient profile={resolved.profile} />
+    </Suspense>
+  );
 }
