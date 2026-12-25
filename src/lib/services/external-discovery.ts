@@ -26,6 +26,7 @@ import {
   recordTokenActivitySnapshot,
   resetBondingActivityCacheForTests,
 } from "@/lib/services/bonding-activity-engine";
+import { syncHafnirDbcGraduationsBatch } from "@/lib/services/launchpad/launch-service";
 import {
   checkDistributedRateLimit,
   resetDistributedRateLimitsForTests,
@@ -2220,6 +2221,7 @@ export async function syncExternalMarketsToCatalog(
       bondingActivityRefreshed,
       multiDexDiscovered,
       graduatedPoolsResolved,
+      hafnirDbcGraduations,
       graduatedRefreshed,
     ] = await Promise.all([
       enrichUngraduatedPumpFunCurves({
@@ -2248,6 +2250,11 @@ export async function syncExternalMarketsToCatalog(
         force: options.force,
         dbOverride: options.dbOverride,
       }),
+      syncHafnirDbcGraduationsBatch({
+        nowMs: options.nowMs,
+        force: options.force,
+        dbOverride: options.dbOverride,
+      }),
       refreshGraduatedMarketsBatch({
         network: "solana",
         nowMs: options.nowMs,
@@ -2261,6 +2268,7 @@ export async function syncExternalMarketsToCatalog(
       bondingActivityRefreshed +
       multiDexDiscovered.syncedAssets +
       graduatedPoolsResolved +
+      hafnirDbcGraduations.graduated +
       graduatedRefreshed;
     syncedPools += multiDexDiscovered.syncedPools;
   }

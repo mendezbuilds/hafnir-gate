@@ -9,6 +9,7 @@ import {
   recordIdempotentPlatformActivity,
 } from "@/lib/services/activity";
 import { getDb } from "@/lib/db";
+import { processConfirmedTradeEffects } from "@/lib/services/unified-activity";
 import {
   evmTradeExecution,
   platformActivity,
@@ -717,6 +718,38 @@ export async function confirmAndReconcileEvmTrade(
       reread.executionStatus === "confirmed" &&
       reread.txHash?.toLowerCase() === normalizedTxHash
     ) {
+      if (
+        reread.confirmationStatus === "confirmed" &&
+        reread.reconciliationStatus === "reconciled"
+      ) {
+        try {
+          const effectRes = await processConfirmedTradeEffects({
+            chainFamily: "evm",
+            executionId: reread.id,
+            userId: reread.userId,
+            network: "robinhood",
+            tokenAddress: reread.tokenAddress,
+            productCategory: reread.productCategory,
+            tradeUsdAmount: reread.tradeUsdAmount,
+            confirmedAt: reread.confirmedAt ?? new Date(),
+          });
+          if (!effectRes.completed) {
+            console.error(
+              "[HAFNIR UnifiedActivity] Incomplete EVM post-trade effects on re-confirm:",
+              {
+                executionKey: effectRes.executionKey,
+                status: effectRes.status,
+                failedStages: effectRes.failedStages,
+              },
+            );
+          }
+        } catch (err) {
+          console.error(
+            "[HAFNIR UnifiedActivity] EVM post-trade recovery error on re-confirm:",
+            err,
+          );
+        }
+      }
       return { ok: true, data: serializeEvmTradeRecord(reread) };
     }
     return {
@@ -726,7 +759,37 @@ export async function confirmAndReconcileEvmTrade(
     };
   }
 
-  return { ok: true, data: serializeEvmTradeRecord(updatedRows[0]!) };
+  const confirmed = updatedRows[0]!;
+  try {
+    const effectRes = await processConfirmedTradeEffects({
+      chainFamily: "evm",
+      executionId: confirmed.id,
+      userId: confirmed.userId,
+      network: "robinhood",
+      tokenAddress: confirmed.tokenAddress,
+      productCategory: confirmed.productCategory,
+      tradeUsdAmount: confirmed.tradeUsdAmount,
+      confirmedAt: confirmed.confirmedAt ?? new Date(),
+    });
+    if (!effectRes.completed) {
+      console.error(
+        "[HAFNIR UnifiedActivity] Incomplete EVM post-trade effects (recoverable):",
+        {
+          executionKey: effectRes.executionKey,
+          status: effectRes.status,
+          completedStages: effectRes.completedStages,
+          failedStages: effectRes.failedStages,
+        },
+      );
+    }
+  } catch (err) {
+    console.error(
+      "[HAFNIR UnifiedActivity] EVM post-trade processing error (recoverable):",
+      err,
+    );
+  }
+
+  return { ok: true, data: serializeEvmTradeRecord(confirmed) };
 }
 
 /**

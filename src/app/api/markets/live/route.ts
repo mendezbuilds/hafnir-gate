@@ -1,12 +1,7 @@
 import type { NextRequest } from "next/server";
-import { after, NextResponse } from "next/server";
+import { NextResponse } from "next/server";
 import { z } from "zod";
 import { getLiveActivityUpdatesSince } from "@/lib/services/bonding-activity-engine";
-import {
-  refreshBondingActivityBatch,
-  refreshGraduatedMarketsBatch,
-  resolveGraduatedPumpFunDexPoolsBatch,
-} from "@/lib/services/external-discovery";
 import {
   listLiveMarketAssetUpdatesSince,
   type LiveMarketAssetDelta,
@@ -119,16 +114,6 @@ export async function GET(request: NextRequest) {
     (a, b) => b.observedAtMs - a.observedAtMs,
   );
 
-  if (!process.env.VITEST && process.env.NODE_ENV !== "test") {
-    after(async () => {
-      await Promise.all([
-        resolveGraduatedPumpFunDexPoolsBatch().catch(() => 0),
-        refreshGraduatedMarketsBatch({ network: "solana" }).catch(() => 0),
-        refreshBondingActivityBatch().catch(() => 0),
-      ]);
-    });
-  }
-
   return NextResponse.json(
     {
       network: parsed.data.network,
@@ -137,7 +122,7 @@ export async function GET(request: NextRequest) {
     },
     {
       headers: {
-        "Cache-Control": "no-store, max-age=0",
+        "Cache-Control": "public, s-maxage=4, stale-while-revalidate=6",
       },
     },
   );

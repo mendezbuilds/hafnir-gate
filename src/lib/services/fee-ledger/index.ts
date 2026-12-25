@@ -415,7 +415,7 @@ export interface BuildVerifiedFeeLedgerInput {
   network: FeeLedgerNetwork;
   chainId: number | null;
   productCategory: FeeLedgerProductCategory;
-  venue: "jupiter" | "pumpfun" | "uniswap_v3";
+  venue: "jupiter" | "pumpfun" | "meteora_dbc" | "uniswap_v3";
   solanaExecutionId: string | null;
   evmExecutionId: string | null;
   txReference: string;

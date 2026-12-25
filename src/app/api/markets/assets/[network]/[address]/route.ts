@@ -53,32 +53,43 @@ export async function GET(
   const sortedPools = rankPoolsForToken(pools, address);
   const primaryPool = sortedPools[0] ?? null;
 
-  return NextResponse.json({
-    canonicalId,
-    network,
-    address,
-    metadata: metadataRes.status === "live" ? metadataRes.data : null,
-    rpcDetails: rpcDetailsRes?.status === "live" ? rpcDetailsRes.data : null,
-    primaryPool,
-    pools: sortedPools,
-    originClassification: originRes?.classification ?? null,
-    bondingCurve: originRes?.bondingCurve ?? null,
-    bondingCurveStatus: originRes
-      ? {
-          status:
-            originRes.classification === "pumpfun"
-              ? "live"
-              : originRes.classification === "not_pumpfun"
-                ? "not_pumpfun"
-                : "unavailable",
-          reason: originRes.reason,
-        }
-      : null,
-    poolsStatus: {
-      status: poolsRes.status,
-      providerName: poolsRes.providerName,
-      reason: poolsRes.unavailableReason,
+  const isLive = poolsRes.status === "live" || metadataRes.status === "live";
+
+  return NextResponse.json(
+    {
+      canonicalId,
+      network,
+      address,
+      metadata: metadataRes.status === "live" ? metadataRes.data : null,
+      rpcDetails: rpcDetailsRes?.status === "live" ? rpcDetailsRes.data : null,
+      primaryPool,
+      pools: sortedPools,
+      originClassification: originRes?.classification ?? null,
+      bondingCurve: originRes?.bondingCurve ?? null,
+      bondingCurveStatus: originRes
+        ? {
+            status:
+              originRes.classification === "pumpfun"
+                ? "live"
+                : originRes.classification === "not_pumpfun"
+                  ? "not_pumpfun"
+                  : "unavailable",
+            reason: originRes.reason,
+          }
+        : null,
+      poolsStatus: {
+        status: poolsRes.status,
+        providerName: poolsRes.providerName,
+        reason: poolsRes.unavailableReason,
+      },
+      fetchedAt: Date.now(),
     },
-    fetchedAt: Date.now(),
-  });
+    {
+      headers: {
+        "Cache-Control": isLive
+          ? "public, s-maxage=15, stale-while-revalidate=30"
+          : "no-store",
+      },
+    },
+  );
 }

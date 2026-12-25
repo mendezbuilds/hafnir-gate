@@ -3,9 +3,14 @@ import { isAddress } from "viem";
 import { z } from "zod";
 
 export const USD_SCALE = BigInt(100_000_000); // 1e8
-export const MINIMUM_PAYOUT_USD_SCALED = BigInt(25) * USD_SCALE; // $25.00
+export const MINIMUM_PAYOUT_USD_SCALED = BigInt(25) * USD_SCALE; // $25.00 (general / non-referral)
 export const MINIMUM_PAYOUT_USD = "25.00";
+export const REFERRAL_MINIMUM_PAYOUT_USD_SCALED = BigInt(5) * USD_SCALE; // $5.00 (referral-specific)
+export const REFERRAL_MINIMUM_PAYOUT_USD = "5.00";
 export const PLATFORM_PAYOUT_FEE_PCT = 0;
+
+export const PAYOUT_SOURCES = ["referral", "campaign", "general"] as const;
+export type PayoutSource = (typeof PAYOUT_SOURCES)[number];
 
 export const PAYOUT_NETWORKS = ["solana", "robinhood"] as const;
 export type PayoutNetwork = (typeof PAYOUT_NETWORKS)[number];
@@ -23,6 +28,7 @@ export type PayoutStatus = (typeof PAYOUT_STATUSES)[number];
 
 export const createPayoutRequestSchema = z.object({
   network: z.enum(PAYOUT_NETWORKS),
+  payoutSource: z.enum(PAYOUT_SOURCES).default("referral"),
   destinationType: z.enum(PAYOUT_DESTINATION_TYPES),
   destinationAddress: z.string().trim().min(10).max(128),
   amountUsd: z

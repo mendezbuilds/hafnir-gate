@@ -2,7 +2,7 @@
 
 import { useQuery } from "@tanstack/react-query";
 import { ChevronDown, Loader2, Search, ShieldCheck } from "lucide-react";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import { useAccount, useSwitchChain } from "wagmi";
 import { TokenImage } from "@/components/brand/TokenImage";
 import { NetworkUnavailableNotice } from "@/components/layout/NetworkUnavailableNotice";
@@ -19,6 +19,7 @@ import type {
 } from "@/lib/market-engine";
 import { ROBINHOOD_CHAIN_ID } from "@/lib/market-engine/providers/robinhood-rpc";
 import type { SolanaTokenTerminalData } from "@/lib/services/token-terminal";
+import { DevnetSolanaTerminal } from "./DevnetSolanaTerminal";
 import { JupiterSwapPanel } from "./JupiterSwapPanel";
 import { RobinhoodSwapPanel } from "./RobinhoodSwapPanel";
 import { SpotRecentTrades } from "./SpotRecentTrades";
@@ -49,7 +50,9 @@ interface DiscoverResponse {
 
 interface MultiChainTradeTerminalProps {
   initialEcosystem: EcosystemId;
+  initialSolanaCluster?: "mainnet-beta" | "devnet";
   initialTokenAddress?: string | null;
+  hasExplicitUrlEcosystem?: boolean;
   isAuthenticated: boolean;
 }
 
@@ -70,18 +73,66 @@ function formatCompactUsd(v: number | null | undefined): string {
   return `$${v.toFixed(2)}`;
 }
 
+function syncTradeUrl(params: {
+  ecosystem: EcosystemId;
+  cluster: "mainnet-beta" | "devnet";
+  token?: string | null;
+}) {
+  if (typeof window === "undefined") return;
+  const url = new URL(window.location.href);
+  url.searchParams.set("ecosystem", params.ecosystem);
+  if (params.ecosystem === "solana" && params.cluster === "devnet") {
+    url.searchParams.set("network", "solana-devnet");
+  } else {
+    url.searchParams.delete("network");
+  }
+  if (params.token) {
+    url.searchParams.set("token", params.token);
+  } else {
+    url.searchParams.delete("token");
+  }
+  window.history.replaceState({}, "", `${url.pathname}${url.search}`);
+}
+
 export function MultiChainTradeTerminal({
   initialEcosystem,
+  initialSolanaCluster = "mainnet-beta",
   initialTokenAddress = null,
+  hasExplicitUrlEcosystem = false,
   isAuthenticated,
 }: MultiChainTradeTerminalProps) {
+  const [solanaCluster, setSolanaCluster] = useState<"mainnet-beta" | "devnet">(
+    initialSolanaCluster,
+  );
+  const [ecosystemOverride, setEcosystemOverride] =
+    useState<EcosystemId | null>(
+      hasExplicitUrlEcosystem || initialSolanaCluster === "devnet"
+        ? initialEcosystem
+        : null,
+    );
   const {
-    activeNetwork: ecosystem,
+    activeNetwork: globalEcosystem,
     setActiveNetwork,
     supports,
     unavailableReason,
     isSaving,
   } = useGlobalNetwork(initialEcosystem);
+
+  const ecosystem = ecosystemOverride ?? globalEcosystem;
+  const isSolanaDevnet =
+    ecosystem === "solana" && solanaCluster === "devnet";
+
+  const propsSyncKey = `${hasExplicitUrlEcosystem}:${initialEcosystem}:${initialSolanaCluster}`;
+  const [prevPropsSyncKey, setPrevPropsSyncKey] = useState(propsSyncKey);
+  if (prevPropsSyncKey !== propsSyncKey) {
+    setPrevPropsSyncKey(propsSyncKey);
+    if (hasExplicitUrlEcosystem || initialSolanaCluster === "devnet") {
+      setEcosystemOverride(initialEcosystem);
+    } else {
+      setEcosystemOverride(null);
+    }
+    setSolanaCluster(initialSolanaCluster);
+  }
   const [selected, setSelected] = useState<{
     ecosystem: EcosystemId;
     instrument: MarketInstrument;
@@ -108,7 +159,7 @@ export function MultiChainTradeTerminal({
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return (await res.json()) as DiscoverResponse;
     },
-    enabled: swapSupported,
+    enabled: swapSupported && !isSolanaDevnet,
     staleTime: 25_000,
     refetchInterval: 30_000,
     refetchIntervalInBackground: false,
@@ -166,6 +217,7 @@ export function MultiChainTradeTerminal({
       return (await res.json()) as DiscoverResponse;
     },
     enabled:
+      !isSolanaDevnet &&
       swapSupported &&
       Boolean(normalizedInitialToken) &&
       !isLoading &&
@@ -204,7 +256,7 @@ export function MultiChainTradeTerminal({
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return (await res.json()) as AssetDetailResponse;
     },
-    enabled: Boolean(activeSpot),
+    enabled: Boolean(activeSpot) && !isSolanaDevnet,
     staleTime: 15_000,
     refetchInterval: 20_000,
     refetchIntervalInBackground: false,
@@ -262,7 +314,7 @@ export function MultiChainTradeTerminal({
         if (!res.ok) throw new Error(`HTTP ${res.status}`);
         return (await res.json()) as SolanaTokenTerminalData;
       },
-      enabled: Boolean(activeSpot && activeSpot.network === "solana"),
+      enabled: Boolean(activeSpot && activeSpot.network === "solana") && !isSolanaDevnet,
       staleTime: 15_000,
       refetchInterval: 20_000,
     refetchIntervalInBackground: false,
@@ -288,10 +340,29 @@ export function MultiChainTradeTerminal({
   );
 
   const handleEcosystemChange = (next: EcosystemId) => {
+    setEcosystemOverride(null);
     setActiveNetwork(next);
+    const nextCluster = next === "solana" ? solanaCluster : "mainnet-beta";
+    if (next !== "solana") {
+      setSolanaCluster("mainnet-beta");
+    }
     setSelected(null);
     setSelectedPoolOverride(null);
     setChainSwitchError(null);
+    syncTradeUrl({ ecosystem: next, cluster: nextCluster, token: null });
+  };
+
+  const handleSolanaClusterChange = (nextCluster: "mainnet-beta" | "devnet") => {
+    setEcosystemOverride("solana");
+    setSolanaCluster(nextCluster);
+    setSelected(null);
+    setSelectedPoolOverride(null);
+    setChainSwitchError(null);
+    syncTradeUrl({
+      ecosystem: "solana",
+      cluster: nextCluster,
+      token: nextCluster === "devnet" ? initialTokenAddress : null,
+    });
   };
 
   const handleSwitchToRobinhood = async () => {
@@ -312,6 +383,7 @@ export function MultiChainTradeTerminal({
   };
 
   const showRobinhoodSwitchPrompt =
+    !isSolanaDevnet &&
     ecosystem === "robinhood" &&
     evmConnected &&
     evmChainId !== ROBINHOOD_CHAIN_ID;
@@ -593,18 +665,69 @@ export function MultiChainTradeTerminal({
           />
         </div>
 
-        <div className="flex items-center gap-2">
-          <Badge variant={ecosystem === "hyperliquid" ? "silver" : "emerald"} dot>
+        <div className="flex flex-wrap items-center gap-2">
+          {ecosystem === "solana" && (
+            <div className="inline-flex items-center rounded-xl border border-white/[0.08] bg-black/30 p-0.5 text-[11px]">
+              <button
+                type="button"
+                onClick={() => handleSolanaClusterChange("mainnet-beta")}
+                className={`rounded-lg px-2.5 py-1 font-medium transition cursor-pointer ${
+                  solanaCluster === "mainnet-beta"
+                    ? "bg-[#19e6a2]/20 text-[#19e6a2]"
+                    : "text-[#8fa3ae] hover:text-[#f4f8fa]"
+                }`}
+              >
+                Mainnet
+              </button>
+              <button
+                type="button"
+                onClick={() => handleSolanaClusterChange("devnet")}
+                className={`rounded-lg px-2.5 py-1 font-medium transition cursor-pointer ${
+                  solanaCluster === "devnet"
+                    ? "bg-amber-400/20 text-amber-300"
+                    : "text-[#8fa3ae] hover:text-[#f4f8fa]"
+                }`}
+              >
+                Devnet
+              </button>
+            </div>
+          )}
+          <Badge
+            variant={
+              ecosystem === "solana" && solanaCluster === "devnet"
+                ? "warning"
+                : ecosystem === "hyperliquid"
+                  ? "silver"
+                  : "emerald"
+            }
+            dot
+          >
             {ecosystem === "robinhood"
               ? "Robinhood Chain · 4663"
               : ecosystem === "solana"
-                ? "Solana Spot · Jupiter"
+                ? solanaCluster === "devnet"
+                  ? "Solana Devnet · Meteora DBC"
+                  : "Solana Spot · Jupiter"
                 : ecosystem === "hyperliquid"
                   ? "Hyperliquid · Perps"
                   : "All Ecosystems"}
           </Badge>
         </div>
       </GlassPanel>
+
+      {isSolanaDevnet ? (
+        <DevnetSolanaTerminal
+          initialTokenAddress={initialTokenAddress}
+          onSelectToken={(mint) =>
+            syncTradeUrl({
+              ecosystem: "solana",
+              cluster: "devnet",
+              token: mint,
+            })
+          }
+        />
+      ) : (
+        <>
 
       {showRobinhoodSwitchPrompt ? (
         <GlassPanel
@@ -906,6 +1029,8 @@ export function MultiChainTradeTerminal({
             </div>
           </div>
         </>
+      )}
+      </>
       )}
     </div>
   );

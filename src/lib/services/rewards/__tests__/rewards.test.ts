@@ -22,7 +22,7 @@ describe("Rewards & Payouts domain logic", () => {
         {
           economicsStatus: "configured",
           rewardStatus: "approved",
-          rewardAmount: "24.99000000",
+          rewardAmount: "4.99000000",
         },
         {
           economicsStatus: "configured",
@@ -38,9 +38,9 @@ describe("Rewards & Payouts domain logic", () => {
       payoutRows: [],
     });
 
-    expect(formatScaledUsd2(belowMin.availableScaled)).toBe("24.99");
+    expect(formatScaledUsd2(belowMin.availableScaled)).toBe("4.99");
     expect(formatScaledUsd2(belowMin.pendingScaled)).toBe("100.00");
-    expect(formatScaledUsd2(belowMin.totalEarnedScaled)).toBe("124.99");
+    expect(formatScaledUsd2(belowMin.totalEarnedScaled)).toBe("104.99");
     expect(belowMin.isEligibleForPayout).toBe(false);
     expect(belowMin.awaitingEconomicsCount).toBe(1);
 

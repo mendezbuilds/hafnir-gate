@@ -34,6 +34,7 @@ import {
   MINT_ACCOUNT_SIZE,
   sortTokenMints,
 } from "../src/lib/services/launchpad/solana-instructions";
+import { getSolscanTxUrl } from "../src/lib/explorer";
 import { SOLANA_WSOL_MINT } from "../src/lib/services/launchpad/types";
 
 const MIN_REQUIRED_SOL = 0.35;
@@ -206,7 +207,7 @@ async function main() {
   console.log("Pool Address:", cpmm.poolState.toBase58());
   console.log(
     "Explorer:",
-    `https://explorer.solana.com/tx/${sig2}?cluster=devnet`,
+    getSolscanTxUrl(sig2, "solana-devnet"),
   );
 }
 

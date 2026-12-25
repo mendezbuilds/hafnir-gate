@@ -141,6 +141,24 @@ export const prepareLaunchSchema = z.object({
   slippageBps: z.number().int().min(10).max(5000).optional(),
   idempotencyKey: z.string().trim().min(8).max(128).optional(),
   forceRefresh: z.boolean().optional(),
+}).superRefine((data, ctx) => {
+  if (data.launchMechanism === "bonding_curve" && data.network !== "robinhood") {
+    if (Number(data.initialSupply) !== 1_000_000_000) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["initialSupply"],
+        message:
+          "Solana Bonding Curve launches have a fixed total supply of 1,000,000,000 tokens.",
+      });
+    }
+    if (data.decimals !== 9) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ["decimals"],
+        message: "Solana Bonding Curve launches require 9 token decimals.",
+      });
+    }
+  }
 });
 
 export type PrepareLaunchInput = z.infer<typeof prepareLaunchSchema>;

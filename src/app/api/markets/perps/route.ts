@@ -28,14 +28,19 @@ export async function GET(request: NextRequest) {
   });
 
   if (res.status !== "live" || !res.data) {
-    return NextResponse.json({
-      status: "unavailable",
-      providerName: res.providerName,
-      unavailableReason: res.unavailableReason,
-      markets: [],
-      cached: res.cached,
-      fetchedAt: res.fetchedAt,
-    });
+    return NextResponse.json(
+      {
+        status: "unavailable",
+        providerName: res.providerName,
+        unavailableReason: res.unavailableReason,
+        markets: [],
+        cached: res.cached,
+        fetchedAt: res.fetchedAt,
+      },
+      {
+        headers: { "Cache-Control": "no-store" },
+      },
+    );
   }
 
   const sorted = [...res.data].sort((a, b) => {
@@ -54,12 +59,19 @@ export async function GET(request: NextRequest) {
     }
   });
 
-  return NextResponse.json({
-    status: "live",
-    providerName: res.providerName,
-    unavailableReason: null,
-    markets: sorted,
-    cached: res.cached,
-    fetchedAt: res.fetchedAt,
-  });
+  return NextResponse.json(
+    {
+      status: "live",
+      providerName: res.providerName,
+      unavailableReason: null,
+      markets: sorted,
+      cached: res.cached,
+      fetchedAt: res.fetchedAt,
+    },
+    {
+      headers: {
+        "Cache-Control": "public, s-maxage=15, stale-while-revalidate=30",
+      },
+    },
+  );
 }

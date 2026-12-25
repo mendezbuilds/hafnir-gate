@@ -159,7 +159,13 @@ describe("Stage 1.1: Discovery Integrity Hardening", () => {
       expect(retryRes.duplicate).toBe(false);
       expect(assets).toHaveLength(1);
       expect(pools).toHaveLength(1);
-      expect(events.size).toBe(1);
+      expect(events.size).toBe(2);
+      expect(
+        events.has("solana:5xRetrySig123456789:pool_initialized:ev-retry-1"),
+      ).toBe(true);
+      expect(
+        events.has("graduation:F48FcVZSX7yj17mN8ig4GQKY6gM4QK3gzRgxTrTegam4"),
+      ).toBe(true);
     });
 
     it("invokes Drizzle ingestionEvent.findFirst with its query receiver (no detached fullSchema crash), preserves idempotency and retryability", async () => {
@@ -370,6 +376,17 @@ describe("Stage 1.1: Discovery Integrity Hardening", () => {
         return {
           ...actual,
           SolanaPumpFunAdapter: MockPumpAdapter,
+          coinGeckoOnchainAdapter: {
+            ...actual.coinGeckoOnchainAdapter,
+            discoverTokens: vi.fn(async () => ({
+              status: "live",
+              data: [],
+              providerName: "Mock",
+              unavailableReason: null,
+              cached: false,
+              fetchedAt: Date.now(),
+            })),
+          },
           marketDataEngine: {
             ...actual.marketDataEngine,
             discoverTokens: vi.fn(async () => ({
@@ -428,6 +445,17 @@ describe("Stage 1.1: Discovery Integrity Hardening", () => {
         const actual = await importOriginal<typeof import("@/lib/market-engine")>();
         return {
           ...actual,
+          coinGeckoOnchainAdapter: {
+            ...actual.coinGeckoOnchainAdapter,
+            discoverTokens: vi.fn(async () => ({
+              status: "live",
+              data: [],
+              providerName: "Mock",
+              unavailableReason: null,
+              cached: false,
+              fetchedAt: Date.now(),
+            })),
+          },
           marketDataEngine: {
             ...actual.marketDataEngine,
             discoverTokens: vi.fn(async () => ({
@@ -563,6 +591,17 @@ describe("Stage 1.1: Discovery Integrity Hardening", () => {
         const actual = await importOriginal<typeof import("@/lib/market-engine")>();
         return {
           ...actual,
+          coinGeckoOnchainAdapter: {
+            ...actual.coinGeckoOnchainAdapter,
+            discoverTokens: vi.fn(async () => ({
+              status: "live",
+              data: [],
+              providerName: "Mock",
+              unavailableReason: null,
+              cached: false,
+              fetchedAt: Date.now(),
+            })),
+          },
           marketDataEngine: {
             ...actual.marketDataEngine,
             discoverTokens: vi.fn(async () => ({
@@ -653,6 +692,7 @@ describe("Stage 1.1: Discovery Integrity Hardening", () => {
                 graduated: true, // stale catalog graduated=true
                 primaryPoolAddress: "CurvePool111",
                 providerSource: "HAFNIR Catalog",
+                firstDiscoveredAt: new Date(1_000_000),
                 lastMarketDataUpdatedAt: new Date(1_000_000),
                 updatedAt: new Date(1_000_000),
               },
@@ -679,6 +719,7 @@ describe("Stage 1.1: Discovery Integrity Hardening", () => {
                 graduated: true,
                 primaryPoolAddress: "RaydiumPool222",
                 providerSource: "HAFNIR Catalog",
+                firstDiscoveredAt: new Date(1_000_000),
                 lastMarketDataUpdatedAt: new Date(1_000_000),
                 updatedAt: new Date(1_000_000),
               },
@@ -702,6 +743,17 @@ describe("Stage 1.1: Discovery Integrity Hardening", () => {
         const actual = await importOriginal<typeof import("@/lib/market-engine")>();
         return {
           ...actual,
+          coinGeckoOnchainAdapter: {
+            ...actual.coinGeckoOnchainAdapter,
+            discoverTokens: vi.fn(async () => ({
+              status: "live",
+              data: [],
+              providerName: "Mock",
+              unavailableReason: null,
+              cached: false,
+              fetchedAt: Date.now(),
+            })),
+          },
           marketDataEngine: {
             ...actual.marketDataEngine,
             discoverTokens: vi.fn(async () => ({

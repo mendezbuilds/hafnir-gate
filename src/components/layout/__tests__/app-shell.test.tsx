@@ -16,7 +16,7 @@ vi.mock("@/features/wallet/components/WalletProviders", () => ({
 }));
 
 describe("AppShell", () => {
-  it("renders navigation links and unconnected wallet prompt", () => {
+  it("renders unified navigation links and unconnected wallet prompt", () => {
     render(
       <AppShell>
         <div>Dashboard Content</div>
@@ -28,6 +28,7 @@ describe("AppShell", () => {
     expect(screen.getAllByRole("link", { name: "Spots" })[0]).toHaveAttribute("href", "/assets");
     expect(screen.getAllByRole("link", { name: "Trenches" })[0]).toHaveAttribute("href", "/trenches");
     expect(screen.getAllByRole("link", { name: /Perps/i })[0]).toHaveAttribute("href", "/perps");
+    expect(screen.getAllByRole("link", { name: "Arena" })[0]).toHaveAttribute("href", "/arena");
     expect(screen.getAllByRole("link", { name: "Portfolio" })[0]).toHaveAttribute("href", "/portfolio");
     expect(screen.getByRole("navigation", { name: "Mobile dock navigation" })).toBeInTheDocument();
     expect(screen.getByText("Connect your wallet")).toBeInTheDocument();
@@ -68,6 +69,7 @@ describe("AppShell", () => {
     expect(screen.getByText("All Destinations")).toBeInTheDocument();
     expect(screen.getByRole("searchbox", { name: "Mobile market search" })).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Colosseum" })).toHaveAttribute("href", "/competition");
+    expect(screen.getAllByRole("link", { name: "Arena" })[0]).toHaveAttribute("href", "/arena");
     expect(screen.getByText("Predictions")).toBeInTheDocument();
   });
 });

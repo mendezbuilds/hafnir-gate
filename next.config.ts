@@ -4,6 +4,7 @@ const nextConfig: NextConfig = {
   /* config options here */
   cacheComponents: true,
   partialPrefetching: true,
+  serverExternalPackages: ["@meteora-ag/dynamic-bonding-curve-sdk"],
   turbopack: {
     rules: {
       "*.css": {

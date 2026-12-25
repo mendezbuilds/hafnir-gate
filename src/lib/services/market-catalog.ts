@@ -298,6 +298,46 @@ export async function recordIngestionEvent(params: {
 }
 
 /**
+ * Batched variant of `recordIngestionEvent` for high-throughput webhook processing.
+ * Returns the set of `eventKey` values newly inserted (not duplicates).
+ */
+export async function recordIngestionEventsBatch(
+  events: Array<{
+    eventKey: string;
+    network: CatalogNetwork;
+    source: string;
+    txSignature?: string | null;
+    eventTimestamp?: Date;
+  }>,
+): Promise<Set<string>> {
+  if (events.length === 0) return new Set();
+  const deduped = new Map<string, (typeof events)[number]>();
+  for (const ev of events) {
+    if (!deduped.has(ev.eventKey)) {
+      deduped.set(ev.eventKey, ev);
+    }
+  }
+  const uniqueEvents = Array.from(deduped.values());
+  const db = getDb();
+  const inserted = await db
+    .insert(ingestionEvent)
+    .values(
+      uniqueEvents.map((ev) => ({
+        id: crypto.randomUUID(),
+        eventKey: ev.eventKey,
+        network: ev.network,
+        source: ev.source,
+        txSignature: ev.txSignature ?? null,
+        eventTimestamp: ev.eventTimestamp ?? new Date(),
+      })),
+    )
+    .onConflictDoNothing({ target: ingestionEvent.eventKey })
+    .returning({ eventKey: ingestionEvent.eventKey });
+
+  return new Set(inserted.map((r) => r.eventKey));
+}
+
+/**
  * Upserts a token into the global `market_asset` catalog.
  * Preserves earlier discovery/creation timestamps on out-of-order events and never auto-marks tokens as tradable.
  */
@@ -755,6 +795,11 @@ export async function listCatalogAssets(
 
   const whereClause = and(...conditions);
 
+  const useGraduationJoin =
+    query.graduated === true &&
+    (!query.sort || query.sort === "newest") &&
+    !query.firstPartyOnly;
+
   const orderBy =
     query.sort === "volume"
       ? desc(sql`COALESCE(${marketAsset.volume24hUsd}, -1)`)
@@ -764,16 +809,13 @@ export async function listCatalogAssets(
           ? desc(sql`COALESCE(${marketAsset.change24hPct}, -999999)`)
           : query.sort === "stalest"
             ? sql`${marketAsset.lastMarketDataUpdatedAt} ASC NULLS FIRST`
-            : query.graduated === true
+            : useGraduationJoin
               ? sql`CASE
-                  WHEN ${marketAsset.primaryPoolAddress} IS NOT NULL AND EXISTS (
-                    SELECT 1 FROM ingestion_event ie
-                    WHERE ie.event_key = 'graduation:' || ${marketAsset.addressNormalized}
-                  ) THEN 0
+                  WHEN ${marketAsset.primaryPoolAddress} IS NOT NULL AND ${ingestionEvent.eventTimestamp} IS NOT NULL THEN 0
                   WHEN ${marketAsset.primaryPoolAddress} IS NOT NULL THEN 1
                   ELSE 2
                 END ASC,
-                COALESCE((SELECT ie.event_timestamp FROM ingestion_event ie WHERE ie.event_key = 'graduation:' || ${marketAsset.addressNormalized} LIMIT 1), ${marketAsset.firstDiscoveredAt}) DESC`
+                COALESCE(${ingestionEvent.eventTimestamp}, ${marketAsset.firstDiscoveredAt}) DESC`
               : desc(marketAsset.firstDiscoveredAt);
 
   const secondaryOrder =
@@ -781,9 +823,8 @@ export async function listCatalogAssets(
       ? desc(marketAsset.firstDiscoveredAt)
       : desc(marketAsset.createdAt);
 
-  const [rows, countRows] = query.firstPartyOnly
-    ? await Promise.all([
-      db
+  const rows: MarketAssetRow[] = query.firstPartyOnly
+    ? await db
         .select({ asset: marketAsset })
         .from(marketAsset)
         .innerJoin(
@@ -794,33 +835,52 @@ export async function listCatalogAssets(
         .orderBy(orderBy, secondaryOrder)
         .limit(limit)
         .offset(offset)
-        .then((res) => res.map((r) => r.asset)),
-      includeTotal
-        ? db
-            .select({ count: sql<number>`count(*)::int` })
-            .from(marketAsset)
-            .innerJoin(
-              nativeTokenLaunch,
-              eq(nativeTokenLaunch.assetId, marketAsset.id),
-            )
-            .where(whereClause)
-        : Promise.resolve([]),
-    ])
-    : await Promise.all([
-      db
-        .select()
-        .from(marketAsset)
-        .where(whereClause)
-        .orderBy(orderBy, secondaryOrder)
-        .limit(limit)
-        .offset(offset),
-      includeTotal
-        ? db
-            .select({ count: sql<number>`count(*)::int` })
-            .from(marketAsset)
-            .where(whereClause)
-        : Promise.resolve([]),
-    ]);
+        .then((res) => res.map((r) => r.asset))
+    : useGraduationJoin
+      ? await db
+          .select({ asset: marketAsset })
+          .from(marketAsset)
+          .leftJoin(
+            ingestionEvent,
+            and(
+              eq(ingestionEvent.network, marketAsset.network),
+              eq(
+                ingestionEvent.eventKey,
+                sql`'graduation:' || ${marketAsset.addressNormalized}`,
+              ),
+            ),
+          )
+          .where(whereClause)
+          .orderBy(orderBy, secondaryOrder)
+          .limit(limit)
+          .offset(offset)
+          .then((res) => res.map((r) => r.asset))
+      : await db
+          .select()
+          .from(marketAsset)
+          .where(whereClause)
+          .orderBy(orderBy, secondaryOrder)
+          .limit(limit)
+          .offset(offset);
+
+  const needCountQuery =
+    includeTotal && (page > 1 || rows.length === limit);
+
+  const countRows = needCountQuery
+    ? query.firstPartyOnly
+      ? await db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(marketAsset)
+          .innerJoin(
+            nativeTokenLaunch,
+            eq(nativeTokenLaunch.assetId, marketAsset.id),
+          )
+          .where(whereClause)
+      : await db
+          .select({ count: sql<number>`count(*)::int` })
+          .from(marketAsset)
+          .where(whereClause)
+    : [];
 
   const stalePlatformRows = rows.filter(
     (r) =>
@@ -867,7 +927,11 @@ export async function listCatalogAssets(
 
   return {
     items: rows,
-    total: includeTotal ? (countRows[0]?.count ?? 0) : rows.length,
+    total: includeTotal
+      ? needCountQuery
+        ? (countRows[0]?.count ?? 0)
+        : rows.length
+      : rows.length,
   };
   });
 }
@@ -1137,6 +1201,164 @@ export async function recordPersistentTradeMetrics(params: {
   `);
 }
 
+/**
+ * Batched variant of `recordPersistentTradeMetrics` that aggregates volume deltas
+ * and latest observation timestamps per mint and updates `market_asset` in one query.
+ */
+export async function recordPersistentTradeMetricsBatch(
+  updates: Array<{
+    address: string;
+    volumeUsd: number | null;
+    observedAt: Date;
+  }>,
+): Promise<void> {
+  if (updates.length === 0) return;
+
+  const aggregated = new Map<
+    string,
+    { volDelta: number; maxObservedAt: Date }
+  >();
+  for (const u of updates) {
+    const addr = u.address.trim();
+    if (!addr) continue;
+    const vol =
+      u.volumeUsd !== null &&
+      Number.isFinite(u.volumeUsd) &&
+      u.volumeUsd > 0
+        ? u.volumeUsd
+        : 0;
+    const existing = aggregated.get(addr);
+    if (!existing) {
+      aggregated.set(addr, { volDelta: vol, maxObservedAt: u.observedAt });
+    } else {
+      existing.volDelta += vol;
+      if (u.observedAt.getTime() > existing.maxObservedAt.getTime()) {
+        existing.maxObservedAt = u.observedAt;
+      }
+    }
+  }
+
+  if (aggregated.size === 0) return;
+
+  const db = getDb();
+  const valueTuples = Array.from(aggregated.entries()).map(
+    ([addr, agg]) =>
+      sql`(${addr}, ${agg.volDelta}::double precision, ${agg.maxObservedAt.toISOString()}::timestamp)`,
+  );
+
+  await db.execute(sql`
+    UPDATE market_asset AS m
+    SET
+      volume_24h_usd = CASE
+        WHEN v.vol_delta > 0
+        THEN COALESCE(m.volume_24h_usd, 0) + v.vol_delta
+        ELSE m.volume_24h_usd
+      END,
+      last_market_data_updated_at = GREATEST(
+        COALESCE(m.last_market_data_updated_at, v.observed_at),
+        v.observed_at
+      ),
+      updated_at = NOW()
+    FROM (VALUES ${sql.join(valueTuples, sql`, `)}) AS v(address_normalized, vol_delta, observed_at)
+    WHERE m.network = 'solana'
+      AND m.address_normalized = v.address_normalized
+  `);
+}
+
+/**
+ * Atomically records a batch of Helius trade events into `ingestion_event`
+ * and updates `market_asset` volume/freshness metrics ONLY for newly inserted,
+ * previously unseen events in a single PostgreSQL CTE statement.
+ *
+ * If the metrics update fails, PostgreSQL rolls back the entire statement
+ * including `ingestion_event` inserts so retries never lose metrics or double-count.
+ */
+export async function persistTradeWebhookBatch(
+  trades: Array<{
+    eventKey: string;
+    mint: string;
+    side: "buy" | "sell";
+    txSignature: string | null;
+    volumeUsd: number | null;
+    observedAt: Date;
+  }>,
+): Promise<Set<string>> {
+  if (trades.length === 0) return new Set();
+
+  const deduped = new Map<string, (typeof trades)[number]>();
+  for (const t of trades) {
+    if (!deduped.has(t.eventKey)) {
+      deduped.set(t.eventKey, t);
+    }
+  }
+  const uniqueTrades = Array.from(deduped.values());
+  if (uniqueTrades.length === 0) return new Set();
+
+  const db = getDb();
+  const insertTuples = uniqueTrades.map((t) => {
+    const id = crypto.randomUUID();
+    const source = `helius_trade:${t.side}:${t.mint.trim()}`;
+    const tsIso = t.observedAt.toISOString();
+    return sql`(${id}, ${t.eventKey}, 'solana', ${source}, ${t.txSignature}, ${tsIso}::timestamp)`;
+  });
+
+  const metricTuples = uniqueTrades.map((t) => {
+    const vol =
+      t.volumeUsd !== null &&
+      Number.isFinite(t.volumeUsd) &&
+      t.volumeUsd > 0
+        ? t.volumeUsd
+        : 0;
+    return sql`(${t.eventKey}, ${t.mint.trim()}, ${vol}::double precision)`;
+  });
+
+  const result = await db.execute(sql`
+    WITH inserted_events AS (
+      INSERT INTO ingestion_event (id, event_key, network, source, tx_signature, event_timestamp)
+      VALUES ${sql.join(insertTuples, sql`, `)}
+      ON CONFLICT (event_key) DO NOTHING
+      RETURNING event_key, event_timestamp
+    ),
+    aggregated_metrics AS (
+      SELECT
+        v.mint AS address_normalized,
+        SUM(v.vol_usd) AS vol_delta,
+        MAX(ie.event_timestamp) AS max_observed_at
+      FROM inserted_events ie
+      JOIN (VALUES ${sql.join(metricTuples, sql`, `)}) AS v(event_key, mint, vol_usd)
+        ON v.event_key = ie.event_key
+      GROUP BY v.mint
+    ),
+    updated_assets AS (
+      UPDATE market_asset AS m
+      SET
+        volume_24h_usd = CASE
+          WHEN a.vol_delta > 0
+          THEN COALESCE(m.volume_24h_usd, 0) + a.vol_delta
+          ELSE m.volume_24h_usd
+        END,
+        last_market_data_updated_at = GREATEST(
+          COALESCE(m.last_market_data_updated_at, a.max_observed_at),
+          a.max_observed_at
+        ),
+        updated_at = NOW()
+      FROM aggregated_metrics a
+      WHERE m.network = 'solana'
+        AND m.address_normalized = a.address_normalized
+      RETURNING m.address_normalized
+    )
+    SELECT event_key FROM inserted_events
+  `);
+
+  const rows =
+    (result as { rows?: Array<{ event_key?: string }> } | null)?.rows ?? [];
+  return new Set(
+    rows
+      .map((r) => r.event_key)
+      .filter((k): k is string => typeof k === "string" && k.length > 0),
+  );
+}
+
 export interface LiveMarketAssetDelta {
   address: string;
   canonicalId: string;
@@ -1167,12 +1389,12 @@ export async function listLiveMarketAssetUpdatesSince(params: {
   if (!process.env.DATABASE_URL) return [];
   const limit = Math.max(1, Math.min(params.limit ?? 60, 100));
   const sinceMs = params.sinceMs > 0 ? params.sinceMs : Date.now() - 5 * 60 * 1000;
-  // Bucket `sinceMs` to 2s windows so concurrent clients share the same cache/singleflight key.
-  const bucketedSinceMs = Math.floor(sinceMs / 2_000) * 2_000;
+  // Bucket `sinceMs` to 5s windows so concurrent clients share the same cache/singleflight key.
+  const bucketedSinceMs = Math.floor(sinceMs / 5_000) * 5_000;
 
   return cachedMarketQuery(
     `live_updates:solana:${bucketedSinceMs}:${limit}`,
-    4_000,
+    5_000,
     async () => {
       const db = getDb();
       const sinceDate = new Date(sinceMs);
@@ -1659,7 +1881,7 @@ export async function listRecentTradeCounts24h(
     ? `trade_counts_24h:${normalizedMints.join(",")}`
     : "trade_counts_24h:all";
 
-  return cachedMarketQuery(cacheKey, 12_000, async () => {
+  return cachedMarketQuery(cacheKey, 20_000, async () => {
     const counts = new Map<string, { buys: number; sells: number }>();
     const db = getDb();
     const cutoff24h = new Date(Date.now() - 24 * 60 * 60 * 1000);
@@ -1774,6 +1996,7 @@ export async function listRecentMarketIntelligenceFeed(options?: {
 
   return cachedMarketQuery(`market_intelligence:${limit}`, 8_000, async () => {
   const db = getDb();
+  const cutoff7d = new Date(Date.now() - 7 * 24 * 60 * 60 * 1000);
 
   try {
     const res = await db.execute(sql`
@@ -1796,6 +2019,7 @@ export async function listRecentMarketIntelligenceFeed(options?: {
           ELSE reverse(split_part(reverse(e.event_key), ':', 1))
         END
       WHERE e.network = 'solana'
+        AND e.event_timestamp >= ${cutoff7d.toISOString()}::timestamp
         AND m.symbol IS NOT NULL
         AND m.symbol <> 'UNKNOWN'
         AND (

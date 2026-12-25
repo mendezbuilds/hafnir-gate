@@ -156,14 +156,18 @@ export function getTrenchesLifecycleInfo(
       stage: "new",
       label: isInstant ? "HAFNIR · Instant Pool" : "HAFNIR · Bonding",
       badgeVariant: executionSupported ? "emerald" : "silver",
-      venueLabel: asset.dexId ?? (isInstant ? "Raydium CPMM" : "Meteora DBC"),
+      venueLabel: isInstant
+        ? (asset.dexId ?? "Raydium CPMM")
+        : "Meteora DBC",
       liquidityLabel: isInstant
         ? "Instant Pool Liquidity"
         : "Bonding-Curve Liquidity",
-      routeLabel: executionSupported
-        ? "Jupiter Aggregator · Verified Pool"
-        : isInstant
-          ? "Pool Verification Pending"
+      routeLabel: isInstant
+        ? executionSupported
+          ? "Jupiter Aggregator · Verified Pool"
+          : "Pool Verification Pending"
+        : executionSupported
+          ? "Meteora DBC Bonding Curve"
           : "Bonding Curve (Execution Unsupported)",
       executionSupported,
     };

@@ -99,7 +99,7 @@ describe("TrenchesSection automatic discovery refresh", () => {
     vi.restoreAllMocks();
   });
 
-  it("polls /api/markets/discover every 20s with sync=false (no RPC fallback) and renders newly ingested assets", async () => {
+  it("polls /api/markets/discover every 60s with sync=false (no RPC fallback) and renders newly ingested assets", async () => {
     const initialAsset = makeSolanaSpot({
       address: "MintInitial11111111111111111111111111111111",
       symbol: "INIT",
@@ -161,9 +161,9 @@ describe("TrenchesSection automatic discovery refresh", () => {
     expect(screen.getAllByText("INIT").length).toBeGreaterThan(0);
     expect(screen.queryByText("NEWV2")).not.toBeInTheDocument();
 
-    // Advance 20s to trigger automatic background poll
+    // Advance 60s to trigger automatic background poll
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.advanceTimersByTimeAsync(60_000);
     });
 
     expect(getDiscoverUrls()).toHaveLength(2);
@@ -229,7 +229,7 @@ describe("TrenchesSection automatic discovery refresh", () => {
     visibility = "hidden";
     await act(async () => {
       window.dispatchEvent(new Event("visibilitychange"));
-      await vi.advanceTimersByTimeAsync(25_000);
+      await vi.advanceTimersByTimeAsync(65_000);
     });
     expect(getDiscoverCount()).toBe(1);
 
@@ -680,9 +680,9 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
       "trenches-card-OLDNEW",
     ]);
 
-    // Advance 20s to confirm both discover and catalog poll on the 20s interval
+    // Advance 60s to confirm both discover and catalog poll on the 60s interval
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.advanceTimersByTimeAsync(60_000);
     });
     const catalogCallsAfterPoll = fetchMock.mock.calls
       .map((c) => String(c[0]))
@@ -1070,9 +1070,9 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
     const bondingBoard = screen.getByTestId("trenches-board-bonding");
     expect(within(bondingBoard).getByTestId("trenches-card-OLDBND")).toBeInTheDocument();
 
-    // Advance 20s to trigger next catalog poll returning only newerBond
+    // Advance 60s to trigger next catalog poll returning only newerBond
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.advanceTimersByTimeAsync(60_000);
     });
 
     // Both NEWBND (top) and OLDBND (retained below) are present
@@ -1249,9 +1249,9 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
       await vi.advanceTimersByTimeAsync(100);
     });
 
-    // Advance 5s so second /api/markets/live poll delivers updates for both Bonding & Graduated
+    // Advance 10s so second /api/markets/live poll delivers updates for both Bonding & Graduated
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_100);
+      await vi.advanceTimersByTimeAsync(10_100);
     });
 
     const bondingCard = within(screen.getByTestId("trenches-board-bonding")).getByTestId(
@@ -1375,9 +1375,9 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
     expect(within(pendingCard).getAllByText("$0.00").length).toBeGreaterThanOrEqual(4);
     expect(within(pendingCard).getByText("+0.0%")).toBeInTheDocument();
 
-    // Next 5s live poll delivers resolved metadata, logo, and pool metrics without page reload
+    // Next 10s live poll delivers resolved metadata, logo, and pool metrics without page reload
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_100);
+      await vi.advanceTimersByTimeAsync(10_100);
     });
 
     const resolvedCard = within(gradBoard).getByTestId("trenches-card-HCAT");
@@ -1515,7 +1515,7 @@ describe("Trenches lifecycle classification and new-launch discovery", () => {
     });
 
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(5_100);
+      await vi.advanceTimersByTimeAsync(10_100);
     });
 
     const bondCard = within(screen.getByTestId("trenches-board-bonding")).getByTestId(

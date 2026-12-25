@@ -2,6 +2,7 @@
 
 import { Activity, ExternalLink, Loader2 } from "lucide-react";
 import { Badge, GlassPanel } from "@/components/ui";
+import { getSolscanTxUrl } from "@/lib/explorer";
 import type { TerminalTradeItem } from "@/lib/services/token-terminal";
 
 interface SpotRecentTradesProps {
@@ -130,7 +131,7 @@ export function SpotRecentTrades({
                     <td className="px-4 py-2 text-right text-[#8fa3ae]">
                       {t.txHash && network === "solana" ? (
                         <a
-                          href={`https://solscan.io/tx/${encodeURIComponent(t.txHash)}`}
+                          href={getSolscanTxUrl(t.txHash)}
                           target="_blank"
                           rel="noreferrer"
                           className="inline-flex items-center gap-1 hover:text-[#84fbe0]"

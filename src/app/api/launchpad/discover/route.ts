@@ -33,11 +33,18 @@ export async function GET(request: NextRequest) {
   }
 
   const result = await listFirstPartyLaunchpadTokens(parsed.data);
-  return NextResponse.json({
-    page: parsed.data.page,
-    limit: parsed.data.limit,
-    total: result.total,
-    stats: result.stats,
-    items: result.items,
-  });
+  return NextResponse.json(
+    {
+      page: parsed.data.page,
+      limit: parsed.data.limit,
+      total: result.total,
+      stats: result.stats,
+      items: result.items,
+    },
+    {
+      headers: {
+        "Cache-Control": "public, s-maxage=15, stale-while-revalidate=30",
+      },
+    },
+  );
 }

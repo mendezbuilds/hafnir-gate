@@ -258,11 +258,32 @@ describe("Phase C Solana Launchpad builders & validation", () => {
     );
     expect(wrongOwnerRes.ok).toBe(false);
 
-    const validConfigData = Buffer.alloc(64);
+    const {
+      HAFNIR_DBC_DEVNET_FEE_CLAIMER,
+      HAFNIR_DBC_DEVNET_LEFTOVER_RECEIVER,
+      HAFNIR_DBC_DEVNET_QUOTE_MINT,
+      HAFNIR_DBC_FIXED_TOTAL_SUPPLY_RAW,
+      HAFNIR_DBC_MAINNET_CURVE_PARAMS,
+      METEORA_DBC_POOL_CONFIG_SIZE,
+    } = await import("../launchpad/meteora-dbc-config");
+    const mainnetFeeClaimer = (await Keypair.generate()).publicKey.toBase58();
+    process.env.HAFNIR_DBC_MAINNET_FEE_CLAIMER = mainnetFeeClaimer;
+    const validConfigData = Buffer.alloc(METEORA_DBC_POOL_CONFIG_SIZE);
     createHash("sha256")
       .update("account:PoolConfig")
       .digest()
       .copy(validConfigData, 0, 0, 8);
+    Buffer.from(new PublicKey(HAFNIR_DBC_DEVNET_QUOTE_MINT).toBytes()).copy(validConfigData, 8, 0, 32);
+    Buffer.from(new PublicKey(mainnetFeeClaimer).toBytes()).copy(validConfigData, 40, 0, 32);
+    Buffer.from(new PublicKey(mainnetFeeClaimer).toBytes()).copy(validConfigData, 72, 0, 32);
+    validConfigData.writeBigUInt64LE(HAFNIR_DBC_MAINNET_CURVE_PARAMS.cliffFeeNumerator, 104);
+    validConfigData[233] = 1;
+    validConfigData[235] = 9;
+    validConfigData[239] = 50;
+    validConfigData[241] = 50;
+    validConfigData[244] = 1;
+    validConfigData.writeBigUInt64LE(HAFNIR_DBC_FIXED_TOTAL_SUPPLY_RAW, 344);
+    validConfigData.writeBigUInt64LE(HAFNIR_DBC_FIXED_TOTAL_SUPPLY_RAW, 352);
     const validRes = await verifyMeteoraDbcConfigOnChain(
       {
         getAccountInfo: async () => ({
@@ -275,6 +296,7 @@ describe("Phase C Solana Launchpad builders & validation", () => {
     );
     expect(validRes.ok).toBe(true);
 
+    delete process.env.HAFNIR_DBC_MAINNET_FEE_CLAIMER;
     delete process.env.METEORA_DBC_CONFIG_DEVNET;
   });
 });

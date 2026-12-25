@@ -27,6 +27,8 @@ import {
   MINIMUM_PAYOUT_USD_SCALED,
   parseUsdToScaled,
   PLATFORM_PAYOUT_FEE_PCT,
+  REFERRAL_MINIMUM_PAYOUT_USD,
+  REFERRAL_MINIMUM_PAYOUT_USD_SCALED,
   validatePayoutDestinationAddress,
   type ConnectedPayoutWallet,
   type PayoutCertificateRecord,
@@ -146,7 +148,7 @@ export function computeRewardBalancesFromRows(params: {
     reservedScaled,
     totalPaidScaled,
     availableScaled,
-    isEligibleForPayout: availableScaled >= MINIMUM_PAYOUT_USD_SCALED,
+    isEligibleForPayout: availableScaled >= REFERRAL_MINIMUM_PAYOUT_USD_SCALED,
     awaitingEconomicsCount,
   };
 }
@@ -327,7 +329,7 @@ export async function getRewardsOverview(
       pendingRewardsUsd: formatScaledUsd2(balances.pendingScaled),
       reservedRewardsUsd: formatScaledUsd2(balances.reservedScaled),
       totalPaidUsd: formatScaledUsd2(balances.totalPaidScaled),
-      minimumPayoutUsd: MINIMUM_PAYOUT_USD,
+      minimumPayoutUsd: REFERRAL_MINIMUM_PAYOUT_USD,
       platformFeePct: PLATFORM_PAYOUT_FEE_PCT,
       isEligibleForPayout: balances.isEligibleForPayout,
       awaitingEconomicsCount: balances.awaitingEconomicsCount,
@@ -363,7 +365,7 @@ export async function createPayoutRequest(params: {
     };
   }
 
-  const { network, destinationType, destinationAddress, amountUsd } =
+  const { network, payoutSource, destinationType, destinationAddress, amountUsd } =
     parsed.data;
 
   const addrCheck = validatePayoutDestinationAddress(
@@ -374,12 +376,21 @@ export async function createPayoutRequest(params: {
     return { ok: false, status: 400, error: addrCheck.error };
   }
 
+  const minPayoutScaled =
+    payoutSource === "referral"
+      ? REFERRAL_MINIMUM_PAYOUT_USD_SCALED
+      : MINIMUM_PAYOUT_USD_SCALED;
+  const minPayoutLabel =
+    payoutSource === "referral"
+      ? REFERRAL_MINIMUM_PAYOUT_USD
+      : MINIMUM_PAYOUT_USD;
+
   const amountScaled = parseUsdToScaled(amountUsd);
-  if (amountScaled < MINIMUM_PAYOUT_USD_SCALED) {
+  if (amountScaled < minPayoutScaled) {
     return {
       ok: false,
       status: 400,
-      error: `Minimum payout request is $${MINIMUM_PAYOUT_USD} in confirmed available rewards.`,
+      error: `Minimum ${payoutSource} payout request is $${minPayoutLabel} in confirmed available rewards.`,
     };
   }
 
@@ -491,6 +502,7 @@ export async function createPayoutRequest(params: {
         idempotencyKey,
         userId: params.userId,
         network,
+        payoutSource,
         destinationType,
         destinationAddress: addrCheck.address,
         destinationAddressNormalized: addrCheck.normalized,

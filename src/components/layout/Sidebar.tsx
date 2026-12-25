@@ -16,6 +16,7 @@ import {
   PlusCircle,
   Rocket,
   Settings,
+  Swords,
   TrendingUp,
   Trophy,
   UserCircle2,
@@ -41,6 +42,7 @@ const NAV_ICONS: Record<NavSectionId, typeof LayoutDashboard> = {
   assets: Coins,
   trenches: Flame,
   perps: TrendingUp,
+  arena: Swords,
   competition: Trophy,
   referrals: Users,
   rewards: Gift,
@@ -300,7 +302,7 @@ export function Sidebar({
       {mobileOpen ? (
         <div className="fixed inset-0 z-40 flex lg:hidden">
           <div
-            className="fixed inset-0 bg-[#020406]/75 backdrop-blur-sm"
+            className="hafnir-glass-overlay fixed inset-0"
             onClick={onCloseMobile}
             aria-hidden="true"
           />

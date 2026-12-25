@@ -200,10 +200,10 @@ export function ReferralsClient() {
                 </GlassPanel>
                 <GlassPanel variant="nested" padding="sm">
                   <p className="font-mono text-[10px] uppercase tracking-wider text-[#5e727e]">
-                    Economics
+                    Claimable (0.05%)
                   </p>
-                  <p className="mt-1 text-xs font-semibold text-[#96aab6]">
-                    Unconfigured
+                  <p className="mt-1 font-mono text-lg font-bold text-[#3ef58a] tabular-nums">
+                    {formatUsd(overview.summary.claimableRewardUsd ?? "0")}
                   </p>
                 </GlassPanel>
               </div>

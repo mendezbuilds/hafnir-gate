@@ -22,7 +22,8 @@ export type AuthorizationErrorCode =
   | "ACCOUNT_SUSPENDED"
   | "ACCOUNT_RESTRICTED"
   | "TRADING_DISABLED"
-  | "TOKEN_CREATION_DISABLED";
+  | "TOKEN_CREATION_DISABLED"
+  | "ADMIN_REQUIRED";
 
 export type AuthorizationResult =
   | { ok: true; capabilities: UserAccountCapabilities }
@@ -151,6 +152,39 @@ export function checkTokenCreationCapability(
 }
 
 /**
+ * Enforces administrator eligibility: account must be active and have `platformRole = "admin"`.
+ */
+export function checkAdminCapability(
+  capabilities: UserAccountCapabilities,
+): AuthorizationResult {
+  if (capabilities.accountStatus === "suspended") {
+    return {
+      ok: false,
+      status: 403,
+      code: "ACCOUNT_SUSPENDED",
+      error: "Forbidden: Your account is suspended.",
+    };
+  }
+  if (capabilities.accountStatus === "restricted") {
+    return {
+      ok: false,
+      status: 403,
+      code: "ACCOUNT_RESTRICTED",
+      error: "Forbidden: Your account is restricted.",
+    };
+  }
+  if (capabilities.platformRole !== "admin") {
+    return {
+      ok: false,
+      status: 403,
+      code: "ADMIN_REQUIRED",
+      error: "Forbidden: Administrator access required.",
+    };
+  }
+  return { ok: true, capabilities };
+}
+
+/**
  * Fetches live account status, role, and capabilities from the database so
  * enforcement cannot be bypassed by stale session cookie caches.
  */
@@ -236,4 +270,15 @@ export async function requireTokenCreationCapability(
   const resolved = await resolveCapabilitiesOrFail(userId);
   if (!resolved.ok) return resolved;
   return checkTokenCreationCapability(resolved.capabilities);
+}
+
+/**
+ * Server-side guard for administrator-only API routes and services.
+ */
+export async function requireAdminCapability(
+  userId: string,
+): Promise<AuthorizationResult> {
+  const resolved = await resolveCapabilitiesOrFail(userId);
+  if (!resolved.ok) return resolved;
+  return checkAdminCapability(resolved.capabilities);
 }

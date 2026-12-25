@@ -1,4 +1,5 @@
 import { createHash, randomUUID } from "node:crypto";
+import { DynamicBondingCurveClient } from "@meteora-ag/dynamic-bonding-curve-sdk";
 import {
   Connection,
   Keypair,
@@ -7,13 +8,18 @@ import {
   SystemProgram,
   Transaction,
 } from "@solana/web3.js";
-import { desc, eq } from "drizzle-orm";
+import { and, desc, eq } from "drizzle-orm";
 import { requireTokenCreationCapability } from "@/lib/auth/authorization";
+import {
+  checkDistributedRateLimit,
+  type RateLimitExecutor,
+} from "@/lib/services/rate-limit/distributed";
 import {
   PLATFORM_ACTIVITY_EVENTS,
   recordIdempotentPlatformActivity,
 } from "@/lib/services/activity";
 import { getDb } from "@/lib/db";
+import { processConfirmedLaunchEffects } from "@/lib/services/unified-activity";
 import {
   marketAsset,
   nativeTokenLaunch,
@@ -35,6 +41,16 @@ import {
   prepareRobinhoodTokenLaunch,
 } from "./robinhood-launchpad";
 import {
+  resolveDbcFeeClaimerForCluster,
+  resolveDbcLeftoverReceiverForCluster,
+} from "./dbc-revenue";
+import {
+  decodeMeteoraDbcPoolConfigAccount,
+  HAFNIR_DBC_FIXED_TOTAL_SUPPLY,
+  HAFNIR_DBC_TOKEN_DECIMAL,
+  validateHafnirDbcPoolConfigRules,
+} from "./meteora-dbc-config";
+import {
   createAssociatedTokenAccountIdempotentInstruction,
   createInitializeMint2Instruction,
   createMetadataAccountV3Instruction,
@@ -53,6 +69,7 @@ import {
   METEORA_DBC_PROGRAM_ID,
   MINT_ACCOUNT_SIZE,
   RAYDIUM_CPMM_PROGRAM_IDS,
+  verifyMeteoraDammV2PoolAndVaults,
 } from "./solana-instructions";
 import {
   type ConfirmLaunchInput,
@@ -274,6 +291,32 @@ export async function verifyMeteoraDbcConfigOnChain(
         }
       }
     }
+    const decoded = decodeMeteoraDbcPoolConfigAccount(info.data);
+    if (!decoded) {
+      return {
+        ok: false,
+        error: `Configured Meteora DBC config (${configPubkey.toBase58()}) has truncated or invalid PoolConfig account data.`,
+      };
+    }
+    const feeClaimerCfg = resolveDbcFeeClaimerForCluster(cluster);
+    if (!feeClaimerCfg.ok) {
+      return feeClaimerCfg;
+    }
+    const leftoverCfg = resolveDbcLeftoverReceiverForCluster(cluster);
+    if (!leftoverCfg.ok) {
+      return leftoverCfg;
+    }
+    const conflicts = validateHafnirDbcPoolConfigRules(decoded, {
+      feeClaimer: feeClaimerCfg.address,
+      leftoverReceiver: leftoverCfg.address,
+      cluster,
+    });
+    if (conflicts.length > 0) {
+      return {
+        ok: false,
+        error: `Configured Meteora DBC config (${configPubkey.toBase58()}) does not meet HAFNIR fixed 1B supply requirements: ${conflicts.join("; ")}`,
+      };
+    }
     return { ok: true };
   } catch (err) {
     return {
@@ -338,7 +381,9 @@ function serializeLaunchRecord(
     tokenSymbol: row.tokenSymbol,
     decimals: row.decimals,
     description: row.description ?? null,
-    imageUrl: row.imageUrl ?? null,
+    imageUrl: row.imageUrl?.startsWith("data:image/")
+      ? row.metadataUri.replace("/metadata/", "/image/")
+      : (row.imageUrl ?? null),
     websiteUrl: row.websiteUrl ?? null,
     xUrl: row.xUrl ?? null,
     telegramUrl: row.telegramUrl ?? null,
@@ -447,10 +492,27 @@ export async function prepareSolanaTokenLaunch(
   const hasInitialBuy =
     Boolean(initialBuyAmount) && Number(initialBuyAmount) > 0;
 
+  if (launchProvider === "meteora_dbc") {
+    if (
+      Number(input.initialSupply) !== HAFNIR_DBC_FIXED_TOTAL_SUPPLY ||
+      input.decimals !== HAFNIR_DBC_TOKEN_DECIMAL
+    ) {
+      return {
+        ok: false,
+        error:
+          "Solana Bonding Curve (Meteora DBC) launches require a fixed total supply of 1,000,000,000 tokens and 9 decimals.",
+      };
+    }
+  }
+
   const effectiveInitialSupply =
-    launchProvider === "meteora_dbc" ? "1000000000" : input.initialSupply;
+    launchProvider === "meteora_dbc"
+      ? String(HAFNIR_DBC_FIXED_TOTAL_SUPPLY)
+      : input.initialSupply;
   const effectiveDecimals =
-    launchProvider === "meteora_dbc" ? 9 : input.decimals;
+    launchProvider === "meteora_dbc"
+      ? HAFNIR_DBC_TOKEN_DECIMAL
+      : input.decimals;
 
   const totalSupplyUnits = decimalStringToBaseUnits(
     effectiveInitialSupply,
@@ -1489,6 +1551,17 @@ export async function confirmSolanaTokenLaunch(
       return configCheck;
     }
 
+    if (
+      launch.decimals !== HAFNIR_DBC_TOKEN_DECIMAL ||
+      Number(launch.initialSupply) !== HAFNIR_DBC_FIXED_TOTAL_SUPPLY
+    ) {
+      return {
+        ok: false,
+        error:
+          "Meteora DBC supply verification failed: bonding curve launches require fixed 1,000,000,000 supply and 9 decimals.",
+      };
+    }
+
     const expectedMeteoraPoolAuthority = METEORA_DBC_POOL_AUTHORITY.toBase58();
     const isAllowedMeteoraAuthority = (auth: string | null) =>
       auth === null || auth === expectedMeteoraPoolAuthority;
@@ -1643,6 +1716,131 @@ export async function confirmSolanaTokenLaunch(
     verifiedCreationFeeTxSig = feeSig;
   }
 
+  // Verify optional creator initial-buy transaction on-chain before persisting confirmation
+  const hasExpectedInitialBuy =
+    Boolean(launch.initialBuyAmount) && Number(launch.initialBuyAmount) > 0;
+  const initialBuySigToVerify = input.initialBuyTxSignature?.trim() || null;
+
+  if (hasExpectedInitialBuy && !initialBuySigToVerify && !launch.initialBuyTxSignature) {
+    return {
+      ok: false,
+      error:
+        "Creator initial buy transaction signature (initialBuyTxSignature) is required when initial buy is configured.",
+    };
+  }
+
+  if (initialBuySigToVerify) {
+    let buyTx =
+      initialBuySigToVerify === input.txSignature ? onChainTx : null;
+    if (!buyTx) {
+      try {
+        buyTx = await connection.getTransaction(initialBuySigToVerify, {
+          commitment: "confirmed",
+          maxSupportedTransactionVersion: 0,
+        });
+      } catch (err) {
+        return {
+          ok: false,
+          error: `Unable to verify creator initial buy transaction on Solana ${cluster}: ${
+            err instanceof Error ? err.message : "RPC error"
+          }`,
+        };
+      }
+    }
+
+    if (!buyTx) {
+      return {
+        ok: false,
+        error:
+          "Creator initial buy transaction not found or not yet confirmed on-chain.",
+      };
+    }
+    if (buyTx.meta?.err) {
+      return {
+        ok: false,
+        error: `Creator initial buy transaction failed on-chain: ${JSON.stringify(buyTx.meta.err)}`,
+      };
+    }
+
+    const buyMsg = buyTx.transaction.message;
+    const buyResolvedKeys = buyMsg.getAccountKeys({
+      accountKeysFromLookups: buyTx.meta?.loadedAddresses,
+    });
+    const buyAccountKeys: string[] = [];
+    for (let i = 0; i < buyResolvedKeys.length; i += 1) {
+      const k = buyResolvedKeys.get(i);
+      if (k) buyAccountKeys.push(k.toBase58());
+    }
+
+    const buyCreatorIdx = buyAccountKeys.indexOf(launch.creatorWallet);
+    const isBuyCreatorSigner =
+      buyCreatorIdx >= 0 &&
+      (typeof buyMsg.isAccountSigner === "function"
+        ? buyMsg.isAccountSigner(buyCreatorIdx)
+        : buyCreatorIdx < (buyMsg.header?.numRequiredSignatures ?? 0));
+    if (!isBuyCreatorSigner) {
+      return {
+        ok: false,
+        error:
+          "Creator initial buy transaction was not signed by the expected launch creator wallet.",
+      };
+    }
+
+    if (!buyAccountKeys.includes(launch.tokenMintAddress)) {
+      return {
+        ok: false,
+        error:
+          "Creator initial buy transaction does not reference the launched token mint.",
+      };
+    }
+
+    const expectedVenueProgram =
+      launch.launchProvider === "meteora_dbc"
+        ? METEORA_DBC_PROGRAM_ID.toBase58()
+        : launch.launchProvider === "meteora_damm_v2"
+          ? METEORA_DAMM_V2_PROGRAM_ID.toBase58()
+          : RAYDIUM_CPMM_PROGRAM_IDS[cluster].toBase58();
+
+    if (!buyAccountKeys.includes(expectedVenueProgram)) {
+      return {
+        ok: false,
+        error: `Creator initial buy transaction did not invoke the expected ${launch.launchProvider} program.`,
+      };
+    }
+
+    // Verify token balance increased for creator when token balance metadata is present
+    const preTokens = buyTx.meta?.preTokenBalances ?? [];
+    const postTokens = buyTx.meta?.postTokenBalances ?? [];
+    if (postTokens.length > 0) {
+      const preByIdx = new Map(
+        preTokens.map((t) => [
+          t.accountIndex,
+          BigInt(t.uiTokenAmount?.amount ?? "0"),
+        ]),
+      );
+      let creatorReceivedTokens = BigInt(0);
+      for (const post of postTokens) {
+        if (
+          post.owner === launch.creatorWallet &&
+          post.mint === launch.tokenMintAddress
+        ) {
+          const preAmt = preByIdx.get(post.accountIndex) ?? BigInt(0);
+          const postAmt = BigInt(post.uiTokenAmount?.amount ?? "0");
+          if (postAmt > preAmt) {
+            creatorReceivedTokens += postAmt - preAmt;
+          }
+        }
+      }
+      if (creatorReceivedTokens <= BigInt(0)) {
+        return {
+          ok: false,
+          error:
+            "Creator initial buy transaction did not deliver any launched tokens to the creator wallet.",
+        };
+      }
+    }
+  }
+
   let catalogAssetId: string | null = null;
   if (launch.network === "solana") {
     const origin =
@@ -1777,6 +1975,18 @@ export async function confirmSolanaTokenLaunch(
       await verifyAndAssessAsset("solana", launch.tokenMintAddress);
     } catch {
       // Non-fatal
+    }
+
+    if (updated.creatorUserId) {
+      try {
+        await processConfirmedLaunchEffects({
+          launchId: updated.id,
+          userId: updated.creatorUserId,
+          confirmedAt,
+        });
+      } catch {
+        // Non-fatal
+      }
     }
   }
 
@@ -2561,4 +2771,212 @@ export async function syncSolanaBondingGraduation(
   }
 
   return { ok: true, updated: true };
+}
+
+/**
+ * Cooldown-gated batch detector for HAFNIR Solana Mainnet Meteora DBC pools
+ * that have graduated on-chain (`isMigrated === 1`) to Meteora DAMM v2.
+ */
+export async function syncHafnirDbcGraduationsBatch(options?: {
+  network?: "solana" | "solana-devnet";
+  nowMs?: number;
+  force?: boolean;
+  dbOverride?: RateLimitExecutor;
+  connectionOverride?: Connection;
+}): Promise<{ checked: number; graduated: number; skippedCooldown: boolean }> {
+  const targetNetwork: "solana" | "solana-devnet" =
+    options?.network === "solana-devnet" ? "solana-devnet" : "solana";
+  const cluster = resolveLaunchCluster(targetNetwork);
+
+  if (!options?.force) {
+    const gate = await checkDistributedRateLimit({
+      scope: "hafnir_dbc_graduation_sync",
+      identifier: targetNetwork,
+      maxRequests: 1,
+      windowMs: 60_000,
+      nowMs: options?.nowMs,
+      dbOverride: options?.dbOverride,
+      allowTestFallback: true,
+    });
+    if (!gate.allowed) {
+      return { checked: 0, graduated: 0, skippedCooldown: true };
+    }
+  }
+
+  let db: ReturnType<typeof getDb>;
+  let candidates: Array<typeof nativeTokenLaunch.$inferSelect> = [];
+  try {
+    db = getDb();
+    if (typeof db?.select !== "function") {
+      return { checked: 0, graduated: 0, skippedCooldown: false };
+    }
+    candidates = await db
+      .select()
+      .from(nativeTokenLaunch)
+      .where(
+        and(
+          eq(nativeTokenLaunch.network, targetNetwork),
+          eq(nativeTokenLaunch.launchPlatform, "hafnir"),
+          eq(nativeTokenLaunch.launchMechanism, "bonding_curve"),
+          eq(nativeTokenLaunch.launchStatus, "confirmed"),
+          eq(nativeTokenLaunch.graduated, false),
+        ),
+      )
+      .orderBy(desc(nativeTokenLaunch.confirmedAt))
+      .limit(25);
+  } catch {
+    return { checked: 0, graduated: 0, skippedCooldown: false };
+  }
+
+  if (candidates.length === 0) {
+    return { checked: 0, graduated: 0, skippedCooldown: false };
+  }
+
+  const validCandidates: Array<{
+    launch: typeof nativeTokenLaunch.$inferSelect;
+    poolPk: PublicKey;
+  }> = [];
+  for (const launch of candidates) {
+    const poolAddr = (launch.curveAddress ?? launch.poolAddress)?.trim();
+    if (!poolAddr) continue;
+    try {
+      validCandidates.push({ launch, poolPk: new PublicKey(poolAddr) });
+    } catch {
+      // Skip malformed pool address
+    }
+  }
+
+  if (validCandidates.length === 0) {
+    return { checked: 0, graduated: 0, skippedCooldown: false };
+  }
+
+  const connection =
+    options?.connectionOverride ??
+    new Connection(getSolanaLaunchRpcUrl(cluster), "confirmed");
+
+  let poolInfos: Awaited<ReturnType<Connection["getMultipleAccountsInfo"]>>;
+  try {
+    poolInfos = await connection.getMultipleAccountsInfo(
+      validCandidates.map((c) => c.poolPk),
+      "confirmed",
+    );
+  } catch {
+    return { checked: 0, graduated: 0, skippedCooldown: false };
+  }
+
+  const dbcClient = new DynamicBondingCurveClient(
+    connection as never,
+    "confirmed",
+  );
+  const dbcProgramStr = METEORA_DBC_PROGRAM_ID.toBase58();
+
+  const migratedCandidates: Array<{
+    launch: typeof nativeTokenLaunch.$inferSelect;
+    dammPoolPk: PublicKey;
+    tokenAVaultPk: PublicKey;
+    tokenBVaultPk: PublicKey;
+    quoteMint: string;
+  }> = [];
+
+  for (let i = 0; i < validCandidates.length; i += 1) {
+    const info = poolInfos[i];
+    if (!info || String(info.owner) !== dbcProgramStr) continue;
+
+    try {
+      const vp = dbcClient.program.coder.accounts.decode(
+        "virtualPool",
+        Buffer.from(info.data),
+      ) as { poolState?: Record<string, unknown> };
+      const ps = vp.poolState ?? (vp as unknown as Record<string, unknown>);
+      const isMigrated = Number(ps.isMigrated ?? 0) !== 0;
+      if (!isMigrated) continue;
+
+      const launch = validCandidates[i].launch;
+      if (ps.baseMint && typeof (ps.baseMint as { toBase58?: unknown }).toBase58 === "function") {
+        const onChainBaseMint = (ps.baseMint as PublicKey).toBase58();
+        if (onChainBaseMint !== launch.tokenMintAddress) continue;
+      }
+
+      const quoteMint = launch.quoteMintAddress ?? SOLANA_WSOL_MINT;
+      const dammAddrs = await findMeteoraDammV2Addresses({
+        tokenAMint: new PublicKey(launch.tokenMintAddress),
+        tokenBMint: new PublicKey(quoteMint),
+      });
+      migratedCandidates.push({
+        launch,
+        dammPoolPk: dammAddrs.pool,
+        tokenAVaultPk: dammAddrs.tokenAVault,
+        tokenBVaultPk: dammAddrs.tokenBVault,
+        quoteMint,
+      });
+    } catch {
+      // Skip unparseable DBC pool account
+    }
+  }
+
+  if (migratedCandidates.length === 0) {
+    return {
+      checked: validCandidates.length,
+      graduated: 0,
+      skippedCooldown: false,
+    };
+  }
+
+  const dammProgramStr = METEORA_DAMM_V2_PROGRAM_ID.toBase58();
+  let dammInfos: Awaited<ReturnType<Connection["getMultipleAccountsInfo"]>>;
+  try {
+    dammInfos = await connection.getMultipleAccountsInfo(
+      migratedCandidates.map((m) => m.dammPoolPk),
+      "confirmed",
+    );
+  } catch {
+    return {
+      checked: validCandidates.length,
+      graduated: 0,
+      skippedCooldown: false,
+    };
+  }
+
+  let graduated = 0;
+  for (let i = 0; i < migratedCandidates.length; i += 1) {
+    const item = migratedCandidates[i];
+    const dammInfo = dammInfos[i];
+    if (!dammInfo || String(dammInfo.owner) !== dammProgramStr) continue;
+
+    if (targetNetwork === "solana-devnet") {
+      const verifiedDamm = await verifyMeteoraDammV2PoolAndVaults(connection, {
+        pool: item.dammPoolPk,
+        tokenAVault: item.tokenAVaultPk,
+        tokenBVault: item.tokenBVaultPk,
+      }).catch(() => ({ ok: false as const, error: "RPC error" }));
+      if (!verifiedDamm.ok) continue;
+    }
+
+    const dammPoolAddress = item.dammPoolPk.toBase58();
+    const res = await syncSolanaBondingGraduation(
+      item.launch.tokenMintAddress,
+      dammPoolAddress,
+    );
+    if (res.ok && res.updated) {
+      graduated += 1;
+      if (item.launch.assetId && targetNetwork === "solana") {
+        await upsertMarketPool({
+          network: "solana",
+          poolAddress: dammPoolAddress,
+          baseAssetId: item.launch.assetId,
+          quoteSymbol: item.launch.quoteSymbol ?? "SOL",
+          quoteAddress: item.quoteMint,
+          dexId: "meteora_damm_v2",
+          poolCreatedAt: new Date(),
+          providerSource: "meteora_damm_v2",
+        }).catch(() => null);
+      }
+    }
+  }
+
+  return {
+    checked: validCandidates.length,
+    graduated,
+    skippedCooldown: false,
+  };
 }

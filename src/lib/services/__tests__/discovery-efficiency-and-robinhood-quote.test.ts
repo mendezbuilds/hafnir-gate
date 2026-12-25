@@ -78,7 +78,7 @@ describe("Solana Discovery Efficiency & Robinhood Quote-Token Integrity", () => 
     vi.resetModules();
   });
 
-  it("GlobalNetworkProvider mount requests sync=false so page loads do not trigger discovery sync", async () => {
+  it("GlobalNetworkProvider mount uses lightweight /api/markets/health instead of heavy /api/markets/discover", async () => {
     const fetchSpy = vi.fn(async () =>
       new Response(JSON.stringify({ providerStatus: {} }), {
         status: 200,
@@ -104,8 +104,7 @@ describe("Solana Discovery Efficiency & Robinhood Quote-Token Integrity", () => 
     });
 
     const calledUrl = String((fetchSpy.mock.calls[0] as unknown[])[0]);
-    expect(calledUrl).toContain("/api/markets/discover");
-    expect(calledUrl).toContain("sync=false");
+    expect(calledUrl).toBe("/api/markets/health");
   });
 
   it("GET /api/markets/discover?sync=false skips syncExternalMarketsToCatalog completely", async () => {
@@ -121,6 +120,7 @@ describe("Solana Discovery Efficiency & Robinhood Quote-Token Integrity", () => 
     vi.doMock("@/lib/services/market-catalog", () => ({
       listCatalogAssets: vi.fn(async () => ({ items: [], total: 0 })),
       mapCatalogAssetToSpotAsset: vi.fn((r: unknown) => r),
+      enrichCatalogAssetsWithDbTradeCounts: vi.fn(async (items: unknown[]) => items),
     }));
     vi.doMock("@/lib/market-engine", async () => {
       const actual = await vi.importActual<typeof import("@/lib/market-engine")>(

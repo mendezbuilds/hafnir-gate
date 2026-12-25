@@ -217,11 +217,24 @@ describe("Solana Launchpad E2E ($1 Fee, Instant Pool, Bonding Curve, Graduation)
   });
 
   it("prepares & confirms Solana Bonding Curve (Meteora DBC) with $1 fee, platformFeeLedger, Trenches registration, and graduation", async () => {
-    const poolConfigData = Buffer.alloc(64);
+    const poolConfigData = Buffer.alloc(1048);
     createHash("sha256")
       .update("account:PoolConfig")
       .digest()
       .copy(poolConfigData, 0, 0, 8);
+    const mainnetDbcFeeClaimer = (await Keypair.generate()).publicKey.toBase58();
+    process.env.HAFNIR_DBC_MAINNET_FEE_CLAIMER = mainnetDbcFeeClaimer;
+    Buffer.from(new PublicKey(SOLANA_WSOL_MINT).toBytes()).copy(poolConfigData, 8, 0, 32);
+    Buffer.from(new PublicKey(mainnetDbcFeeClaimer).toBytes()).copy(poolConfigData, 40, 0, 32);
+    Buffer.from(new PublicKey(mainnetDbcFeeClaimer).toBytes()).copy(poolConfigData, 72, 0, 32);
+    poolConfigData.writeBigUInt64LE(BigInt("12500000"), 104);
+    poolConfigData[233] = 1;
+    poolConfigData[235] = 9;
+    poolConfigData[239] = 50;
+    poolConfigData[241] = 50;
+    poolConfigData[244] = 1;
+    poolConfigData.writeBigUInt64LE(BigInt("1000000000000000000"), 344);
+    poolConfigData.writeBigUInt64LE(BigInt("1000000000000000000"), 352);
     mockGetAccountInfo.mockResolvedValue({
       owner: METEORA_DBC_PROGRAM_ID,
       data: poolConfigData,
@@ -2092,7 +2105,7 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
       expect(mockDb.insert).not.toHaveBeenCalled();
 
       // Valid WSOL PoolConfig on Devnet -> prepares 1-step DBC launch cleanly without Creator Buy
-      const validConfig = Buffer.alloc(72);
+      const validConfig = Buffer.alloc(1048);
       createHash("sha256")
         .update("account:PoolConfig")
         .digest()
@@ -2103,6 +2116,16 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
         0,
         32,
       );
+      Buffer.from(new PublicKey("3qssW5ztUsks9Po21CSgyAGr5bo7Afp5pdWvC9jXD3EF").toBytes()).copy(validConfig, 40, 0, 32);
+      Buffer.from(new PublicKey("3qssW5ztUsks9Po21CSgyAGr5bo7Afp5pdWvC9jXD3EF").toBytes()).copy(validConfig, 72, 0, 32);
+      validConfig.writeBigUInt64LE(BigInt("12500000"), 104);
+      validConfig[233] = 1;
+      validConfig[235] = 9;
+      validConfig[239] = 50;
+      validConfig[241] = 50;
+      validConfig[244] = 1;
+      validConfig.writeBigUInt64LE(BigInt("1000000000000000000"), 344);
+      validConfig.writeBigUInt64LE(BigInt("1000000000000000000"), 352);
       mockGetAccountInfo.mockResolvedValueOnce({
         owner: METEORA_DBC_PROGRAM_ID,
         data: validConfig,
@@ -2333,6 +2356,16 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
     new PublicKey(SOLANA_WSOL_MINT).toBytes().forEach((b, i) => {
       validConfig[8 + i] = b;
     });
+    Buffer.from(new PublicKey("3qssW5ztUsks9Po21CSgyAGr5bo7Afp5pdWvC9jXD3EF").toBytes()).copy(validConfig, 40, 0, 32);
+    Buffer.from(new PublicKey("3qssW5ztUsks9Po21CSgyAGr5bo7Afp5pdWvC9jXD3EF").toBytes()).copy(validConfig, 72, 0, 32);
+    validConfig.writeBigUInt64LE(BigInt("12500000"), 104);
+    validConfig[233] = 1;
+    validConfig[235] = 9;
+    validConfig[239] = 50;
+    validConfig[241] = 50;
+    validConfig[244] = 1;
+    validConfig.writeBigUInt64LE(BigInt("1000000000000000000"), 344);
+    validConfig.writeBigUInt64LE(BigInt("1000000000000000000"), 352);
 
     try {
       mockDb.select.mockImplementation(() => ({

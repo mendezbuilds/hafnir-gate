@@ -17,7 +17,7 @@ import {
 } from "lucide-react";
 import { Badge, Button, GlassPanel, Input } from "@/components/ui";
 import { useWalletModal } from "@/features/wallet/components/WalletProviders";
-import { profileUpdateSchema } from "@/lib/profile/validation";
+import { profilePatchSchema } from "@/lib/profile/validation";
 
 export interface LinkedWalletRecord {
   id: string;
@@ -35,6 +35,10 @@ interface SettingsProfileClientProps {
     email: string | null;
     emailVerified: boolean;
     image: string | null;
+    bio?: string | null;
+    websiteUrl?: string | null;
+    xHandle?: string | null;
+    isPublicProfile?: boolean;
   };
   initialWallets: LinkedWalletRecord[];
 }
@@ -55,6 +59,12 @@ export function SettingsProfileClient({
   const [name, setName] = useState(initialUser.name);
   const [email, setEmail] = useState(initialUser.email ?? "");
   const [image, setImage] = useState(initialUser.image ?? "");
+  const [bio, setBio] = useState(initialUser.bio ?? "");
+  const [websiteUrl, setWebsiteUrl] = useState(initialUser.websiteUrl ?? "");
+  const [xHandle, setXHandle] = useState(initialUser.xHandle ?? "");
+  const [isPublicProfile, setIsPublicProfile] = useState(
+    initialUser.isPublicProfile ?? false,
+  );
   const [wallets, setWallets] = useState<LinkedWalletRecord[]>(initialWallets);
 
   const [fieldErrors, setFieldErrors] = useState<Record<string, string>>({});
@@ -81,11 +91,15 @@ export function SettingsProfileClient({
     setStatusMessage(null);
     setErrorMessage(null);
 
-    const parsed = profileUpdateSchema.safeParse({
+    const parsed = profilePatchSchema.safeParse({
       username,
       name,
       email,
       image,
+      bio,
+      websiteUrl,
+      xHandle,
+      isPublicProfile,
     });
 
     if (!parsed.success) {
@@ -259,7 +273,68 @@ export function SettingsProfileClient({
               onChange={(e) => setImage(e.target.value)}
               error={fieldErrors.image}
             />
+
+            <Input
+              name="websiteUrl"
+              type="url"
+              label="Website URL"
+              placeholder="https://hafnir.systems"
+              value={websiteUrl}
+              onChange={(e) => setWebsiteUrl(e.target.value)}
+              error={fieldErrors.websiteUrl}
+            />
+
+            <Input
+              name="xHandle"
+              label="X / Twitter Handle"
+              placeholder="hafnir_trader"
+              leftAddon={<AtSign className="h-4 w-4" />}
+              value={xHandle}
+              onChange={(e) => setXHandle(e.target.value)}
+              error={fieldErrors.xHandle}
+            />
           </div>
+
+          <div>
+            <label
+              htmlFor="profile-bio"
+              className="mb-1.5 block text-xs font-medium text-[#cfdce3]"
+            >
+              Trader Bio
+            </label>
+            <textarea
+              id="profile-bio"
+              name="bio"
+              rows={3}
+              maxLength={280}
+              placeholder="Tell other traders about your strategy..."
+              value={bio}
+              onChange={(e) => setBio(e.target.value)}
+              className="w-full rounded-xl border border-white/[0.1] bg-[#04080b]/80 px-3.5 py-2.5 text-sm text-[#f4f8fa] placeholder:text-[#5d707b] focus:border-[#19e6a2]/50 focus:outline-none"
+            />
+            {fieldErrors.bio ? (
+              <p className="mt-1 text-xs text-rose-400">{fieldErrors.bio}</p>
+            ) : null}
+          </div>
+
+          <label className="flex items-center justify-between gap-3 rounded-xl border border-white/[0.08] bg-white/[0.02] px-4 py-3 cursor-pointer">
+            <div>
+              <p className="text-sm font-medium text-[#f4f8fa]">
+                Public Trader Profile
+              </p>
+              <p className="text-xs text-[#96aab6]">
+                Allow other HAFNIR traders to view your profile, Arena career,
+                badges, and verified stats at /profile/
+                {username || "your-username"}.
+              </p>
+            </div>
+            <input
+              type="checkbox"
+              checked={isPublicProfile}
+              onChange={(e) => setIsPublicProfile(e.target.checked)}
+              className="h-4 w-4 accent-[#19e6a2]"
+            />
+          </label>
 
           <div className="flex flex-wrap items-center gap-3">
             <Button

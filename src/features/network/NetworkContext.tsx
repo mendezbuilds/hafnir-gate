@@ -62,6 +62,39 @@ interface HealthProbeResponse {
   };
 }
 
+const HEALTH_CLIENT_TTL_MS = 30_000;
+let cachedHealthProbe: { value: HealthProbeResponse; expiresAt: number } | null =
+  null;
+let inFlightHealthProbe: Promise<HealthProbeResponse | null> | null = null;
+
+async function fetchLightweightHealthProbe(): Promise<HealthProbeResponse | null> {
+  const now = Date.now();
+  if (cachedHealthProbe && cachedHealthProbe.expiresAt > now) {
+    return cachedHealthProbe.value;
+  }
+  if (inFlightHealthProbe) {
+    return inFlightHealthProbe;
+  }
+
+  inFlightHealthProbe = fetch("/api/markets/health")
+    .then((res) => (res.ok ? (res.json() as Promise<HealthProbeResponse>) : null))
+    .then((data) => {
+      if (data) {
+        cachedHealthProbe = {
+          value: data,
+          expiresAt: Date.now() + HEALTH_CLIENT_TTL_MS,
+        };
+      }
+      return data;
+    })
+    .catch(() => null)
+    .finally(() => {
+      inFlightHealthProbe = null;
+    });
+
+  return inFlightHealthProbe;
+}
+
 export function GlobalNetworkProvider({
   children,
   initialNetwork = "all",
@@ -85,9 +118,8 @@ export function GlobalNetworkProvider({
 
   useEffect(() => {
     let cancelled = false;
-    fetch("/api/markets/discover?ecosystem=all&limit=1&sync=false")
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: HealthProbeResponse | null) => {
+    fetchLightweightHealthProbe()
+      .then((data) => {
         if (!cancelled && data) setHealthProbe(data);
       })
       .catch(() => {

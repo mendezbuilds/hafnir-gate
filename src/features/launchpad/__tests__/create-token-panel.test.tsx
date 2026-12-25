@@ -17,22 +17,25 @@ const {
   mockDevnetConfirm,
   mockConnectionCtor,
   mockOpenWalletModal,
+  mockWalletOverride,
 } = vi.hoisted(() => ({
   mockSendSolTx: vi.fn(),
   mockMainnetConfirm: vi.fn(),
   mockDevnetConfirm: vi.fn(),
   mockConnectionCtor: vi.fn(),
   mockOpenWalletModal: vi.fn(),
+  mockWalletOverride: { current: null as Record<string, unknown> | null },
 }));
 
 const TEST_WALLET = new PublicKey("Vote111111111111111111111111111111111111111");
 
 vi.mock("@solana/wallet-adapter-react", () => ({
-  useWallet: () => ({
-    publicKey: TEST_WALLET,
-    connected: true,
-    sendTransaction: mockSendSolTx,
-  }),
+  useWallet: () =>
+    mockWalletOverride.current ?? {
+      publicKey: TEST_WALLET,
+      connected: true,
+      sendTransaction: mockSendSolTx,
+    },
   useConnection: () => ({
     connection: {
       rpcEndpoint: "https://mainnet-provider.example.test",
@@ -44,9 +47,10 @@ vi.mock("@solana/wallet-adapter-react", () => ({
 vi.mock("@solana/web3.js", async () => {
   const actual =
     await vi.importActual<typeof import("@solana/web3.js")>("@solana/web3.js");
-  class MockConnection {
+    class MockConnection {
     rpcEndpoint: string;
     confirmTransaction = mockDevnetConfirm;
+    sendRawTransaction = vi.fn(async () => "5xAdapterSignedSig111");
     constructor(endpoint: string) {
       this.rpcEndpoint = endpoint;
       mockConnectionCtor(endpoint);
@@ -1082,5 +1086,124 @@ describe("CreateTokenPanel RPC & blockheight confirmation", () => {
     fireEvent.click(await screen.findByRole("button", { name: /Sign & Launch/i }));
     await screen.findByText(/Index Fix Token \(IDXF\) Confirmed On-Chain/i);
     expect(mockSendSolTx).toHaveBeenCalledTimes(4);
+  });
+
+  it("uses connected wallet.adapter.signTransaction when useWallet() connected React state is stale (avoids not connected error)", async () => {
+    const txBase64 = await buildDummyLegacyTxBase64(
+      "EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTNT1N",
+    );
+    const adapterSignTx = vi.fn(async (tx: VersionedTransaction) => tx);
+    const staleSendTx = vi.fn(async () => {
+      throw new Error("not connected");
+    });
+    mockWalletOverride.current = {
+      publicKey: null,
+      connected: false,
+      wallet: {
+        adapter: {
+          name: "Phantom",
+          connected: true,
+          publicKey: TEST_WALLET,
+          signTransaction: adapterSignTx,
+        },
+      },
+      signTransaction: undefined,
+      sendTransaction: staleSendTx,
+    };
+    mockDevnetConfirm.mockResolvedValue({ value: { err: null } });
+
+    const confirmedRecord = {
+      id: "launch_dbc_stale_state",
+      network: "solana-devnet",
+      launchMechanism: "bonding_curve",
+      launchProvider: "meteora_dbc",
+      tokenName: "Stale State Coin",
+      tokenSymbol: "SSC",
+      tokenMintAddress: "MintStale1111111111111111111111111111111111",
+      txSignature: "5xAdapterSignedSig111",
+      launchStatus: "confirmed",
+      feeStatus: "paid",
+      graduated: false,
+    };
+
+    vi.spyOn(globalThis, "fetch").mockImplementation(async (input: RequestInfo | URL) => {
+      const url = String(input);
+      if (url.includes("/api/launchpad/fee-quote")) {
+        return new Response(
+          JSON.stringify({
+            network: "solana-devnet",
+            amountUsd: "1.00",
+            nativeSymbol: "SOL",
+            treasuryConfigured: true,
+            treasuryAddress: "4G6WyKp3xPVKwyGsWwSxS7YPVCeqG5MLMn3g6GowSuSQ",
+            feeRouterConfigured: true,
+            bondingFactoryConfigured: false,
+            quoteAvailable: true,
+            amountWei: "10000000",
+            amountEthFormatted: "0.01",
+            ethPriceUsd: "100.00",
+            unavailableReason: null,
+          }),
+          { status: 200 },
+        );
+      }
+      if (url.includes("/api/launchpad/prepare")) {
+        return new Response(
+          JSON.stringify({
+            launchId: "launch_dbc_stale_state",
+            chainFamily: "solana",
+            cluster: "devnet",
+            launchProvider: "meteora_dbc",
+            tokenMintAddress: "MintStale1111111111111111111111111111111111",
+            serializedTransactions: [txBase64],
+            transactionLabels: ["Launch Meteora Dynamic Bonding Curve"],
+            transactionStepKinds: ["pool_init"],
+            blockhash: "EkSnNWid2cvwEVnVx9aBqawnmiCNiDgp3gUdkDPTNT1N",
+            lastValidBlockHeight: 777777,
+            metadataUri: "https://hafnir.app/api/launchpad/metadata/1",
+            reviewSummary: {
+              name: "Stale State Coin",
+              symbol: "SSC",
+              decimals: 9,
+              initialSupply: "1000000000",
+              initialLiquidity: "80% Meteora DBC Curve",
+              initialBuySummary: null,
+              estimatedInitialBuyTokens: null,
+              graduationTarget: "85 SOL",
+              estimatedNetworkFee: "~0.015 SOL",
+              authorityGuarantee: "Revoked",
+              providerLabel: "Meteora DBC",
+            },
+          }),
+          { status: 201 },
+        );
+      }
+      if (url.includes("/api/launchpad/confirm")) {
+        return new Response(JSON.stringify({ launch: confirmedRecord }), {
+          status: 200,
+        });
+      }
+      return new Response(JSON.stringify({}), { status: 200 });
+    });
+
+    try {
+      renderPanel();
+      fireEvent.change(screen.getByPlaceholderText(/Hafnir Pepe/i), {
+        target: { value: "Stale State Coin" },
+      });
+      fireEvent.change(screen.getByPlaceholderText(/HPEPE/i), {
+        target: { value: "SSC" },
+      });
+      fireEvent.click(
+        screen.getByRole("button", { name: /Review Launch Transaction/i }),
+      );
+      fireEvent.click(await screen.findByRole("button", { name: /Sign & Launch/i }));
+
+      await screen.findByText(/Stale State Coin \(SSC\) Confirmed On-Chain/i);
+      expect(adapterSignTx).toHaveBeenCalledTimes(1);
+      expect(staleSendTx).not.toHaveBeenCalled();
+    } finally {
+      mockWalletOverride.current = null;
+    }
   });
 });

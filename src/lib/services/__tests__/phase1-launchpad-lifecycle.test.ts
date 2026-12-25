@@ -107,7 +107,16 @@ describe("Phase 1: First-Party Launchpad & Unified Market Lifecycle", () => {
       },
     });
     expect(isConfirmedGraduatedSpotAsset(bondingLaunch)).toBe(false);
-    expect(isExecutionEligibleSpotAsset(bondingLaunch)).toBe(false);
+    expect(isExecutionEligibleSpotAsset(bondingLaunch)).toBe(true);
+
+    const bondingLaunchNoPool = makeSpotAsset({
+      origin: "hafnir_bonding",
+      dexId: "meteora_dbc",
+      primaryPoolAddress: null,
+      graduated: false,
+      bondingCurve: null,
+    });
+    expect(isExecutionEligibleSpotAsset(bondingLaunchNoPool)).toBe(false);
 
     const externalGraduated = makeSpotAsset({
       origin: "pumpfun",
@@ -237,8 +246,8 @@ describe("Phase 1: First-Party Launchpad & Unified Market Lifecycle", () => {
       graduated: false,
     });
     const externalBondingCatalog = makeSpotAsset({
-      canonicalId: "spot:solana:PumpExt1",
-      address: "PumpExt1",
+      canonicalId: "spot:solana:PumpExt111111111111111111111111111111111111",
+      address: "PumpExt111111111111111111111111111111111111",
       origin: "pumpfun",
       dexId: "pumpfun",
       graduated: false,
@@ -256,8 +265,8 @@ describe("Phase 1: First-Party Launchpad & Unified Market Lifecycle", () => {
     });
     // Live discover payload omits bondingCurve & origin
     const externalBondingDiscover = makeSpotAsset({
-      canonicalId: "spot:solana:PumpExt1",
-      address: "PumpExt1",
+      canonicalId: "spot:solana:PumpExt111111111111111111111111111111111111",
+      address: "PumpExt111111111111111111111111111111111111",
       origin: undefined,
       dexId: "pumpfun",
       graduated: false,

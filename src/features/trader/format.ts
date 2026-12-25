@@ -1,3 +1,4 @@
+import { getExplorerTxUrl as buildExplorerTxUrl } from "@/lib/explorer";
 import type { SupportedNetwork, ValuationStatus } from "@/lib/services/trader-overview";
 
 export function formatUsdAmount(rawUsd: string | null): string {
@@ -65,11 +66,8 @@ export function getExplorerTxUrl(
   txSignature: string | null,
 ): string | null {
   if (!txSignature) return null;
-  if (network === "solana") {
-    return `https://solscan.io/tx/${encodeURIComponent(txSignature)}`;
-  }
-  if (network === "robinhood") {
-    return `https://robinhoodchain.blockscout.com/tx/${encodeURIComponent(txSignature)}`;
+  if (network === "solana" || network === "robinhood") {
+    return buildExplorerTxUrl(network, txSignature);
   }
   return null;
 }

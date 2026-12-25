@@ -8,6 +8,7 @@ export type NavSectionId =
   | "assets"
   | "trenches"
   | "perps"
+  | "arena"
   | "competition"
   | "referrals"
   | "rewards"

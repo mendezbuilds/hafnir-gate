@@ -13,6 +13,7 @@ import Link from "next/link";
 import { useState } from "react";
 import { HafnirLogo } from "@/components/brand/HafnirLogo";
 import { Badge, Button, GlassPanel } from "@/components/ui";
+import { getExplorerTxUrl } from "@/lib/explorer";
 import type { PayoutCertificateRecord } from "@/lib/services/rewards/types";
 
 interface PayoutCertificateViewProps {
@@ -95,10 +96,10 @@ export function PayoutCertificateView({
   const networkLabel =
     certificate.network === "solana" ? "Solana" : "Robinhood Chain (4663)";
 
-  const explorerUrl =
-    certificate.network === "solana"
-      ? `https://explorer.solana.com/tx/${certificate.txSignature}`
-      : `https://robinhoodchain.blockscout.com/tx/${certificate.txSignature}`;
+  const explorerUrl = getExplorerTxUrl(
+    certificate.network,
+    certificate.txSignature,
+  );
 
   return (
     <div className="mx-auto flex w-full max-w-3xl flex-col gap-4">

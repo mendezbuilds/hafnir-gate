@@ -128,7 +128,7 @@ export function RewardsClient({
 
     const availableNum = Math.max(0, approvedGross - reservedOrPaid);
     const totalEarnedNum = approvedGross + pending;
-    const minNum = Number(MINIMUM_PAYOUT_USD);
+    const minNum = Number(overview.summary.minimumPayoutUsd || MINIMUM_PAYOUT_USD);
     const isEligible =
       availableNum >= minNum && overview.summary.isEligibleForPayout;
     const progressPct = Math.min(
@@ -284,7 +284,7 @@ export function RewardsClient({
     return validatePayoutDestinationAddress(network, effectiveDestination);
   }, [network, effectiveDestination]);
 
-  const minNum = Number(MINIMUM_PAYOUT_USD);
+  const minNum = Number(overview.summary.minimumPayoutUsd || MINIMUM_PAYOUT_USD);
   const requestedNum = Number(amountInput);
   const amountValid =
     Number.isFinite(requestedNum) &&
@@ -298,6 +298,7 @@ export function RewardsClient({
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
           network,
+          payoutSource: "referral",
           destinationType,
           destinationAddress: effectiveDestination,
           amountUsd: amountInput.trim(),

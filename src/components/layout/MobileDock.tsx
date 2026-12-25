@@ -65,7 +65,7 @@ export function MobileDock({ onOpenMenu }: MobileDockProps) {
     <div className="pointer-events-none fixed inset-x-0 bottom-0 z-30 flex justify-center px-3 pb-[max(0.75rem,env(safe-area-inset-bottom))] lg:hidden">
       <nav
         aria-label="Mobile dock navigation"
-        className="pointer-events-auto relative flex w-full max-w-lg items-center justify-around overflow-hidden rounded-full border border-[rgba(132,251,224,0.22)] bg-[#04080b]/[0.92] px-2 py-1.5 backdrop-blur-2xl shadow-[inset_0_1px_0_rgba(168,255,232,0.18),0_16px_40px_-8px_rgba(0,0,0,0.88),0_0_24px_-12px_rgba(25,230,162,0.18)]"
+        className="hafnir-glass-shell pointer-events-auto relative flex w-full max-w-lg items-center justify-around overflow-hidden rounded-full px-2 py-1.5"
       >
         {/* Distinctive emerald/green illuminated lower edge */}
         <span

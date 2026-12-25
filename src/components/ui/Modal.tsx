@@ -46,7 +46,7 @@ export function Modal({
       aria-labelledby={title ? "hafnir-modal-title" : undefined}
     >
       <div
-        className="fixed inset-0 bg-[#030507]/75 backdrop-blur-sm"
+        className="hafnir-glass-overlay fixed inset-0"
         onClick={onClose}
         aria-hidden="true"
       />

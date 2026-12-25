@@ -367,9 +367,9 @@ describe("Trenches Dynamic Refresh Improvements", () => {
       "POST",
     );
 
-    // Advance 20s: ordinary polling runs with sync=false, NO extra sync call
+    // Advance 60s: ordinary polling runs with sync=false, NO extra sync call
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(20_000);
+      await vi.advanceTimersByTimeAsync(60_000);
     });
 
     const discoverCalls = fetchMock.mock.calls
@@ -378,7 +378,7 @@ describe("Trenches Dynamic Refresh Improvements", () => {
     const catalogCalls = fetchMock.mock.calls
       .map((c) => String(c[0]))
       .filter((u) => u.startsWith("/api/markets/catalog"));
-    const syncCallsAt20s = fetchMock.mock.calls.filter((c) =>
+    const syncCallsAt60s = fetchMock.mock.calls.filter((c) =>
       String(c[0]).startsWith("/api/markets/sync"),
     );
 
@@ -387,16 +387,16 @@ describe("Trenches Dynamic Refresh Improvements", () => {
     for (const u of [...discoverCalls, ...catalogCalls]) {
       expect(u).toContain("sync=false");
     }
-    expect(syncCallsAt20s).toHaveLength(1);
+    expect(syncCallsAt60s).toHaveLength(1);
 
-    // Advance another 40s (total 60s): next background sync triggers
+    // Advance another 30s (total 90s = TRENCHES_SYNC_INTERVAL_MS): next background sync triggers
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(40_000);
+      await vi.advanceTimersByTimeAsync(30_000);
     });
-    const syncCallsAt60s = fetchMock.mock.calls.filter((c) =>
+    const syncCallsAt90s = fetchMock.mock.calls.filter((c) =>
       String(c[0]).startsWith("/api/markets/sync"),
     );
-    expect(syncCallsAt60s).toHaveLength(2);
+    expect(syncCallsAt90s).toHaveLength(2);
   });
 
   it("unifies CoinGecko discoverTokens cache keys between /api/markets/discover and syncExternalMarketsToCatalog (no duplicate /trending_pools request)", async () => {

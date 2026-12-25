@@ -23,6 +23,7 @@ import { useRef, useState } from "react";
 import { TokenImage } from "@/components/brand/TokenImage";
 import { Badge, GlassPanel } from "@/components/ui";
 import { useOptionalWalletModal } from "@/features/wallet/components/WalletModalContext";
+import { getExplorerTxUrl } from "@/lib/explorer";
 import { getSolanaBrowserRpcUrl } from "@/features/wallet/lib/solana-rpc";
 import type {
   LaunchRecoveryState,
@@ -67,12 +68,7 @@ function formatLaunchTime(iso: string | null): string {
 }
 
 function explorerTxUrl(network: string, txHash: string): string {
-  if (network === "robinhood") {
-    return `https://robinhoodchain.blockscout.com/tx/${txHash}`;
-  }
-  return `https://explorer.solana.com/tx/${txHash}${
-    network === "solana-devnet" ? "?cluster=devnet" : ""
-  }`;
+  return getExplorerTxUrl(network, txHash);
 }
 
 export function resolveLaunchMarketDestination(
@@ -198,25 +194,22 @@ export function MyLaunchesPanel({
 
   if (isLoading) {
     return (
-      <GlassPanel
-        padding="lg"
-        className="flex items-center gap-2 text-xs text-[#96aab6]"
-      >
+      <div className="hafnir-launchpad-panel flex items-center gap-2 rounded-2xl p-6 text-xs text-[#96aab6] sm:p-7">
         <Loader2 className="h-4 w-4 animate-spin text-[#19e6a2]" />
         <span>Loading your HAFNIR launches...</span>
-      </GlassPanel>
+      </div>
     );
   }
 
   if (error) {
     return (
-      <GlassPanel padding="lg" className="flex flex-col gap-3">
+      <div className="hafnir-launchpad-panel flex flex-col gap-3 rounded-2xl p-6 sm:p-7">
         <p className="text-xs text-[#96aab6]">
           {error instanceof Error
             ? error.message
             : "Sign in to view your token launches."}
         </p>
-      </GlassPanel>
+      </div>
     );
   }
 
@@ -882,7 +875,7 @@ export function MyLaunchesPanel({
   }
   if (launches.length === 0) {
     return (
-      <GlassPanel padding="lg" className="flex flex-col items-start gap-3">
+      <div className="hafnir-launchpad-panel flex flex-col items-start gap-3 rounded-2xl p-6 sm:p-7">
         <p className="text-sm font-semibold text-[#f4f8fa]">
           No HAFNIR launches yet
         </p>
@@ -899,7 +892,7 @@ export function MyLaunchesPanel({
           <Rocket className="h-3.5 w-3.5" />
           Create Token
         </Link>
-      </GlassPanel>
+      </div>
     );
   }
 
@@ -949,31 +942,34 @@ export function MyLaunchesPanel({
           const profileHref = `/launchpad/tokens/${launch.network}/${encodeURIComponent(launch.tokenMintAddress)}`;
 
         return (
-          <GlassPanel
+          <div
             key={launch.id}
-            padding="md"
-            className="flex flex-col justify-between gap-4"
+            className="hafnir-launchpad-card flex flex-col justify-between gap-4 rounded-2xl p-5"
           >
-            <div className="space-y-3">
+            <div className="space-y-3.5">
               <div className="flex items-start justify-between gap-2">
-                <div className="flex min-w-0 items-center gap-3">
-                  <TokenImage
-                    src={
-                      launch.imageUrl?.startsWith("data:image/")
-                        ? launch.metadataUri.replace("/metadata/", "/image/")
-                        : launch.imageUrl
-                    }
-                    alt={launch.tokenName}
-                    size="md"
-                  />
+                <div className="flex min-w-0 items-center gap-3.5">
+                  <div className="shrink-0 rounded-2xl border border-[#19e6a2]/25 bg-[#04080c] p-0.5">
+                    <TokenImage
+                      src={
+                        launch.imageUrl?.startsWith("data:image/")
+                          ? launch.metadataUri.replace("/metadata/", "/image/")
+                          : launch.imageUrl
+                      }
+                      alt={launch.tokenName}
+                      size="md"
+                    />
+                  </div>
                   <div className="min-w-0">
-                    <p className="truncate text-sm font-semibold text-[#f4f8fa]">
-                      {launch.tokenName}{" "}
-                      <span className="font-mono text-xs text-[#84fbe0]">
+                    <div className="flex items-center gap-2">
+                      <p className="hafnir-display truncate text-base font-bold text-[#f4f8fa]">
+                        {launch.tokenName}
+                      </p>
+                      <span className="shrink-0 rounded-md border border-[#19e6a2]/25 bg-[#19e6a2]/10 px-1.5 py-0.5 font-mono text-[10px] font-semibold text-[#84fbe0]">
                         ${launch.tokenSymbol}
                       </span>
-                    </p>
-                    <p className="mt-0.5 text-[11px] text-[#8fa3ae]">
+                    </div>
+                    <p className="mt-1 font-mono text-[11px] text-[#8fa3ae]">
                       {launch.launchProvider === "uniswap_v3"
                         ? "Uniswap v3 · Instant Pool"
                         : launch.launchProvider === "meteora_damm_v2"
@@ -990,7 +986,7 @@ export function MyLaunchesPanel({
                 </Badge>
               </div>
 
-              <div className="grid grid-cols-2 gap-2 rounded-xl border border-white/[0.06] bg-white/[0.02] p-3 text-[11px]">
+              <div className="hafnir-launchpad-well grid grid-cols-2 gap-3 rounded-xl p-3.5 text-[11px]">
                 <div>
                   <p className="text-[#5e727e]">Contract / Mint</p>
                   <p className="font-mono text-[#d7e2e8]">
@@ -1248,7 +1244,7 @@ export function MyLaunchesPanel({
                 )}
               </div>
             )}
-          </GlassPanel>
+          </div>
         );
       })}
       </div>
