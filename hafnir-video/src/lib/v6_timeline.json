@@ -1,0 +1,1309 @@
+{
+  "voice": "en-US-AndrewMultilingualNeural",
+  "rate": "-4%",
+  "fps": 60,
+  "total_s": 147.717,
+  "total_frames": 8863,
+  "segments": [
+    {
+      "id": "site_open",
+      "file": "C:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v6\\01_site_open.mp3",
+      "seg_start_s": 0.0,
+      "vo_start_s": 0.3,
+      "vo_end_s": 3.852,
+      "seg_end_s": 4.2,
+      "from_frame": 0,
+      "duration_frames": 252,
+      "words": [
+        {
+          "word": "Open",
+          "t": 0.404
+        },
+        {
+          "word": "your",
+          "t": 0.599
+        },
+        {
+          "word": "browser",
+          "t": 0.691
+        },
+        {
+          "word": "and",
+          "t": 1.537
+        },
+        {
+          "word": "head",
+          "t": 1.615
+        },
+        {
+          "word": "to",
+          "t": 1.862
+        },
+        {
+          "word": "hafnir",
+          "t": 1.967
+        },
+        {
+          "word": "dot",
+          "t": 2.553
+        },
+        {
+          "word": "systems",
+          "t": 2.722
+        }
+      ]
+    },
+    {
+      "id": "what_is_hafnir",
+      "file": "C:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v6\\02_what_is_hafnir.mp3",
+      "seg_start_s": 4.2,
+      "vo_start_s": 4.452,
+      "vo_end_s": 24.18,
+      "seg_end_s": 24.633,
+      "from_frame": 252,
+      "duration_frames": 1226,
+      "words": [
+        {
+          "word": "This",
+          "t": 4.556
+        },
+        {
+          "word": "is",
+          "t": 4.947
+        },
+        {
+          "word": "HAFNIR",
+          "t": 5.064
+        },
+        {
+          "word": "a",
+          "t": 6.106
+        },
+        {
+          "word": "non-custodial",
+          "t": 6.119
+        },
+        {
+          "word": "on-chain",
+          "t": 7.186
+        },
+        {
+          "word": "financial",
+          "t": 7.824
+        },
+        {
+          "word": "ecosystem",
+          "t": 8.397
+        },
+        {
+          "word": "built",
+          "t": 9.335
+        },
+        {
+          "word": "Sovereign",
+          "t": 9.582
+        },
+        {
+          "word": "by",
+          "t": 10.181
+        },
+        {
+          "word": "Design",
+          "t": 10.35
+        },
+        {
+          "word": "It",
+          "t": 11.236
+        },
+        {
+          "word": "unites",
+          "t": 11.327
+        },
+        {
+          "word": "spot",
+          "t": 11.822
+        },
+        {
+          "word": "trading",
+          "t": 12.186
+        },
+        {
+          "word": "Trenches",
+          "t": 13.007
+        },
+        {
+          "word": "discovery",
+          "t": 13.462
+        },
+        {
+          "word": "token",
+          "t": 14.452
+        },
+        {
+          "word": "creation",
+          "t": 14.778
+        },
+        {
+          "word": "competitive",
+          "t": 15.611
+        },
+        {
+          "word": "Arena",
+          "t": 16.171
+        },
+        {
+          "word": "campaigns",
+          "t": 16.548
+        },
+        {
+          "word": "trader",
+          "t": 17.746
+        },
+        {
+          "word": "identity",
+          "t": 18.15
+        },
+        {
+          "word": "and",
+          "t": 19.127
+        },
+        {
+          "word": "rewards",
+          "t": 19.244
+        },
+        {
+          "word": "all",
+          "t": 20.39
+        },
+        {
+          "word": "in",
+          "t": 20.624
+        },
+        {
+          "word": "one",
+          "t": 20.767
+        },
+        {
+          "word": "architecture",
+          "t": 21.014
+        },
+        {
+          "word": "across",
+          "t": 21.731
+        },
+        {
+          "word": "Solana",
+          "t": 22.134
+        },
+        {
+          "word": "and",
+          "t": 22.85
+        },
+        {
+          "word": "Robinhood",
+          "t": 23.007
+        },
+        {
+          "word": "Chain",
+          "t": 23.475
+        }
+      ]
+    },
+    {
+      "id": "open_app",
+      "file": "C:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v6\\03_open_app.mp3",
+      "seg_start_s": 24.633,
+      "vo_start_s": 24.83,
+      "vo_end_s": 30.998,
+      "seg_end_s": 31.45,
+      "from_frame": 1478,
+      "duration_frames": 409,
+      "words": [
+        {
+          "word": "Now",
+          "t": 24.934
+        },
+        {
+          "word": "let's",
+          "t": 25.051
+        },
+        {
+          "word": "search",
+          "t": 25.195
+        },
+        {
+          "word": "app",
+          "t": 25.507
+        },
+        {
+          "word": "dot",
+          "t": 25.976
+        },
+        {
+          "word": "hafnir",
+          "t": 26.327
+        },
+        {
+          "word": "dot",
+          "t": 26.913
+        },
+        {
+          "word": "systems",
+          "t": 27.083
+        },
+        {
+          "word": "and",
+          "t": 28.046
+        },
+        {
+          "word": "walk",
+          "t": 28.189
+        },
+        {
+          "word": "straight",
+          "t": 28.528
+        },
+        {
+          "word": "inside",
+          "t": 29.036
+        },
+        {
+          "word": "the",
+          "t": 29.622
+        },
+        {
+          "word": "live",
+          "t": 29.7
+        },
+        {
+          "word": "platform",
+          "t": 30.051
+        }
+      ]
+    },
+    {
+      "id": "trading",
+      "file": "C:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v6\\02_trading.mp3",
+      "seg_start_s": 31.45,
+      "vo_start_s": 31.698,
+      "vo_end_s": 52.89,
+      "seg_end_s": 53.433,
+      "from_frame": 1887,
+      "duration_frames": 1319,
+      "words": [
+        {
+          "word": "Inside",
+          "t": 31.802
+        },
+        {
+          "word": "the",
+          "t": 32.245
+        },
+        {
+          "word": "Trade",
+          "t": 32.297
+        },
+        {
+          "word": "desk",
+          "t": 32.636
+        },
+        {
+          "word": "switch",
+          "t": 33.391
+        },
+        {
+          "word": "cleanly",
+          "t": 33.703
+        },
+        {
+          "word": "across",
+          "t": 34.25
+        },
+        {
+          "word": "Solana",
+          "t": 34.758
+        },
+        {
+          "word": "and",
+          "t": 35.708
+        },
+        {
+          "word": "Robinhood",
+          "t": 35.865
+        },
+        {
+          "word": "Chain",
+          "t": 36.333
+        },
+        {
+          "word": "Watch",
+          "t": 37.076
+        },
+        {
+          "word": "click",
+          "t": 37.792
+        },
+        {
+          "word": "Size",
+          "t": 38.013
+        },
+        {
+          "word": "type",
+          "t": 38.873
+        },
+        {
+          "word": "ten",
+          "t": 39.133
+        },
+        {
+          "word": "SOL",
+          "t": 39.393
+        },
+        {
+          "word": "and",
+          "t": 40.305
+        },
+        {
+          "word": "hit",
+          "t": 40.422
+        },
+        {
+          "word": "Buy",
+          "t": 40.591
+        },
+        {
+          "word": "The",
+          "t": 41.386
+        },
+        {
+          "word": "order",
+          "t": 41.451
+        },
+        {
+          "word": "fills",
+          "t": 41.698
+        },
+        {
+          "word": "right",
+          "t": 42.128
+        },
+        {
+          "word": "in",
+          "t": 42.375
+        },
+        {
+          "word": "place",
+          "t": 42.466
+        },
+        {
+          "word": "and",
+          "t": 43.352
+        },
+        {
+          "word": "your",
+          "t": 43.443
+        },
+        {
+          "word": "portfolio",
+          "t": 43.573
+        },
+        {
+          "word": "updates",
+          "t": 44.341
+        },
+        {
+          "word": "live",
+          "t": 44.758
+        },
+        {
+          "word": "Now",
+          "t": 45.656
+        },
+        {
+          "word": "click",
+          "t": 46.203
+        },
+        {
+          "word": "Trenches",
+          "t": 46.412
+        },
+        {
+          "word": "in",
+          "t": 46.958
+        },
+        {
+          "word": "the",
+          "t": 47.01
+        },
+        {
+          "word": "sidebar",
+          "t": 47.076
+        },
+        {
+          "word": "filter",
+          "t": 48.274
+        },
+        {
+          "word": "to",
+          "t": 48.846
+        },
+        {
+          "word": "Emerging",
+          "t": 49.016
+        },
+        {
+          "word": "and",
+          "t": 49.901
+        },
+        {
+          "word": "hover",
+          "t": 50.005
+        },
+        {
+          "word": "a",
+          "t": 50.383
+        },
+        {
+          "word": "token",
+          "t": 50.435
+        },
+        {
+          "word": "to",
+          "t": 50.826
+        },
+        {
+          "word": "inspect",
+          "t": 50.956
+        },
+        {
+          "word": "its",
+          "t": 51.438
+        },
+        {
+          "word": "live",
+          "t": 51.542
+        },
+        {
+          "word": "stage",
+          "t": 51.893
+        }
+      ]
+    },
+    {
+      "id": "launchpad",
+      "file": "C:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v6\\03_launchpad.mp3",
+      "seg_start_s": 53.433,
+      "vo_start_s": 53.69,
+      "vo_end_s": 68.978,
+      "seg_end_s": 69.533,
+      "from_frame": 3206,
+      "duration_frames": 966,
+      "words": [
+        {
+          "word": "Jump",
+          "t": 53.807
+        },
+        {
+          "word": "to",
+          "t": 54.068
+        },
+        {
+          "word": "Create",
+          "t": 54.185
+        },
+        {
+          "word": "Token",
+          "t": 54.562
+        },
+        {
+          "word": "Name",
+          "t": 55.422
+        },
+        {
+          "word": "it",
+          "t": 55.591
+        },
+        {
+          "word": "AEGIS",
+          "t": 55.656
+        },
+        {
+          "word": "set",
+          "t": 56.411
+        },
+        {
+          "word": "the",
+          "t": 56.62
+        },
+        {
+          "word": "ticker",
+          "t": 56.724
+        },
+        {
+          "word": "to",
+          "t": 57.141
+        },
+        {
+          "word": "AGS",
+          "t": 57.44
+        },
+        {
+          "word": "and",
+          "t": 58.638
+        },
+        {
+          "word": "hit",
+          "t": 58.742
+        },
+        {
+          "word": "Deploy",
+          "t": 58.963
+        },
+        {
+          "word": "The",
+          "t": 59.927
+        },
+        {
+          "word": "token",
+          "t": 59.992
+        },
+        {
+          "word": "launches",
+          "t": 60.396
+        },
+        {
+          "word": "live",
+          "t": 60.851
+        },
+        {
+          "word": "onto",
+          "t": 61.711
+        },
+        {
+          "word": "a",
+          "t": 62.01
+        },
+        {
+          "word": "bonding",
+          "t": 62.115
+        },
+        {
+          "word": "curve",
+          "t": 62.661
+        },
+        {
+          "word": "watch",
+          "t": 63.703
+        },
+        {
+          "word": "buys",
+          "t": 64.016
+        },
+        {
+          "word": "roll",
+          "t": 64.341
+        },
+        {
+          "word": "in",
+          "t": 64.901
+        },
+        {
+          "word": "until",
+          "t": 64.992
+        },
+        {
+          "word": "it",
+          "t": 65.266
+        },
+        {
+          "word": "hits",
+          "t": 65.318
+        },
+        {
+          "word": "one",
+          "t": 65.591
+        },
+        {
+          "word": "hundred",
+          "t": 65.799
+        },
+        {
+          "word": "percent",
+          "t": 66.125
+        },
+        {
+          "word": "and",
+          "t": 66.932
+        },
+        {
+          "word": "graduates",
+          "t": 67.036
+        },
+        {
+          "word": "to",
+          "t": 67.87
+        },
+        {
+          "word": "liquidity",
+          "t": 67.974
+        }
+      ]
+    },
+    {
+      "id": "arena",
+      "file": "C:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v6\\04_arena.mp3",
+      "seg_start_s": 69.533,
+      "vo_start_s": 69.778,
+      "vo_end_s": 84.322,
+      "seg_end_s": 84.867,
+      "from_frame": 4172,
+      "duration_frames": 920,
+      "words": [
+        {
+          "word": "Open",
+          "t": 69.882
+        },
+        {
+          "word": "the",
+          "t": 70.077
+        },
+        {
+          "word": "Arena",
+          "t": 70.156
+        },
+        {
+          "word": "Claim",
+          "t": 71.028
+        },
+        {
+          "word": "each",
+          "t": 71.497
+        },
+        {
+          "word": "mission",
+          "t": 71.692
+        },
+        {
+          "word": "as",
+          "t": 72.343
+        },
+        {
+          "word": "it",
+          "t": 72.499
+        },
+        {
+          "word": "finishes",
+          "t": 72.59
+        },
+        {
+          "word": "points",
+          "t": 73.697
+        },
+        {
+          "word": "pop",
+          "t": 73.997
+        },
+        {
+          "word": "straight",
+          "t": 74.296
+        },
+        {
+          "word": "into",
+          "t": 74.947
+        },
+        {
+          "word": "your",
+          "t": 75.143
+        },
+        {
+          "word": "total",
+          "t": 75.247
+        },
+        {
+          "word": "Now",
+          "t": 76.093
+        },
+        {
+          "word": "watch",
+          "t": 76.34
+        },
+        {
+          "word": "the",
+          "t": 76.705
+        },
+        {
+          "word": "Leaderboard",
+          "t": 76.887
+        },
+        {
+          "word": "follow",
+          "t": 77.981
+        },
+        {
+          "word": "vex",
+          "t": 78.372
+        },
+        {
+          "word": "desk",
+          "t": 78.697
+        },
+        {
+          "word": "as",
+          "t": 79.244
+        },
+        {
+          "word": "it",
+          "t": 79.335
+        },
+        {
+          "word": "climbs",
+          "t": 79.413
+        },
+        {
+          "word": "from",
+          "t": 79.83
+        },
+        {
+          "word": "sixth",
+          "t": 79.986
+        },
+        {
+          "word": "to",
+          "t": 80.807
+        },
+        {
+          "word": "fourth",
+          "t": 80.911
+        },
+        {
+          "word": "to",
+          "t": 81.692
+        },
+        {
+          "word": "second",
+          "t": 81.783
+        },
+        {
+          "word": "all",
+          "t": 82.747
+        },
+        {
+          "word": "the",
+          "t": 82.968
+        },
+        {
+          "word": "way",
+          "t": 83.046
+        },
+        {
+          "word": "to",
+          "t": 83.281
+        },
+        {
+          "word": "number",
+          "t": 83.385
+        },
+        {
+          "word": "one",
+          "t": 83.632
+        }
+      ]
+    },
+    {
+      "id": "identity",
+      "file": "C:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v6\\05_identity.mp3",
+      "seg_start_s": 84.867,
+      "vo_start_s": 85.122,
+      "vo_end_s": 95.994,
+      "seg_end_s": 96.55,
+      "from_frame": 5092,
+      "duration_frames": 701,
+      "words": [
+        {
+          "word": "Click",
+          "t": 85.226
+        },
+        {
+          "word": "your",
+          "t": 85.408
+        },
+        {
+          "word": "handle",
+          "t": 85.526
+        },
+        {
+          "word": "to",
+          "t": 85.994
+        },
+        {
+          "word": "open",
+          "t": 86.112
+        },
+        {
+          "word": "your",
+          "t": 86.385
+        },
+        {
+          "word": "Profile",
+          "t": 86.476
+        },
+        {
+          "word": "Experience",
+          "t": 87.544
+        },
+        {
+          "word": "surges",
+          "t": 88.39
+        },
+        {
+          "word": "past",
+          "t": 88.924
+        },
+        {
+          "word": "the",
+          "t": 89.367
+        },
+        {
+          "word": "ring",
+          "t": 89.445
+        },
+        {
+          "word": "level",
+          "t": 90.265
+        },
+        {
+          "word": "eleven",
+          "t": 90.539
+        },
+        {
+          "word": "becomes",
+          "t": 90.942
+        },
+        {
+          "word": "level",
+          "t": 91.463
+        },
+        {
+          "word": "twelve",
+          "t": 91.854
+        },
+        {
+          "word": "and",
+          "t": 92.922
+        },
+        {
+          "word": "new",
+          "t": 93.065
+        },
+        {
+          "word": "badges",
+          "t": 93.26
+        },
+        {
+          "word": "unlock",
+          "t": 93.924
+        },
+        {
+          "word": "right",
+          "t": 94.783
+        },
+        {
+          "word": "on",
+          "t": 95.07
+        },
+        {
+          "word": "your",
+          "t": 95.161
+        },
+        {
+          "word": "record",
+          "t": 95.239
+        }
+      ]
+    },
+    {
+      "id": "rewards",
+      "file": "C:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v6\\06_rewards.mp3",
+      "seg_start_s": 96.55,
+      "vo_start_s": 96.794,
+      "vo_end_s": 119.138,
+      "seg_end_s": 121.533,
+      "from_frame": 5793,
+      "duration_frames": 1499,
+      "words": [
+        {
+          "word": "Now",
+          "t": 96.898
+        },
+        {
+          "word": "open",
+          "t": 97.185
+        },
+        {
+          "word": "Rewards",
+          "t": 97.471
+        },
+        {
+          "word": "As",
+          "t": 98.578
+        },
+        {
+          "word": "eligible",
+          "t": 98.864
+        },
+        {
+          "word": "activity",
+          "t": 99.333
+        },
+        {
+          "word": "settles",
+          "t": 99.893
+        },
+        {
+          "word": "Trader",
+          "t": 100.726
+        },
+        {
+          "word": "Rewards",
+          "t": 101.117
+        },
+        {
+          "word": "crosses",
+          "t": 101.599
+        },
+        {
+          "word": "from",
+          "t": 102.211
+        },
+        {
+          "word": "eighteen",
+          "t": 102.588
+        },
+        {
+          "word": "fifty",
+          "t": 103.07
+        },
+        {
+          "word": "to",
+          "t": 103.851
+        },
+        {
+          "word": "twenty-five",
+          "t": 103.942
+        },
+        {
+          "word": "dollars",
+          "t": 104.567
+        },
+        {
+          "word": "the",
+          "t": 105.453
+        },
+        {
+          "word": "minimum",
+          "t": 105.544
+        },
+        {
+          "word": "withdrawal",
+          "t": 106.169
+        },
+        {
+          "word": "threshold",
+          "t": 106.716
+        },
+        {
+          "word": "Now",
+          "t": 107.784
+        },
+        {
+          "word": "the",
+          "t": 107.979
+        },
+        {
+          "word": "Withdraw",
+          "t": 108.044
+        },
+        {
+          "word": "button",
+          "t": 108.526
+        },
+        {
+          "word": "unlocks",
+          "t": 109.138
+        },
+        {
+          "word": "Click",
+          "t": 110.31
+        },
+        {
+          "word": "it",
+          "t": 110.466
+        },
+        {
+          "word": "to",
+          "t": 110.531
+        },
+        {
+          "word": "preview",
+          "t": 110.609
+        },
+        {
+          "word": "your",
+          "t": 111.039
+        },
+        {
+          "word": "USDC",
+          "t": 111.195
+        },
+        {
+          "word": "claim",
+          "t": 112.263
+        },
+        {
+          "word": "flow",
+          "t": 112.614
+        },
+        {
+          "word": "completely",
+          "t": 113.526
+        },
+        {
+          "word": "separate",
+          "t": 114.008
+        },
+        {
+          "word": "from",
+          "t": 114.45
+        },
+        {
+          "word": "Referrals",
+          "t": 114.646
+        },
+        {
+          "word": "Creator",
+          "t": 115.609
+        },
+        {
+          "word": "Rewards",
+          "t": 116.078
+        },
+        {
+          "word": "and",
+          "t": 117.093
+        },
+        {
+          "word": "Arena",
+          "t": 117.653
+        },
+        {
+          "word": "Campaigns",
+          "t": 117.94
+        }
+      ]
+    },
+    {
+      "id": "campaigns",
+      "file": "C:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v6\\07_campaigns.mp3",
+      "seg_start_s": 121.533,
+      "vo_start_s": 121.788,
+      "vo_end_s": 133.908,
+      "seg_end_s": 134.45,
+      "from_frame": 7292,
+      "duration_frames": 775,
+      "words": [
+        {
+          "word": "In",
+          "t": 121.892
+        },
+        {
+          "word": "Competition",
+          "t": 121.983
+        },
+        {
+          "word": "seasonal",
+          "t": 123.051
+        },
+        {
+          "word": "winners",
+          "t": 123.494
+        },
+        {
+          "word": "are",
+          "t": 123.78
+        },
+        {
+          "word": "showcased",
+          "t": 123.91
+        },
+        {
+          "word": "with",
+          "t": 124.744
+        },
+        {
+          "word": "verified",
+          "t": 124.861
+        },
+        {
+          "word": "USDC",
+          "t": 125.864
+        },
+        {
+          "word": "allocations",
+          "t": 126.697
+        },
+        {
+          "word": "Click",
+          "t": 127.986
+        },
+        {
+          "word": "over",
+          "t": 128.168
+        },
+        {
+          "word": "to",
+          "t": 128.377
+        },
+        {
+          "word": "Referrals",
+          "t": 128.481
+        },
+        {
+          "word": "to",
+          "t": 129.574
+        },
+        {
+          "word": "see",
+          "t": 129.653
+        },
+        {
+          "word": "your",
+          "t": 129.913
+        },
+        {
+          "word": "network",
+          "t": 130.03
+        },
+        {
+          "word": "grow",
+          "t": 130.551
+        },
+        {
+          "word": "from",
+          "t": 131.319
+        },
+        {
+          "word": "eligible",
+          "t": 131.736
+        },
+        {
+          "word": "trading",
+          "t": 132.491
+        },
+        {
+          "word": "activity",
+          "t": 132.921
+        }
+      ]
+    },
+    {
+      "id": "ecosystem",
+      "file": "C:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v6\\08_ecosystem.mp3",
+      "seg_start_s": 134.45,
+      "vo_start_s": 134.708,
+      "vo_end_s": 142.772,
+      "seg_end_s": 143.267,
+      "from_frame": 8067,
+      "duration_frames": 529,
+      "words": [
+        {
+          "word": "Ten",
+          "t": 134.812
+        },
+        {
+          "word": "pillars",
+          "t": 135.086
+        },
+        {
+          "word": "One",
+          "t": 136.166
+        },
+        {
+          "word": "connected",
+          "t": 136.453
+        },
+        {
+          "word": "architecture",
+          "t": 136.896
+        },
+        {
+          "word": "across",
+          "t": 137.781
+        },
+        {
+          "word": "Solana",
+          "t": 138.393
+        },
+        {
+          "word": "and",
+          "t": 139.174
+        },
+        {
+          "word": "Robinhood",
+          "t": 139.383
+        },
+        {
+          "word": "Chain",
+          "t": 139.916
+        },
+        {
+          "word": "with",
+          "t": 140.672
+        },
+        {
+          "word": "HAFNIR",
+          "t": 140.776
+        },
+        {
+          "word": "Chain",
+          "t": 141.284
+        },
+        {
+          "word": "coming",
+          "t": 141.687
+        },
+        {
+          "word": "soon",
+          "t": 141.974
+        }
+      ]
+    },
+    {
+      "id": "finale",
+      "file": "C:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v6\\09_finale.mp3",
+      "seg_start_s": 143.267,
+      "vo_start_s": 143.472,
+      "vo_end_s": 145.92,
+      "seg_end_s": 147.717,
+      "from_frame": 8596,
+      "duration_frames": 267,
+      "words": [
+        {
+          "word": "HAFNIR",
+          "t": 143.589
+        },
+        {
+          "word": "Sovereign",
+          "t": 144.501
+        },
+        {
+          "word": "by",
+          "t": 144.93
+        },
+        {
+          "word": "Design",
+          "t": 145.074
+        }
+      ]
+    }
+  ]
+}

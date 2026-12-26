@@ -1,0 +1,25 @@
+{
+  "name": "hafnir-video",
+  "version": "1.0.0",
+  "private": true,
+  "description": "HAFNIR — Sovereign by Design. 90-second Ecosystem Reveal (16:9 & 9:16)",
+  "scripts": {
+    "studio": "remotion studio src/index.ts",
+    "render:16x9": "remotion render src/index.ts HafnirReveal16x9 out/HAFNIR_Ecosystem_Reveal_16x9_1080p.mp4 --codec=h264 --crf=17 --pixel-format=yuv420p",
+    "render:9x16": "remotion render src/index.ts HafnirReveal9x16 out/HAFNIR_Ecosystem_Reveal_9x16_1080x1920.mp4 --codec=h264 --crf=17 --pixel-format=yuv420p",
+    "typecheck": "tsc --noEmit"
+  },
+  "dependencies": {
+    "@remotion/cli": "4.0.448",
+    "@remotion/media-utils": "4.0.448",
+    "@remotion/renderer": "4.0.448",
+    "react": "^19.0.0",
+    "react-dom": "^19.0.0",
+    "remotion": "4.0.448"
+  },
+  "devDependencies": {
+    "@types/react": "^19.0.0",
+    "@types/react-dom": "^19.0.0",
+    "typescript": "^5.7.0"
+  }
+}

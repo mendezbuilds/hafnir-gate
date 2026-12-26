@@ -1,0 +1,78 @@
+{
+  "voice": "en-US-AndrewMultilingualNeural",
+  "pitch": "-2Hz",
+  "lines": [
+    {
+      "scene": 1,
+      "file": "c:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v2\\scene_1.mp3",
+      "start_s": 3.6,
+      "duration_s": 2.184,
+      "end_s": 5.784,
+      "text": "What if trading was only the beginning?"
+    },
+    {
+      "scene": 2,
+      "file": "c:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v2\\scene_2.mp3",
+      "start_s": 9.0,
+      "duration_s": 7.896,
+      "end_s": 16.896,
+      "text": "Discover markets. Trade assets. Explore opportunities across an interconnected onchain ecosystem."
+    },
+    {
+      "scene": 3,
+      "file": "c:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v2\\scene_3.mp3",
+      "start_s": 19.9,
+      "duration_s": 8.664,
+      "end_s": 28.564,
+      "text": "Create. Launch. Build. HAFNIR brings token creation and discovery into one connected experience."
+    },
+    {
+      "scene": 4,
+      "file": "c:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v2\\scene_4.mp3",
+      "start_s": 31.0,
+      "duration_s": 7.272,
+      "end_s": 38.272,
+      "text": "Enter the Arena. Complete missions, pursue quests, compete in challenges, and climb the leaderboards."
+    },
+    {
+      "scene": 5,
+      "file": "c:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v2\\scene_5.mp3",
+      "start_s": 44.8,
+      "duration_s": 9.216,
+      "end_s": 54.016,
+      "text": "Every journey builds an identity. Track your progress, earn experience, unlock achievements, and develop your trader profile."
+    },
+    {
+      "scene": 6,
+      "file": "c:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v2\\scene_6.mp3",
+      "start_s": 55.2,
+      "duration_s": 10.104,
+      "end_s": 65.304,
+      "text": "Your trading activity can unlock rewards. Accumulate eligible trader rewards, reach the twenty-five-dollar minimum withdrawal threshold, and claim your rewards."
+    },
+    {
+      "scene": 7,
+      "file": "c:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v2\\scene_7.mp3",
+      "start_s": 66.2,
+      "duration_s": 13.728,
+      "end_s": 79.928,
+      "text": "Take your place in the competition. Rise through the leaderboards, compete in seasonal campaigns, become a winner, and claim funded USDC rewards. And with referrals, grow your network from eligible trading activity."
+    },
+    {
+      "scene": 8,
+      "file": "c:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v2\\scene_8.mp3",
+      "start_s": 82.1,
+      "duration_s": 4.752,
+      "end_s": 86.852,
+      "text": "One ecosystem. Connected experiences. More ways to participate."
+    },
+    {
+      "scene": 9,
+      "file": "c:\\Users\\USER\\Desktop\\Hafnir Gate\\hafnir-video\\audio\\vo_v2\\scene_9.mp3",
+      "start_s": 87.2,
+      "duration_s": 2.352,
+      "end_s": 89.552,
+      "text": "HAFNIR. Sovereign by Design."
+    }
+  ]
+}

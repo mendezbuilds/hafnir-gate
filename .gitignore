@@ -47,3 +47,12 @@ next-env.d.ts
 
 # tier-0 read-only evidence outputs
 /.evidence/
+
+# hafnir-video generated artifacts, caches, and dependencies
+/hafnir-video/node_modules/
+/hafnir-video/out/
+/hafnir-video/qa/
+/hafnir-video/audio/*.wav
+/hafnir-video/audio/vo_*/*.mp3
+/hafnir-video/public/audio/*.wav
+/hafnir-video/blender/*.blend1
