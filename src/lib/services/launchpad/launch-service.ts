@@ -1979,13 +1979,24 @@ export async function confirmSolanaTokenLaunch(
 
     if (updated.creatorUserId) {
       try {
-        await processConfirmedLaunchEffects({
+        const launchEffects = await processConfirmedLaunchEffects({
           launchId: updated.id,
           userId: updated.creatorUserId,
           confirmedAt,
         });
-      } catch {
-        // Non-fatal
+        if (!launchEffects.completed && launchEffects.status !== "lease_busy") {
+          console.error(
+            "[Launchpad][confirm:effects_incomplete]",
+            {
+              launchId: updated.id,
+              status: launchEffects.status,
+              completedStages: launchEffects.completedStages,
+              failedStages: launchEffects.failedStages,
+            },
+          );
+        }
+      } catch (effectsErr) {
+        console.error("[Launchpad][confirm:effects_nonfatal]", effectsErr);
       }
     }
   }

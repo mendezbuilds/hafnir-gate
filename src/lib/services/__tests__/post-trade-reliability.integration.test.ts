@@ -10,6 +10,7 @@ import {
   arenaStreak,
   evmTradeExecution,
   marketAsset,
+  nativeTokenLaunch,
   referralAttribution,
   referralCode,
   referralRewardLedger,
@@ -21,7 +22,10 @@ import {
   userXpLedger,
 } from "@/lib/db/schema";
 import {
+  isLockTimeoutError,
+  processConfirmedLaunchEffects,
   processConfirmedTradeEffects,
+  retryPendingLaunchEffects,
   retryPendingTradeEffects,
   sanitizeErrorMessage,
 } from "@/lib/services/unified-activity";
@@ -385,7 +389,12 @@ describe.skipIf(!SHOULD_RUN)(
 
       const mid = await readUserState(f.traderId);
       expect(mid.snapRows).toHaveLength(1);
-      expect(mid.snapRows[0]!.processingStatus).toBe("processing");
+      // Phase 2 releases the lease cleanly and records 'failed' when crashing
+      // inside afterSnapshotCreated instead of leaving the row stuck in 'processing'.
+      expect(mid.snapRows[0]!.processingStatus).toBe("failed");
+      expect(mid.snapRows[0]!.processingOwner).toBeNull();
+      expect(mid.snapRows[0]!.leaseExpiresAt).toBeNull();
+      expect(mid.snapRows[0]!.lastError).toContain("Simulated crash");
       expect(mid.snapRows[0]!.referralCompletedAt).toBeNull();
       expect(mid.refRows).toHaveLength(0);
       expect(mid.xpRows).toHaveLength(0);
@@ -607,7 +616,12 @@ describe.skipIf(!SHOULD_RUN)(
         processConfirmedTradeEffects(input1),
       ]);
 
-      expect(results.every((r) => r.completed)).toBe(true);
+      // Under Phase 2 lease protection, exactly one worker completes the trade
+      // while concurrent duplicates exit cleanly with status 'lease_busy'.
+      expect(results.some((r) => r.completed)).toBe(true);
+      expect(
+        results.every((r) => r.completed || r.status === "lease_busy"),
+      ).toBe(true);
       const afterSame = await readUserState(f1.traderId);
       expect(afterSame.snapRows).toHaveLength(1);
       expect(afterSame.refRows[0]!.qualifyingVolumeUsd).toBe("1000.00000000");
@@ -661,7 +675,10 @@ describe.skipIf(!SHOULD_RUN)(
         processConfirmedTradeEffects(input2),
         processConfirmedTradeEffects(input2),
       ]);
-      expect(results2.every((r) => r.completed)).toBe(true);
+      expect(results2.some((r) => r.completed)).toBe(true);
+      expect(
+        results2.every((r) => r.completed || r.status === "lease_busy"),
+      ).toBe(true);
 
       const final = await readUserState(f1.traderId);
       expect(final.snapRows).toHaveLength(2);
@@ -1017,6 +1034,375 @@ describe.skipIf(!SHOULD_RUN)(
 
       const huge = "x".repeat(1200);
       expect(sanitizeErrorMessage(huge).length).toBe(500);
+    });
+
+    it("P2.1 protects active unexpired leases and recovers stale expired leases", async () => {
+      const f = await seedFixture({ tradeUsd: "1000.00000000" });
+      const db = getDb();
+      const input = {
+        chainFamily: f.chainFamily,
+        executionId: f.execId,
+        userId: f.traderId,
+        network: "solana",
+        tokenAddress: f.tokenAddr,
+        productCategory: "spot",
+        tradeUsdAmount: f.tradeUsd,
+        confirmedAt: f.confirmedAt,
+      };
+
+      // Seed a snapshot with an ACTIVE lease held by another worker
+      await db.insert(tradeAttributionSnapshot).values({
+        id: randomUUID(),
+        executionKey: `solana:${f.execId}`,
+        solanaExecutionId: f.execId,
+        evmExecutionId: null,
+        userId: f.traderId,
+        network: "solana",
+        tokenAddress: f.tokenAddr,
+        marketBucket: "spots",
+        isHafnirLaunchpad: false,
+        isCreatorToken: false,
+        tradeUsdAmount: f.tradeUsd,
+        confirmedAt: f.confirmedAt,
+        processingStatus: "processing",
+        processingOwner: "active_worker_1",
+        leaseExpiresAt: new Date(Date.now() + 60_000),
+        processingAttempts: 1,
+        lastAttemptAt: new Date(),
+      });
+
+      const busy = await processConfirmedTradeEffects(input);
+      expect(busy.status).toBe("lease_busy");
+      expect(busy.completed).toBe(false);
+
+      // Scheduled retry must NOT steal the active lease
+      const retryWhileActive = await retryPendingTradeEffects({
+        executionKey: `solana:${f.execId}`,
+        backfillMissing: false,
+      });
+      expect(retryWhileActive.attempted).toBe(0);
+
+      // Now expire the lease to simulate a crashed worker
+      await db
+        .update(tradeAttributionSnapshot)
+        .set({
+          leaseExpiresAt: new Date(Date.now() - 10_000),
+          lastAttemptAt: new Date(Date.now() - 10_000),
+        })
+        .where(eq(tradeAttributionSnapshot.executionKey, `solana:${f.execId}`));
+
+      const retryStale = await retryPendingTradeEffects({
+        executionKey: `solana:${f.execId}`,
+        backfillMissing: false,
+        retryCooldownMs: 600_000, // Even with a long cooldown, expired lease is reclaimed
+      });
+      expect(retryStale.attempted).toBe(1);
+      expect(retryStale.completed).toBe(1);
+
+      const state = await readUserState(f.traderId);
+      expect(state.snapRows[0]!.processingStatus).toBe("completed");
+      expect(state.snapRows[0]!.processingOwner).toBeNull();
+      expect(state.snapRows[0]!.leaseExpiresAt).toBeNull();
+      expect(state.refRows[0]!.rewardAmount).toBe("0.50000000");
+      expect(state.totalXpLedger).toBe(185);
+    });
+
+    it("P2.2 respects SET LOCAL lock_timeout (55P03) and recovers after lock release", async () => {
+      const f = await seedFixture({ tradeUsd: "1000.00000000" });
+      const db = getDb();
+      const input = {
+        chainFamily: f.chainFamily,
+        executionId: f.execId,
+        userId: f.traderId,
+        network: "solana",
+        tokenAddress: f.tokenAddr,
+        productCategory: "spot",
+        tradeUsdAmount: f.tradeUsd,
+        confirmedAt: f.confirmedAt,
+      };
+
+      // Seed the snapshot first so we specifically test lock_timeout inside runAtomicStage
+      await db.insert(tradeAttributionSnapshot).values({
+        id: randomUUID(),
+        executionKey: `solana:${f.execId}`,
+        solanaExecutionId: f.execId,
+        userId: f.traderId,
+        network: "solana",
+        tokenAddress: f.tokenAddr,
+        marketBucket: "spots",
+        tradeUsdAmount: f.tradeUsd,
+        confirmedAt: f.confirmedAt,
+        processingStatus: "pending",
+        processingAttempts: 0,
+      });
+
+      const { Pool } = await import("pg");
+      const holderPool = new Pool({
+        connectionString: process.env.DATABASE_URL,
+        max: 1,
+      });
+      const holder = await holderPool.connect();
+      try {
+        await holder.query("BEGIN");
+        // Hold row lock on trader's user row to induce PostgreSQL 55P03 lock timeout
+        await holder.query('SELECT id FROM "user" WHERE id = $1 FOR UPDATE', [
+          f.traderId,
+        ]);
+
+        const timedOut = await processConfirmedTradeEffects(input, {
+          lockTimeoutMs: 300,
+        });
+        expect(timedOut.completed).toBe(false);
+        expect(timedOut.status).toBe("failed");
+        expect(
+          timedOut.failedStages.some((s) =>
+            s.error.toLowerCase().includes("lock timeout"),
+          ),
+        ).toBe(true);
+        expect(isLockTimeoutError({ code: "55P03" })).toBe(true);
+
+        await holder.query("ROLLBACK");
+      } finally {
+        holder.release();
+        await holderPool.end();
+      }
+
+      // Snapshot must remain eligible for recovery and complete cleanly after lock release
+      const afterTimeout = await readUserState(f.traderId);
+      expect(afterTimeout.snapRows[0]!.processingStatus).toBe("failed");
+      expect(afterTimeout.snapRows[0]!.processingOwner).toBeNull();
+      expect(afterTimeout.refRows).toHaveLength(0);
+
+      const recovered = await retryPendingTradeEffects({
+        executionKey: `solana:${f.execId}`,
+        backfillMissing: false,
+      });
+      expect(recovered.completed).toBe(1);
+
+      const finalState = await readUserState(f.traderId);
+      expect(finalState.snapRows[0]!.processingStatus).toBe("completed");
+      expect(finalState.refRows[0]!.rewardAmount).toBe("0.50000000");
+      expect(finalState.totalXpLedger).toBe(185);
+      expect(finalState.achRows).toHaveLength(1);
+    });
+
+    it("P2.3 skips snapshots that exhausted maxAttempts or are inside retryCooldownMs", async () => {
+      const fExhausted = await seedFixture({ tradeUsd: "200.00000000" });
+      const fCooling = await seedFixture({ tradeUsd: "200.00000000" });
+      const db = getDb();
+
+      await db.insert(tradeAttributionSnapshot).values([
+        {
+          id: randomUUID(),
+          executionKey: `solana:${fExhausted.execId}`,
+          solanaExecutionId: fExhausted.execId,
+          userId: fExhausted.traderId,
+          network: "solana",
+          tokenAddress: fExhausted.tokenAddr,
+          marketBucket: "spots",
+          tradeUsdAmount: fExhausted.tradeUsd,
+          confirmedAt: new Date("2020-01-01T00:00:00.000Z"),
+          processingStatus: "failed",
+          processingAttempts: 10,
+          lastAttemptAt: new Date("2020-01-02T00:00:00.000Z"),
+        },
+        {
+          id: randomUUID(),
+          executionKey: `solana:${fCooling.execId}`,
+          solanaExecutionId: fCooling.execId,
+          userId: fCooling.traderId,
+          network: "solana",
+          tokenAddress: fCooling.tokenAddr,
+          marketBucket: "spots",
+          tradeUsdAmount: fCooling.tradeUsd,
+          confirmedAt: new Date("2020-01-03T00:00:00.000Z"),
+          processingStatus: "failed",
+          processingAttempts: 1,
+          lastAttemptAt: new Date(),
+        },
+      ]);
+
+      await retryPendingTradeEffects({
+        limit: 50,
+        backfillMissing: false,
+        maxAttempts: 10,
+        retryCooldownMs: 60_000,
+      });
+
+      const exhaustedState = await readUserState(fExhausted.traderId);
+      const coolingState = await readUserState(fCooling.traderId);
+      expect(exhaustedState.snapRows[0]!.processingAttempts).toBe(10);
+      expect(exhaustedState.snapRows[0]!.processingStatus).toBe("failed");
+      expect(coolingState.snapRows[0]!.processingAttempts).toBe(1);
+      expect(coolingState.snapRows[0]!.processingStatus).toBe("failed");
+
+      // Clean up so other tests don't see lingering rows
+      await db
+        .delete(tradeAttributionSnapshot)
+        .where(eq(tradeAttributionSnapshot.userId, fExhausted.traderId));
+      await db
+        .delete(tradeAttributionSnapshot)
+        .where(eq(tradeAttributionSnapshot.userId, fCooling.traderId));
+    });
+
+    it("P2.4 handles concurrent retryPendingTradeEffects safely without double-credits", async () => {
+      const f = await seedFixture({ tradeUsd: "1000.00000000" });
+      const db = getDb();
+
+      await db.insert(tradeAttributionSnapshot).values({
+        id: randomUUID(),
+        executionKey: `solana:${f.execId}`,
+        solanaExecutionId: f.execId,
+        userId: f.traderId,
+        network: "solana",
+        tokenAddress: f.tokenAddr,
+        marketBucket: "spots",
+        tradeUsdAmount: f.tradeUsd,
+        confirmedAt: f.confirmedAt,
+        processingStatus: "failed",
+        processingAttempts: 1,
+        lastAttemptAt: new Date("2025-01-01T00:00:00.000Z"),
+      });
+
+      const results = await Promise.all([
+        retryPendingTradeEffects({
+          executionKey: `solana:${f.execId}`,
+          backfillMissing: false,
+        }),
+        retryPendingTradeEffects({
+          executionKey: `solana:${f.execId}`,
+          backfillMissing: false,
+        }),
+        retryPendingTradeEffects({
+          executionKey: `solana:${f.execId}`,
+          backfillMissing: false,
+        }),
+      ]);
+
+      const completedCount = results.reduce((s, r) => s + r.completed, 0);
+      expect(completedCount).toBeGreaterThanOrEqual(1);
+
+      const state = await readUserState(f.traderId);
+      expect(state.snapRows[0]!.processingStatus).toBe("completed");
+      expect(state.refRows).toHaveLength(1);
+      expect(state.refRows[0]!.rewardAmount).toBe("0.50000000");
+      expect(state.totalPoints).toBe(100);
+      expect(state.totalXpLedger).toBe(185);
+      expect(state.achRows).toHaveLength(1);
+    });
+
+    it("P2.5 gates unconfirmed launches and recovers failed launch stages idempotently", async () => {
+      const f = await seedFixture({ withReferrer: false, tradeUsd: "0.00000000" });
+      const db = getDb();
+      const draftLaunchId = `launch_draft_${randomUUID().slice(0, 8)}`;
+      const confirmedLaunchId = `launch_conf_${randomUUID().slice(0, 8)}`;
+      const now = new Date("2026-12-25T10:00:00.000Z");
+
+      await db.insert(nativeTokenLaunch).values([
+        {
+          id: draftLaunchId,
+          creatorUserId: f.traderId,
+          creatorWallet: `Wallet${randomUUID().slice(0, 8)}`,
+          network: "solana",
+          launchMechanism: "bonding_curve",
+          launchProvider: "meteora_dbc",
+          tokenMintAddress: `MintDraft${randomUUID().slice(0, 8)}`,
+          tokenName: "Draft Token",
+          tokenSymbol: "DRFT",
+          metadataUri: "https://example.test/draft.json",
+          initialSupply: "1000000000",
+          launchStatus: "prepared",
+        },
+        {
+          id: confirmedLaunchId,
+          creatorUserId: f.traderId,
+          creatorWallet: `Wallet${randomUUID().slice(0, 8)}`,
+          network: "solana",
+          launchMechanism: "bonding_curve",
+          launchProvider: "meteora_dbc",
+          tokenMintAddress: `MintConf${randomUUID().slice(0, 8)}`,
+          tokenName: "Confirmed Token",
+          tokenSymbol: "CONF",
+          metadataUri: "https://example.test/conf.json",
+          initialSupply: "1000000000",
+          launchStatus: "confirmed",
+          confirmedAt: now,
+        },
+      ]);
+
+      try {
+        // 1. Unconfirmed launch must be refused
+        const draftRes = await processConfirmedLaunchEffects({
+          launchId: draftLaunchId,
+          userId: f.traderId,
+          confirmedAt: now,
+        });
+        expect(draftRes.status).toBe("skipped_unconfirmed");
+        expect(draftRes.completed).toBe(false);
+
+        // 2. Simulate failure inside 'xp' stage on confirmed launch; 'quest' commits atomically
+        const partial = await processConfirmedLaunchEffects(
+          {
+            launchId: confirmedLaunchId,
+            userId: f.traderId,
+            confirmedAt: now,
+          },
+          {
+            afterStageWrites: (stage) => {
+              if (stage === "xp") throw new Error("Simulated XP outage");
+            },
+          },
+        );
+        expect(partial.status).toBe("partial_failure");
+        expect(partial.completedStages).toContain("quest");
+        expect(partial.completedStages).toContain("achievements");
+        expect(partial.failedStages[0]?.stage).toBe("xp");
+
+        const midXp = await db
+          .select()
+          .from(userXpLedger)
+          .where(eq(userXpLedger.userId, f.traderId));
+        expect(midXp.some((x) => x.sourceType === "launch")).toBe(false);
+
+        // 3. Recovery completes only the missing 'xp' stage without duplicating quest/achievements
+        const recovery = await retryPendingLaunchEffects({
+          launchId: confirmedLaunchId,
+        });
+        expect(recovery.completed).toBe(1);
+
+        const [launchAfter] = await db
+          .select()
+          .from(nativeTokenLaunch)
+          .where(eq(nativeTokenLaunch.id, confirmedLaunchId));
+        expect(launchAfter!.effectsStatus).toBe("completed");
+        expect(launchAfter!.questCompletedAt).not.toBeNull();
+        expect(launchAfter!.xpCompletedAt).not.toBeNull();
+        expect(launchAfter!.achievementsCompletedAt).not.toBeNull();
+        expect(launchAfter!.effectsProcessingOwner).toBeNull();
+        expect(launchAfter!.effectsLeaseExpiresAt).toBeNull();
+
+        // 4. Duplicate invocation is a safe no-op
+        const dup = await processConfirmedLaunchEffects({
+          launchId: confirmedLaunchId,
+          userId: f.traderId,
+          confirmedAt: now,
+        });
+        expect(dup.duplicate).toBe(true);
+        expect(dup.completed).toBe(true);
+
+        const finalXp = await db
+          .select()
+          .from(userXpLedger)
+          .where(eq(userXpLedger.userId, f.traderId));
+        expect(finalXp.filter((x) => x.sourceType === "launch")).toHaveLength(1);
+      } finally {
+        await db
+          .delete(nativeTokenLaunch)
+          .where(eq(nativeTokenLaunch.id, draftLaunchId));
+        await db
+          .delete(nativeTokenLaunch)
+          .where(eq(nativeTokenLaunch.id, confirmedLaunchId));
+      }
     });
   },
 );

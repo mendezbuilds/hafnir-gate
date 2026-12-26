@@ -11,6 +11,19 @@ const serverEnvSchema = z.object({
   RESEND_FROM_EMAIL: z.string().optional(),
   AUTH_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().positive().default(60),
   AUTH_RATE_LIMIT_MAX_ATTEMPTS: z.coerce.number().int().positive().default(20),
+  CRON_SECRET: z.string().min(16).optional(),
+  POST_TRADE_LOCK_TIMEOUT_MS: z.coerce
+    .number()
+    .int()
+    .min(250)
+    .max(30_000)
+    .optional(),
+  POST_TRADE_LEASE_DURATION_MS: z.coerce
+    .number()
+    .int()
+    .min(5_000)
+    .max(900_000)
+    .optional(),
 });
 
 export type ServerEnv = z.infer<typeof serverEnvSchema>;

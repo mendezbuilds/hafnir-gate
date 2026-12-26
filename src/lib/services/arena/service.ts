@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, sql } from "drizzle-orm";
+import { desc, eq, sql } from "drizzle-orm";
 import { getDb, type DbExecutor } from "@/lib/db";
 import {
   arenaCampaign,
@@ -428,12 +428,15 @@ export async function evaluateSpecialQuestsForTrade(
   }
 }
 
-export async function recordSpecialQuestTokenCreation(params: {
-  userId: string;
-  confirmedAt: Date;
-}): Promise<void> {
-  const db = getDb();
-  await ensureArenaSeeds();
+export async function recordSpecialQuestTokenCreation(
+  params: {
+    userId: string;
+    confirmedAt: Date;
+  },
+  executor?: DbExecutor,
+): Promise<void> {
+  const db = executor ?? getDb();
+  await ensureArenaSeeds(db);
   const q = await db.query.arenaSpecialQuest?.findFirst?.({
     where: eq(arenaSpecialQuest.slug, "quest_token_creation"),
   });
@@ -444,41 +447,31 @@ export async function recordSpecialQuestTokenCreation(params: {
     q.fundedPoolActive &&
     q.usdcRewardUsd !== null;
 
-  const existing = await db.query.arenaQuestCompletion?.findFirst?.({
-    where: and(
-      eq(arenaQuestCompletion.userId, params.userId),
-      eq(arenaQuestCompletion.questId, q.id),
-    ),
-  });
-
-  if (!existing) {
-    await db
-      .insert(arenaQuestCompletion)
-      .values({
-        id: randomUUID(),
-        idempotencyKey: `quest:${params.userId}:${q.id}`,
-        userId: params.userId,
-        questId: q.id,
-        progressUsd: "0.00000000",
-        progressCount: 1,
+  await db
+    .insert(arenaQuestCompletion)
+    .values({
+      id: randomUUID(),
+      idempotencyKey: `quest:${params.userId}:${q.id}`,
+      userId: params.userId,
+      questId: q.id,
+      progressUsd: "0.00000000",
+      progressCount: 1,
+      completed: true,
+      completedAt: params.confirmedAt,
+      usdcRewardUsd: isFunded ? q.usdcRewardUsd : null,
+      claimStatus: isFunded ? "eligible" : "unconfigured",
+    })
+    .onConflictDoUpdate({
+      target: [arenaQuestCompletion.userId, arenaQuestCompletion.questId],
+      set: {
+        progressCount: sql`CASE WHEN ${arenaQuestCompletion.completed} THEN ${arenaQuestCompletion.progressCount} ELSE ${arenaQuestCompletion.progressCount} + 1 END`,
         completed: true,
-        completedAt: params.confirmedAt,
-        usdcRewardUsd: isFunded ? q.usdcRewardUsd : null,
-        claimStatus: isFunded ? "eligible" : "unconfigured",
-      })
-      .onConflictDoNothing();
-  } else if (!existing.completed) {
-    await db
-      .update(arenaQuestCompletion)
-      .set({
-        progressCount: existing.progressCount + 1,
-        completed: true,
-        completedAt: params.confirmedAt,
-        usdcRewardUsd: isFunded ? q.usdcRewardUsd : null,
-        claimStatus: isFunded ? "eligible" : "unconfigured",
-      })
-      .where(eq(arenaQuestCompletion.id, existing.id));
-  }
+        completedAt: sql`COALESCE(${arenaQuestCompletion.completedAt}, ${params.confirmedAt})`,
+        usdcRewardUsd: sql`CASE WHEN ${arenaQuestCompletion.completed} THEN ${arenaQuestCompletion.usdcRewardUsd} ELSE ${isFunded ? q.usdcRewardUsd : null} END`,
+        claimStatus: sql`CASE WHEN ${arenaQuestCompletion.completed} THEN ${arenaQuestCompletion.claimStatus} ELSE ${isFunded ? "eligible" : "unconfigured"} END`,
+        updatedAt: new Date(),
+      },
+    });
 }
 
 function isMissingRelationError(err: unknown): boolean {

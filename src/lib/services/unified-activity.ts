@@ -27,6 +27,7 @@ import {
 import { accrueReferralForConfirmedTrade } from "@/lib/services/referrals";
 
 export type PostTradeStage = "referral" | "arena" | "xp" | "achievements";
+export type PostLaunchStage = "quest" | "xp" | "achievements";
 
 export interface ConfirmedTradeEffectsInput {
   chainFamily: "solana" | "evm";
@@ -54,13 +55,26 @@ export interface PostTradeEffectsDeps {
    * row is persisted, before any downstream stage executes.
    */
   afterSnapshotCreated?: (snapshotId: string) => Promise<void> | void;
+  /**
+   * Optional override for transaction-local PostgreSQL `SET LOCAL lock_timeout`.
+   */
+  lockTimeoutMs?: number;
+  /**
+   * Optional override for atomic worker lease duration on `trade_attribution_snapshot`.
+   */
+  leaseDurationMs?: number;
 }
 
 export interface PostTradeEffectsResult {
   processed: boolean;
   duplicate: boolean;
   completed: boolean;
-  status: "skipped_zero_usd" | "completed" | "partial_failure" | "failed";
+  status:
+    | "skipped_zero_usd"
+    | "completed"
+    | "partial_failure"
+    | "failed"
+    | "lease_busy";
   executionKey: string;
   snapshotId?: string;
   completedStages: PostTradeStage[];
@@ -68,10 +82,92 @@ export interface PostTradeEffectsResult {
   failedStages: Array<{ stage: PostTradeStage; error: string }>;
 }
 
+export interface PostLaunchEffectsDeps {
+  afterStageWrites?: (
+    stage: PostLaunchStage,
+    tx: DbExecutor,
+  ) => Promise<void> | void;
+  lockTimeoutMs?: number;
+  leaseDurationMs?: number;
+}
+
+export interface PostLaunchEffectsResult {
+  processed: boolean;
+  duplicate: boolean;
+  completed: boolean;
+  status:
+    | "skipped_unconfirmed"
+    | "completed"
+    | "partial_failure"
+    | "failed"
+    | "lease_busy";
+  launchId: string;
+  completedStages: PostLaunchStage[];
+  skippedStages: PostLaunchStage[];
+  failedStages: Array<{ stage: PostLaunchStage; error: string }>;
+}
+
 const MAX_ERROR_LEN = 500;
-const DEFAULT_RETRY_COOLDOWN_MS = 60_000;
-const DEFAULT_MAX_RETRY_ATTEMPTS = 10;
-const DEFAULT_BACKFILL_RESERVE_PCT = 0.3;
+export const DEFAULT_RETRY_COOLDOWN_MS = 60_000;
+export const DEFAULT_MAX_RETRY_ATTEMPTS = 10;
+export const DEFAULT_BACKFILL_RESERVE_PCT = 0.3;
+/**
+ * Default transaction-local lock timeout (5s). Short enough to fail fast inside
+ * serverless routes/crons under row-lock contention so work retries cleanly, and
+ * long enough to tolerate brief concurrent per-user bursts (typically 50–500ms).
+ */
+export const DEFAULT_LOCK_TIMEOUT_MS = 5_000;
+/**
+ * Default atomic processing lease duration (2m). Long enough for a 4-stage run
+ * even under retries/cold starts, short enough to reclaim crashed workers rapidly.
+ */
+export const DEFAULT_LEASE_DURATION_MS = 120_000;
+
+export function resolveLockTimeoutMs(override?: number): number {
+  const envRaw = Number(process.env.POST_TRADE_LOCK_TIMEOUT_MS);
+  const candidate =
+    typeof override === "number" && Number.isFinite(override)
+      ? override
+      : Number.isFinite(envRaw) && envRaw > 0
+        ? envRaw
+        : DEFAULT_LOCK_TIMEOUT_MS;
+  return Math.min(Math.max(Math.trunc(candidate), 250), 30_000);
+}
+
+export function resolveLeaseDurationMs(override?: number): number {
+  const envRaw = Number(process.env.POST_TRADE_LEASE_DURATION_MS);
+  const candidate =
+    typeof override === "number" && Number.isFinite(override)
+      ? override
+      : Number.isFinite(envRaw) && envRaw > 0
+        ? envRaw
+        : DEFAULT_LEASE_DURATION_MS;
+  return Math.min(Math.max(Math.trunc(candidate), 5_000), 900_000);
+}
+
+async function applyTransactionLockTimeout(
+  tx: DbExecutor,
+  lockTimeoutMs: number,
+): Promise<void> {
+  const safeMs = Math.min(Math.max(Math.trunc(lockTimeoutMs), 250), 30_000);
+  if (typeof (tx as { execute?: unknown }).execute === "function") {
+    await tx.execute(sql.raw(`SET LOCAL lock_timeout = '${safeMs}ms'`));
+  }
+}
+
+export function isLockTimeoutError(err: unknown): boolean {
+  const e = err as { code?: string; cause?: { code?: string }; message?: string } | null;
+  if (e?.code === "55P03" || e?.cause?.code === "55P03") return true;
+  const msg = e?.message ?? "";
+  return msg.toLowerCase().includes("lock timeout");
+}
+
+class LeaseOwnershipLostError extends Error {
+  constructor(entity: string, id: string) {
+    super(`Processing lease ownership lost for ${entity} ${id}.`);
+    this.name = "LeaseOwnershipLostError";
+  }
+}
 
 export function sanitizeErrorMessage(err: unknown): string {
   const raw = err instanceof Error ? err.message : String(err ?? "Unknown error");
@@ -92,6 +188,31 @@ function incompleteSnapshotCondition() {
     isNull(tradeAttributionSnapshot.arenaCompletedAt),
     isNull(tradeAttributionSnapshot.xpCompletedAt),
     isNull(tradeAttributionSnapshot.achievementsCompletedAt),
+  );
+}
+
+function claimableSnapshotLeaseCondition(now: Date) {
+  return or(
+    ne(tradeAttributionSnapshot.processingStatus, "processing"),
+    isNull(tradeAttributionSnapshot.leaseExpiresAt),
+    lte(tradeAttributionSnapshot.leaseExpiresAt, now),
+  );
+}
+
+function incompleteLaunchEffectsCondition() {
+  return or(
+    ne(nativeTokenLaunch.effectsStatus, "completed"),
+    isNull(nativeTokenLaunch.questCompletedAt),
+    isNull(nativeTokenLaunch.xpCompletedAt),
+    isNull(nativeTokenLaunch.achievementsCompletedAt),
+  );
+}
+
+function claimableLaunchLeaseCondition(now: Date) {
+  return or(
+    ne(nativeTokenLaunch.effectsStatus, "processing"),
+    isNull(nativeTokenLaunch.effectsLeaseExpiresAt),
+    lte(nativeTokenLaunch.effectsLeaseExpiresAt, now),
   );
 }
 
@@ -170,6 +291,7 @@ export async function classifyTradeMarketContext(
 }
 
 type SnapshotRow = typeof tradeAttributionSnapshot.$inferSelect;
+type LaunchRow = typeof nativeTokenLaunch.$inferSelect;
 
 function isStageCompleted(row: SnapshotRow, stage: PostTradeStage): boolean {
   if (stage === "referral") return row.referralCompletedAt !== null;
@@ -197,6 +319,29 @@ function stageCompletionPatch(
   return { achievementsCompletedAt: now };
 }
 
+function isLaunchStageCompleted(row: LaunchRow, stage: PostLaunchStage): boolean {
+  if (stage === "quest") return row.questCompletedAt !== null;
+  if (stage === "xp") return row.xpCompletedAt !== null;
+  return row.achievementsCompletedAt !== null;
+}
+
+function allLaunchStagesCompleted(row: LaunchRow): boolean {
+  return (
+    row.questCompletedAt !== null &&
+    row.xpCompletedAt !== null &&
+    row.achievementsCompletedAt !== null
+  );
+}
+
+function launchStageCompletionPatch(
+  stage: PostLaunchStage,
+  now: Date,
+): Partial<typeof nativeTokenLaunch.$inferInsert> {
+  if (stage === "quest") return { questCompletedAt: now };
+  if (stage === "xp") return { xpCompletedAt: now };
+  return { achievementsCompletedAt: now };
+}
+
 /**
  * Ensures the canonical `trade_attribution_snapshot` row exists and returns it.
  * Existence of the snapshot alone never indicates downstream completion.
@@ -205,6 +350,7 @@ async function ensureTradeAttributionSnapshot(
   params: ConfirmedTradeEffectsInput,
   tradeUsdScaled: bigint,
   executionKey: string,
+  lockTimeoutMs: number,
 ): Promise<{ snapshot: SnapshotRow; created: boolean }> {
   const db = getDb();
   const context = await classifyTradeMarketContext(
@@ -216,27 +362,31 @@ async function ensureTradeAttributionSnapshot(
     db,
   );
 
-  const inserted = await db
-    .insert(tradeAttributionSnapshot)
-    .values({
-      id: randomUUID(),
-      executionKey,
-      solanaExecutionId:
-        params.chainFamily === "solana" ? params.executionId : null,
-      evmExecutionId: params.chainFamily === "evm" ? params.executionId : null,
-      userId: params.userId,
-      network: params.network,
-      tokenAddress: params.tokenAddress,
-      marketBucket: context.marketBucket,
-      isHafnirLaunchpad: context.isHafnirLaunchpad,
-      isCreatorToken: context.isCreatorToken,
-      tradeUsdAmount: formatScaledUsd(tradeUsdScaled),
-      confirmedAt: params.confirmedAt,
-      processingStatus: "pending",
-      processingAttempts: 0,
-    })
-    .onConflictDoNothing({ target: tradeAttributionSnapshot.executionKey })
-    .returning();
+  const inserted = await db.transaction(async (tx) => {
+    await applyTransactionLockTimeout(tx, lockTimeoutMs);
+    return tx
+      .insert(tradeAttributionSnapshot)
+      .values({
+        id: randomUUID(),
+        executionKey,
+        solanaExecutionId:
+          params.chainFamily === "solana" ? params.executionId : null,
+        evmExecutionId:
+          params.chainFamily === "evm" ? params.executionId : null,
+        userId: params.userId,
+        network: params.network,
+        tokenAddress: params.tokenAddress,
+        marketBucket: context.marketBucket,
+        isHafnirLaunchpad: context.isHafnirLaunchpad,
+        isCreatorToken: context.isCreatorToken,
+        tradeUsdAmount: formatScaledUsd(tradeUsdScaled),
+        confirmedAt: params.confirmedAt,
+        processingStatus: "pending",
+        processingAttempts: 0,
+      })
+      .onConflictDoNothing({ target: tradeAttributionSnapshot.executionKey })
+      .returning();
+  });
 
   if (inserted[0]) {
     return { snapshot: inserted[0], created: true };
@@ -260,14 +410,14 @@ async function ensureTradeAttributionSnapshot(
 /**
  * Durable, idempotent, retry-safe post-confirmation fan-out for verified trades.
  *
- * Each downstream stage (`referral`, `arena`, `xp`, `achievements`) runs in its
- * own ACID PostgreSQL transaction with a deterministic lock order:
- *   1. `"user"` row (`FOR UPDATE`) — serializes per-user counters and prevents deadlocks.
- *   2. `trade_attribution_snapshot` row (`FOR UPDATE`) — prevents duplicate execution.
- *
- * Stage side effects and the matching `*_completed_at` timestamp commit or roll
- * back together. A snapshot only reaches `processing_status = 'completed'` once
- * every stage timestamp is durably recorded.
+ * Concurrency & crash safety:
+ * - Acquires an atomic worker lease (`processing_owner` + `lease_expires_at`)
+ *   before running stages; active unexpired leases cannot be stolen.
+ * - Each downstream stage (`referral`, `arena`, `xp`, `achievements`) runs in
+ *   its own ACID PostgreSQL transaction with `SET LOCAL lock_timeout` and
+ *   deterministic lock order: `"user"` (`FOR UPDATE`) -> snapshot (`FOR UPDATE`).
+ * - Verifies `processing_owner` inside every stage and finalize transaction so a
+ *   stalled worker whose lease expired can never overwrite a newer worker's state.
  */
 export async function processConfirmedTradeEffects(
   params: ConfirmedTradeEffectsInput,
@@ -308,8 +458,17 @@ export async function processConfirmedTradeEffects(
     };
   }
 
+  const lockTimeoutMs = resolveLockTimeoutMs(deps?.lockTimeoutMs);
+  const leaseDurationMs = resolveLeaseDurationMs(deps?.leaseDurationMs);
+  const ownerId = `worker_${randomUUID()}`;
+
   const { snapshot: initialSnapshot, created } =
-    await ensureTradeAttributionSnapshot(params, tradeUsdScaled, executionKey);
+    await ensureTradeAttributionSnapshot(
+      params,
+      tradeUsdScaled,
+      executionKey,
+      lockTimeoutMs,
+    );
 
   // Fast path: already durably completed across all four stages
   if (
@@ -329,59 +488,137 @@ export async function processConfirmedTradeEffects(
     };
   }
 
-  // Record processing attempt before running stages (observable if process crashes mid-run)
-  await db
+  // Atomically acquire processing lease (blocks concurrent duplicate workers and reclaims expired leases)
+  const claimNow = new Date();
+  const leaseExpiresAt = new Date(claimNow.getTime() + leaseDurationMs);
+  const claimedRows = await db
     .update(tradeAttributionSnapshot)
     .set({
       processingStatus: "processing",
+      processingOwner: ownerId,
+      leaseExpiresAt,
       processingAttempts: sql`${tradeAttributionSnapshot.processingAttempts} + 1`,
-      lastAttemptAt: new Date(),
+      lastAttemptAt: claimNow,
     })
     .where(
       and(
         eq(tradeAttributionSnapshot.id, initialSnapshot.id),
         incompleteSnapshotCondition(),
+        claimableSnapshotLeaseCondition(claimNow),
       ),
-    );
+    )
+    .returning();
+
+  const claimed = claimedRows[0];
+  if (!claimed) {
+    const reread = await db
+      .select()
+      .from(tradeAttributionSnapshot)
+      .where(eq(tradeAttributionSnapshot.id, initialSnapshot.id))
+      .limit(1);
+    const current = reread[0];
+    if (
+      current &&
+      current.processingStatus === "completed" &&
+      allStagesCompleted(current)
+    ) {
+      return {
+        processed: false,
+        duplicate: true,
+        completed: true,
+        status: "completed",
+        executionKey,
+        snapshotId: initialSnapshot.id,
+        completedStages: [],
+        skippedStages: ["referral", "arena", "xp", "achievements"],
+        failedStages: [],
+      };
+    }
+    return {
+      processed: false,
+      duplicate: false,
+      completed: false,
+      status: "lease_busy",
+      executionKey,
+      snapshotId: initialSnapshot.id,
+      completedStages: [],
+      skippedStages: [],
+      failedStages: [],
+    };
+  }
 
   if (created && deps?.afterSnapshotCreated) {
-    await deps.afterSnapshotCreated(initialSnapshot.id);
+    try {
+      await deps.afterSnapshotCreated(initialSnapshot.id);
+    } catch (hookErr) {
+      const sanitized = sanitizeErrorMessage(hookErr);
+      await db
+        .update(tradeAttributionSnapshot)
+        .set({
+          processingStatus: "failed",
+          processingOwner: null,
+          leaseExpiresAt: null,
+          lastError: sanitized,
+        })
+        .where(
+          and(
+            eq(tradeAttributionSnapshot.id, initialSnapshot.id),
+            eq(tradeAttributionSnapshot.processingOwner, ownerId),
+          ),
+        );
+      throw hookErr;
+    }
   }
 
   const completedStages: PostTradeStage[] = [];
   const skippedStages: PostTradeStage[] = [];
   const failedStages: Array<{ stage: PostTradeStage; error: string }> = [];
+  let leaseLost = false;
 
-  const canonicalTradeUsdScaled = parseUsdToScaled(initialSnapshot.tradeUsdAmount);
-  const canonicalBucket = initialSnapshot.marketBucket as MarketBucket;
+  const canonicalTradeUsdScaled = parseUsdToScaled(claimed.tradeUsdAmount);
+  const canonicalBucket = claimed.marketBucket as MarketBucket;
 
   async function runAtomicStage(
     stage: PostTradeStage,
     work: (tx: DbExecutor, locked: SnapshotRow) => Promise<void>,
   ): Promise<SnapshotRow | null> {
+    if (leaseLost) {
+      failedStages.push({
+        stage,
+        error: "Deferred because processing lease ownership was lost.",
+      });
+      return null;
+    }
     try {
       const outcome = await db.transaction(async (tx) => {
-        // Deterministic lock order: user row first, then snapshot row
+        await applyTransactionLockTimeout(tx, lockTimeoutMs);
+
+        // Deterministic lock order: user row first (FOR NO KEY UPDATE serializes
+        // concurrent per-user mutations without blocking FK inserts), then snapshot row.
         await tx
           .select({ id: user.id })
           .from(user)
-          .where(eq(user.id, initialSnapshot.userId))
-          .for("update");
+          .where(eq(user.id, claimed.userId))
+          .for("no key update");
 
         const lockedRows = await tx
           .select()
           .from(tradeAttributionSnapshot)
-          .where(eq(tradeAttributionSnapshot.id, initialSnapshot.id))
+          .where(eq(tradeAttributionSnapshot.id, claimed.id))
           .for("update");
         const locked = lockedRows[0];
         if (!locked) {
           throw new Error(
-            `Trade attribution snapshot ${initialSnapshot.id} missing during ${stage} stage.`,
+            `Trade attribution snapshot ${claimed.id} missing during ${stage} stage.`,
           );
         }
 
         if (isStageCompleted(locked, stage)) {
           return { kind: "skipped" as const, row: locked };
+        }
+
+        if (locked.processingOwner !== ownerId) {
+          throw new LeaseOwnershipLostError("trade_attribution_snapshot", locked.id);
         }
 
         await work(tx, locked);
@@ -393,7 +630,10 @@ export async function processConfirmedTradeEffects(
         const now = new Date();
         const updatedRows = await tx
           .update(tradeAttributionSnapshot)
-          .set(stageCompletionPatch(stage, now))
+          .set({
+            ...stageCompletionPatch(stage, now),
+            leaseExpiresAt: new Date(now.getTime() + leaseDurationMs),
+          })
           .where(eq(tradeAttributionSnapshot.id, locked.id))
           .returning();
 
@@ -407,7 +647,12 @@ export async function processConfirmedTradeEffects(
       }
       return outcome.row;
     } catch (err) {
-      const msg = sanitizeErrorMessage(err);
+      if (err instanceof LeaseOwnershipLostError) {
+        leaseLost = true;
+      }
+      const msg = isLockTimeoutError(err)
+        ? `Lock timeout after ${lockTimeoutMs}ms: ${sanitizeErrorMessage(err)}`
+        : sanitizeErrorMessage(err);
       failedStages.push({ stage, error: msg });
       return null;
     }
@@ -464,9 +709,7 @@ export async function processConfirmedTradeEffects(
   const arenaIsComplete =
     afterArena?.arenaCompletedAt !== null &&
     afterArena?.arenaCompletedAt !== undefined;
-  const arenaPreviouslyDone =
-    !afterArena &&
-    skippedStages.includes("arena");
+  const arenaPreviouslyDone = !afterArena && skippedStages.includes("arena");
 
   if (arenaIsComplete || arenaPreviouslyDone) {
     await runAtomicStage("achievements", async (tx, locked) => {
@@ -479,50 +722,71 @@ export async function processConfirmedTradeEffects(
     });
   }
 
-  // Finalize durable snapshot status under lock so concurrent runners cannot clobber 'completed'
-  const finalRow = await db.transaction(async (tx) => {
-    const lockedRows = await tx
-      .select()
-      .from(tradeAttributionSnapshot)
-      .where(eq(tradeAttributionSnapshot.id, initialSnapshot.id))
-      .for("update");
-    const locked = lockedRows[0];
-    if (!locked) return null;
+  // Finalize durable snapshot status & release lease under ownership fence
+  let finalRow: SnapshotRow | null = null;
+  try {
+    finalRow = await db.transaction(async (tx) => {
+      await applyTransactionLockTimeout(tx, lockTimeoutMs);
 
-    if (allStagesCompleted(locked)) {
-      if (locked.processingStatus === "completed") {
+      const lockedRows = await tx
+        .select()
+        .from(tradeAttributionSnapshot)
+        .where(eq(tradeAttributionSnapshot.id, claimed.id))
+        .for("update");
+      const locked = lockedRows[0];
+      if (!locked) return null;
+
+      if (allStagesCompleted(locked)) {
+        if (locked.processingStatus === "completed" && locked.leaseExpiresAt === null) {
+          return locked;
+        }
+        const updated = await tx
+          .update(tradeAttributionSnapshot)
+          .set({
+            processingStatus: "completed",
+            processingOwner: null,
+            leaseExpiresAt: null,
+            completedAt: locked.completedAt ?? new Date(),
+            lastError: null,
+          })
+          .where(eq(tradeAttributionSnapshot.id, locked.id))
+          .returning();
+        return updated[0] ?? locked;
+      }
+
+      // Never overwrite state if another worker reclaimed our expired lease
+      if (locked.processingOwner !== ownerId) {
         return locked;
       }
+
+      const errorSummary =
+        failedStages.length > 0
+          ? failedStages
+              .map((f) => `${f.stage}: ${f.error}`)
+              .join("; ")
+              .slice(0, MAX_ERROR_LEN)
+          : "One or more post-trade stages remain incomplete.";
+
       const updated = await tx
         .update(tradeAttributionSnapshot)
         .set({
-          processingStatus: "completed",
-          completedAt: locked.completedAt ?? new Date(),
-          lastError: null,
+          processingStatus: "failed",
+          processingOwner: null,
+          leaseExpiresAt: null,
+          lastError: errorSummary,
         })
         .where(eq(tradeAttributionSnapshot.id, locked.id))
         .returning();
       return updated[0] ?? locked;
-    }
-
-    const errorSummary =
-      failedStages.length > 0
-        ? failedStages
-            .map((f) => `${f.stage}: ${f.error}`)
-            .join("; ")
-            .slice(0, MAX_ERROR_LEN)
-        : "One or more post-trade stages remain incomplete.";
-
-    const updated = await tx
-      .update(tradeAttributionSnapshot)
-      .set({
-        processingStatus: "failed",
-        lastError: errorSummary,
-      })
-      .where(eq(tradeAttributionSnapshot.id, locked.id))
-      .returning();
-    return updated[0] ?? locked;
-  });
+    });
+  } catch (finalizeErr) {
+    failedStages.push({
+      stage: "achievements",
+      error: isLockTimeoutError(finalizeErr)
+        ? `Finalize lock timeout after ${lockTimeoutMs}ms: ${sanitizeErrorMessage(finalizeErr)}`
+        : `Finalize error: ${sanitizeErrorMessage(finalizeErr)}`,
+    });
+  }
 
   const isCompleted = Boolean(finalRow && allStagesCompleted(finalRow));
   const duplicate = !created && completedStages.length === 0 && isCompleted;
@@ -533,11 +797,13 @@ export async function processConfirmedTradeEffects(
     completed: isCompleted,
     status: isCompleted
       ? "completed"
-      : completedStages.length > 0
-        ? "partial_failure"
-        : "failed",
+      : leaseLost
+        ? "lease_busy"
+        : completedStages.length > 0
+          ? "partial_failure"
+          : "failed",
     executionKey,
-    snapshotId: initialSnapshot.id,
+    snapshotId: claimed.id,
     completedStages,
     skippedStages,
     failedStages,
@@ -545,9 +811,9 @@ export async function processConfirmedTradeEffects(
 }
 
 /**
- * Operational recovery worker for incomplete/failed `trade_attribution_snapshot`
- * rows and (optionally) confirmed/reconciled trades missing a snapshot row after
- * a hard process crash between trade confirmation and snapshot insertion.
+ * Operational recovery worker for incomplete/failed/stale-leased
+ * `trade_attribution_snapshot` rows and (optionally) confirmed/reconciled
+ * trades missing a snapshot row after a hard crash before snapshot insertion.
  */
 export async function retryPendingTradeEffects(params?: {
   limit?: number;
@@ -556,11 +822,14 @@ export async function retryPendingTradeEffects(params?: {
   retryCooldownMs?: number;
   maxAttempts?: number;
   backfillReservePct?: number;
+  leaseDurationMs?: number;
+  lockTimeoutMs?: number;
   deps?: PostTradeEffectsDeps;
 }): Promise<{
   attempted: number;
   completed: number;
   partialFailures: number;
+  leaseBusy: number;
   errors: Array<{ executionKey: string; error: string }>;
 }> {
   const db = getDb();
@@ -577,10 +846,20 @@ export async function retryPendingTradeEffects(params?: {
     Math.max(params?.backfillReservePct ?? DEFAULT_BACKFILL_RESERVE_PCT, 0),
     0.9,
   );
+  const mergedDeps: PostTradeEffectsDeps = {
+    ...params?.deps,
+    ...(params?.leaseDurationMs !== undefined
+      ? { leaseDurationMs: params.leaseDurationMs }
+      : {}),
+    ...(params?.lockTimeoutMs !== undefined
+      ? { lockTimeoutMs: params.lockTimeoutMs }
+      : {}),
+  };
   const errors: Array<{ executionKey: string; error: string }> = [];
   let attempted = 0;
   let completed = 0;
   let partialFailures = 0;
+  let leaseBusy = 0;
 
   const shouldBackfill =
     (params?.backfillMissing ?? true) && !params?.executionKey;
@@ -593,24 +872,33 @@ export async function retryPendingTradeEffects(params?: {
     ? Math.max(0, limit - reservedBackfill)
     : limit;
 
-  // 1. Retry incomplete or inconsistent snapshots (never trust processing_status='completed' alone).
-  //    Broad scheduled runs apply cooldown + maxAttempts + LRU ordering (`last_attempt_at ASC NULLS FIRST`)
-  //    so permanently failing poison pills cannot starve newer eligible snapshots or backfills.
-  const cooldownCutoff = new Date(Date.now() - retryCooldownMs);
+  const now = new Date();
+  const cooldownCutoff = new Date(now.getTime() - retryCooldownMs);
   const pendingWhere = params?.executionKey
     ? and(
         eq(tradeAttributionSnapshot.executionKey, params.executionKey),
         incompleteSnapshotCondition(),
+        claimableSnapshotLeaseCondition(now),
       )
     : and(
         incompleteSnapshotCondition(),
         lt(tradeAttributionSnapshot.processingAttempts, maxAttempts),
-        retryCooldownMs > 0
-          ? or(
-              isNull(tradeAttributionSnapshot.lastAttemptAt),
-              lte(tradeAttributionSnapshot.lastAttemptAt, cooldownCutoff),
-            )
-          : undefined,
+        claimableSnapshotLeaseCondition(now),
+        or(
+          and(
+            eq(tradeAttributionSnapshot.processingStatus, "processing"),
+            or(
+              isNull(tradeAttributionSnapshot.leaseExpiresAt),
+              lte(tradeAttributionSnapshot.leaseExpiresAt, now),
+            ),
+          ),
+          retryCooldownMs > 0
+            ? or(
+                isNull(tradeAttributionSnapshot.lastAttemptAt),
+                lte(tradeAttributionSnapshot.lastAttemptAt, cooldownCutoff),
+              )
+            : sql`true`,
+        ),
       );
 
   const pendingSnapshots =
@@ -639,12 +927,19 @@ export async function retryPendingTradeEffects(params?: {
         .update(tradeAttributionSnapshot)
         .set({
           processingStatus: "failed",
+          processingOwner: null,
+          leaseExpiresAt: null,
           processingAttempts: sql`${tradeAttributionSnapshot.processingAttempts} + 1`,
           lastAttemptAt: new Date(),
           lastError:
             "Snapshot missing solana_execution_id and evm_execution_id.",
         })
-        .where(eq(tradeAttributionSnapshot.id, snap.id));
+        .where(
+          and(
+            eq(tradeAttributionSnapshot.id, snap.id),
+            claimableSnapshotLeaseCondition(new Date()),
+          ),
+        );
       errors.push({
         executionKey: snap.executionKey,
         error: "Snapshot missing solana_execution_id and evm_execution_id.",
@@ -662,9 +957,10 @@ export async function retryPendingTradeEffects(params?: {
           tradeUsdAmount: snap.tradeUsdAmount,
           confirmedAt: snap.confirmedAt,
         },
-        params?.deps,
+        mergedDeps,
       );
       if (res.completed) completed += 1;
+      else if (res.status === "lease_busy") leaseBusy += 1;
       else {
         partialFailures += 1;
         errors.push({
@@ -684,8 +980,6 @@ export async function retryPendingTradeEffects(params?: {
   }
 
   // 2. Backfill confirmed & reconciled trades that have no snapshot row yet.
-  //    Always retains at least `reservedBackfill` slots (plus any unused retry slots)
-  //    and merges Solana + EVM candidates sorted chronologically by confirmedAt.
   const remainingBudget = Math.max(0, limit - attempted);
   if (shouldBackfill && remainingBudget > 0) {
     const [missingSol, missingEvm] = await Promise.all([
@@ -778,8 +1072,9 @@ export async function retryPendingTradeEffects(params?: {
       attempted += 1;
       const key = `${trade.chainFamily}:${trade.executionId}`;
       try {
-        const res = await processConfirmedTradeEffects(trade, params?.deps);
+        const res = await processConfirmedTradeEffects(trade, mergedDeps);
         if (res.completed) completed += 1;
+        else if (res.status === "lease_busy") leaseBusy += 1;
         else {
           partialFailures += 1;
           errors.push({
@@ -799,29 +1094,491 @@ export async function retryPendingTradeEffects(params?: {
     }
   }
 
-  return { attempted, completed, partialFailures, errors };
+  return { attempted, completed, partialFailures, leaseBusy, errors };
 }
 
 /**
- * Single idempotent post-confirmation fan-out for confirmed token launches.
+ * Durable, stage-level, lease-protected post-confirmation fan-out for
+ * confirmed token launches (`quest`, `xp`, `achievements`).
+ *
+ * Refuses to process unconfirmed launches and uses the exact same deterministic
+ * `user` -> launch row lock order, `SET LOCAL lock_timeout`, and lease-owner
+ * fencing as `processConfirmedTradeEffects`.
  */
-export async function processConfirmedLaunchEffects(params: {
-  launchId: string;
-  userId: string;
-  confirmedAt: Date;
-}): Promise<void> {
-  await recordSpecialQuestTokenCreation({
-    userId: params.userId,
-    confirmedAt: params.confirmedAt,
+export async function processConfirmedLaunchEffects(
+  params: {
+    launchId: string;
+    userId: string;
+    confirmedAt: Date;
+  },
+  deps?: PostLaunchEffectsDeps,
+): Promise<PostLaunchEffectsResult> {
+  const db = getDb();
+  if (typeof (db as { transaction?: unknown }).transaction !== "function") {
+    return {
+      processed: false,
+      duplicate: false,
+      completed: false,
+      status: "failed",
+      launchId: params.launchId,
+      completedStages: [],
+      skippedStages: [],
+      failedStages: [
+        {
+          stage: "quest",
+          error:
+            "Database client does not support interactive transactions for durable launch effects.",
+        },
+      ],
+    };
+  }
+
+  const lockTimeoutMs = resolveLockTimeoutMs(deps?.lockTimeoutMs);
+  const leaseDurationMs = resolveLeaseDurationMs(deps?.leaseDurationMs);
+  const ownerId = `launch_worker_${randomUUID()}`;
+
+  const existingRows = await db
+    .select()
+    .from(nativeTokenLaunch)
+    .where(eq(nativeTokenLaunch.id, params.launchId))
+    .limit(1);
+  const existing = existingRows[0];
+
+  if (
+    !existing ||
+    existing.launchStatus !== "confirmed" ||
+    !existing.creatorUserId
+  ) {
+    return {
+      processed: false,
+      duplicate: false,
+      completed: false,
+      status: "skipped_unconfirmed",
+      launchId: params.launchId,
+      completedStages: [],
+      skippedStages: [],
+      failedStages: [],
+    };
+  }
+
+  if (
+    existing.effectsStatus === "completed" &&
+    allLaunchStagesCompleted(existing)
+  ) {
+    return {
+      processed: false,
+      duplicate: true,
+      completed: true,
+      status: "completed",
+      launchId: params.launchId,
+      completedStages: [],
+      skippedStages: ["quest", "xp", "achievements"],
+      failedStages: [],
+    };
+  }
+
+  const claimNow = new Date();
+  const leaseExpiresAt = new Date(claimNow.getTime() + leaseDurationMs);
+  const claimedRows = await db
+    .update(nativeTokenLaunch)
+    .set({
+      effectsStatus: "processing",
+      effectsProcessingOwner: ownerId,
+      effectsLeaseExpiresAt: leaseExpiresAt,
+      effectsAttempts: sql`${nativeTokenLaunch.effectsAttempts} + 1`,
+      effectsLastAttemptAt: claimNow,
+    })
+    .where(
+      and(
+        eq(nativeTokenLaunch.id, params.launchId),
+        eq(nativeTokenLaunch.launchStatus, "confirmed"),
+        isNotNull(nativeTokenLaunch.creatorUserId),
+        incompleteLaunchEffectsCondition(),
+        claimableLaunchLeaseCondition(claimNow),
+      ),
+    )
+    .returning();
+
+  const claimed = claimedRows[0];
+  if (!claimed) {
+    const reread = await db
+      .select()
+      .from(nativeTokenLaunch)
+      .where(eq(nativeTokenLaunch.id, params.launchId))
+      .limit(1);
+    const current = reread[0];
+    if (
+      current &&
+      current.effectsStatus === "completed" &&
+      allLaunchStagesCompleted(current)
+    ) {
+      return {
+        processed: false,
+        duplicate: true,
+        completed: true,
+        status: "completed",
+        launchId: params.launchId,
+        completedStages: [],
+        skippedStages: ["quest", "xp", "achievements"],
+        failedStages: [],
+      };
+    }
+    return {
+      processed: false,
+      duplicate: false,
+      completed: false,
+      status: "lease_busy",
+      launchId: params.launchId,
+      completedStages: [],
+      skippedStages: [],
+      failedStages: [],
+    };
+  }
+
+  const creatorUserId = claimed.creatorUserId!;
+  const canonicalConfirmedAt = claimed.confirmedAt ?? params.confirmedAt;
+  const completedStages: PostLaunchStage[] = [];
+  const skippedStages: PostLaunchStage[] = [];
+  const failedStages: Array<{ stage: PostLaunchStage; error: string }> = [];
+  let leaseLost = false;
+
+  async function runAtomicLaunchStage(
+    stage: PostLaunchStage,
+    work: (tx: DbExecutor, locked: LaunchRow) => Promise<void>,
+  ): Promise<LaunchRow | null> {
+    if (leaseLost) {
+      failedStages.push({
+        stage,
+        error: "Deferred because launch effects lease ownership was lost.",
+      });
+      return null;
+    }
+    try {
+      const outcome = await db.transaction(async (tx) => {
+        await applyTransactionLockTimeout(tx, lockTimeoutMs);
+
+        await tx
+          .select({ id: user.id })
+          .from(user)
+          .where(eq(user.id, creatorUserId))
+          .for("no key update");
+
+        const lockedRows = await tx
+          .select()
+          .from(nativeTokenLaunch)
+          .where(eq(nativeTokenLaunch.id, claimed.id))
+          .for("update");
+        const locked = lockedRows[0];
+        if (!locked || locked.launchStatus !== "confirmed") {
+          throw new Error(
+            `Confirmed launch ${claimed.id} missing or unconfirmed during ${stage} stage.`,
+          );
+        }
+
+        if (isLaunchStageCompleted(locked, stage)) {
+          return { kind: "skipped" as const, row: locked };
+        }
+
+        if (locked.effectsProcessingOwner !== ownerId) {
+          throw new LeaseOwnershipLostError("native_token_launch", locked.id);
+        }
+
+        await work(tx, locked);
+
+        if (deps?.afterStageWrites) {
+          await deps.afterStageWrites(stage, tx);
+        }
+
+        const now = new Date();
+        const updatedRows = await tx
+          .update(nativeTokenLaunch)
+          .set({
+            ...launchStageCompletionPatch(stage, now),
+            effectsLeaseExpiresAt: new Date(now.getTime() + leaseDurationMs),
+          })
+          .where(eq(nativeTokenLaunch.id, locked.id))
+          .returning();
+
+        return { kind: "completed" as const, row: updatedRows[0] ?? locked };
+      });
+
+      if (outcome.kind === "skipped") {
+        skippedStages.push(stage);
+      } else {
+        completedStages.push(stage);
+      }
+      return outcome.row;
+    } catch (err) {
+      if (err instanceof LeaseOwnershipLostError) {
+        leaseLost = true;
+      }
+      const msg = isLockTimeoutError(err)
+        ? `Lock timeout after ${lockTimeoutMs}ms: ${sanitizeErrorMessage(err)}`
+        : sanitizeErrorMessage(err);
+      failedStages.push({ stage, error: msg });
+      return null;
+    }
+  }
+
+  // 1. Special quest completion for token creation
+  const afterQuest = await runAtomicLaunchStage("quest", async (tx) => {
+    await recordSpecialQuestTokenCreation(
+      {
+        userId: creatorUserId,
+        confirmedAt: canonicalConfirmedAt,
+      },
+      tx,
+    );
   });
 
-  await awardXpIdempotent({
-    idempotencyKey: `xp:launch:${params.launchId}`,
-    userId: params.userId,
-    sourceType: "launch",
-    sourceRef: params.launchId,
-    xpAmount: DEFAULT_XP_CONFIG.xpPerTokenLaunch,
+  // 2. Launch XP award (idempotent)
+  await runAtomicLaunchStage("xp", async (tx, locked) => {
+    await awardXpIdempotent(
+      {
+        idempotencyKey: `xp:launch:${locked.id}`,
+        userId: creatorUserId,
+        sourceType: "launch",
+        sourceRef: locked.id,
+        xpAmount: DEFAULT_XP_CONFIG.xpPerTokenLaunch,
+      },
+      tx,
+    );
   });
 
-  await evaluateAchievementsForUser(params.userId, `launch:${params.launchId}`);
+  // 3. Achievement evaluation (after quest stage completes or was already completed)
+  const questIsComplete =
+    afterQuest?.questCompletedAt !== null &&
+    afterQuest?.questCompletedAt !== undefined;
+  const questPreviouslyDone = !afterQuest && skippedStages.includes("quest");
+
+  if (questIsComplete || questPreviouslyDone) {
+    await runAtomicLaunchStage("achievements", async (tx, locked) => {
+      await evaluateAchievementsForUser(
+        creatorUserId,
+        `launch:${locked.id}`,
+        tx,
+      );
+    });
+  } else {
+    failedStages.push({
+      stage: "achievements",
+      error: "Deferred until quest stage completes.",
+    });
+  }
+
+  let finalRow: LaunchRow | null = null;
+  try {
+    finalRow = await db.transaction(async (tx) => {
+      await applyTransactionLockTimeout(tx, lockTimeoutMs);
+
+      const lockedRows = await tx
+        .select()
+        .from(nativeTokenLaunch)
+        .where(eq(nativeTokenLaunch.id, claimed.id))
+        .for("update");
+      const locked = lockedRows[0];
+      if (!locked) return null;
+
+      if (allLaunchStagesCompleted(locked)) {
+        if (
+          locked.effectsStatus === "completed" &&
+          locked.effectsLeaseExpiresAt === null
+        ) {
+          return locked;
+        }
+        const updated = await tx
+          .update(nativeTokenLaunch)
+          .set({
+            effectsStatus: "completed",
+            effectsProcessingOwner: null,
+            effectsLeaseExpiresAt: null,
+            effectsCompletedAt: locked.effectsCompletedAt ?? new Date(),
+            effectsLastError: null,
+          })
+          .where(eq(nativeTokenLaunch.id, locked.id))
+          .returning();
+        return updated[0] ?? locked;
+      }
+
+      if (locked.effectsProcessingOwner !== ownerId) {
+        return locked;
+      }
+
+      const errorSummary =
+        failedStages.length > 0
+          ? failedStages
+              .map((f) => `${f.stage}: ${f.error}`)
+              .join("; ")
+              .slice(0, MAX_ERROR_LEN)
+          : "One or more launch-effect stages remain incomplete.";
+
+      const updated = await tx
+        .update(nativeTokenLaunch)
+        .set({
+          effectsStatus: "failed",
+          effectsProcessingOwner: null,
+          effectsLeaseExpiresAt: null,
+          effectsLastError: errorSummary,
+        })
+        .where(eq(nativeTokenLaunch.id, locked.id))
+        .returning();
+      return updated[0] ?? locked;
+    });
+  } catch (finalizeErr) {
+    failedStages.push({
+      stage: "achievements",
+      error: isLockTimeoutError(finalizeErr)
+        ? `Finalize lock timeout after ${lockTimeoutMs}ms: ${sanitizeErrorMessage(finalizeErr)}`
+        : `Finalize error: ${sanitizeErrorMessage(finalizeErr)}`,
+    });
+  }
+
+  const isCompleted = Boolean(finalRow && allLaunchStagesCompleted(finalRow));
+  const duplicate = completedStages.length === 0 && isCompleted;
+
+  return {
+    processed: completedStages.length > 0,
+    duplicate,
+    completed: isCompleted,
+    status: isCompleted
+      ? "completed"
+      : leaseLost
+        ? "lease_busy"
+        : completedStages.length > 0
+          ? "partial_failure"
+          : "failed",
+    launchId: claimed.id,
+    completedStages,
+    skippedStages,
+    failedStages,
+  };
+}
+
+/**
+ * Operational recovery worker for confirmed token launches whose downstream
+ * `quest`, `xp`, or `achievements` stages are incomplete, failed, or stuck with
+ * an expired processing lease.
+ */
+export async function retryPendingLaunchEffects(params?: {
+  limit?: number;
+  launchId?: string;
+  retryCooldownMs?: number;
+  maxAttempts?: number;
+  leaseDurationMs?: number;
+  lockTimeoutMs?: number;
+  deps?: PostLaunchEffectsDeps;
+}): Promise<{
+  attempted: number;
+  completed: number;
+  partialFailures: number;
+  leaseBusy: number;
+  errors: Array<{ launchId: string; error: string }>;
+}> {
+  const db = getDb();
+  const limit = Math.min(Math.max(params?.limit ?? 25, 1), 100);
+  const retryCooldownMs = Math.max(
+    params?.retryCooldownMs ?? DEFAULT_RETRY_COOLDOWN_MS,
+    0,
+  );
+  const maxAttempts = Math.max(
+    params?.maxAttempts ?? DEFAULT_MAX_RETRY_ATTEMPTS,
+    1,
+  );
+  const mergedDeps: PostLaunchEffectsDeps = {
+    ...params?.deps,
+    ...(params?.leaseDurationMs !== undefined
+      ? { leaseDurationMs: params.leaseDurationMs }
+      : {}),
+    ...(params?.lockTimeoutMs !== undefined
+      ? { lockTimeoutMs: params.lockTimeoutMs }
+      : {}),
+  };
+
+  const now = new Date();
+  const cooldownCutoff = new Date(now.getTime() - retryCooldownMs);
+  const pendingWhere = params?.launchId
+    ? and(
+        eq(nativeTokenLaunch.id, params.launchId),
+        eq(nativeTokenLaunch.launchStatus, "confirmed"),
+        isNotNull(nativeTokenLaunch.creatorUserId),
+        incompleteLaunchEffectsCondition(),
+        claimableLaunchLeaseCondition(now),
+      )
+    : and(
+        eq(nativeTokenLaunch.launchStatus, "confirmed"),
+        isNotNull(nativeTokenLaunch.creatorUserId),
+        incompleteLaunchEffectsCondition(),
+        lt(nativeTokenLaunch.effectsAttempts, maxAttempts),
+        claimableLaunchLeaseCondition(now),
+        or(
+          and(
+            eq(nativeTokenLaunch.effectsStatus, "processing"),
+            or(
+              isNull(nativeTokenLaunch.effectsLeaseExpiresAt),
+              lte(nativeTokenLaunch.effectsLeaseExpiresAt, now),
+            ),
+          ),
+          retryCooldownMs > 0
+            ? or(
+                isNull(nativeTokenLaunch.effectsLastAttemptAt),
+                lte(nativeTokenLaunch.effectsLastAttemptAt, cooldownCutoff),
+              )
+            : sql`true`,
+        ),
+      );
+
+  const candidates = await db
+    .select({
+      id: nativeTokenLaunch.id,
+      creatorUserId: nativeTokenLaunch.creatorUserId,
+      confirmedAt: nativeTokenLaunch.confirmedAt,
+    })
+    .from(nativeTokenLaunch)
+    .where(pendingWhere)
+    .orderBy(
+      sql`${nativeTokenLaunch.effectsLastAttemptAt} ASC NULLS FIRST`,
+      asc(nativeTokenLaunch.confirmedAt),
+      asc(nativeTokenLaunch.id),
+    )
+    .limit(limit);
+
+  let attempted = 0;
+  let completed = 0;
+  let partialFailures = 0;
+  let leaseBusy = 0;
+  const errors: Array<{ launchId: string; error: string }> = [];
+
+  for (const launch of candidates) {
+    if (!launch.creatorUserId) continue;
+    attempted += 1;
+    try {
+      const res = await processConfirmedLaunchEffects(
+        {
+          launchId: launch.id,
+          userId: launch.creatorUserId,
+          confirmedAt: launch.confirmedAt ?? new Date(0),
+        },
+        mergedDeps,
+      );
+      if (res.completed) completed += 1;
+      else if (res.status === "lease_busy") leaseBusy += 1;
+      else {
+        partialFailures += 1;
+        errors.push({
+          launchId: launch.id,
+          error: res.failedStages
+            .map((f) => `${f.stage}: ${f.error}`)
+            .join("; "),
+        });
+      }
+    } catch (err) {
+      partialFailures += 1;
+      errors.push({
+        launchId: launch.id,
+        error: sanitizeErrorMessage(err),
+      });
+    }
+  }
+
+  return { attempted, completed, partialFailures, leaseBusy, errors };
 }

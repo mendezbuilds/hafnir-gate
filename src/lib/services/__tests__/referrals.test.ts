@@ -531,13 +531,13 @@ describe("Phase 3.5: Referral Attribution & Ledger Service", () => {
       }),
     );
 
-    // Concurrent overview + list calls must create only ONE reward ledger entitlement
+    // Concurrent overview + list calls must be strictly read-only (zero ledger writes)
     const [ov1, ov2] = await Promise.all([
       getReferralOverviewForUser("user_referrer"),
       getReferralOverviewForUser("user_referrer"),
     ]);
 
-    expect(rewardLedgerStore).toHaveLength(2);
+    expect(rewardLedgerStore).toHaveLength(0);
     expect(ov1.summary.totalReferrals).toBe(2);
     expect(ov1.summary.qualifiedReferrals).toBe(1);
     expect(ov1.summary.inProgressReferrals).toBe(1);

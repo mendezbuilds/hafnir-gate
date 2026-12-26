@@ -476,6 +476,24 @@ export const nativeTokenLaunch = pgTable(
     graduatedPoolAddress: text("graduated_pool_address"),
     errorMessage: text("error_message"),
     confirmedAt: timestamp("confirmed_at"),
+    effectsStatus: text("effects_status").default("pending").notNull(), // "pending" | "processing" | "completed" | "failed"
+    questCompletedAt: timestamp("quest_completed_at", { withTimezone: true }),
+    xpCompletedAt: timestamp("xp_completed_at", { withTimezone: true }),
+    achievementsCompletedAt: timestamp("achievements_completed_at", {
+      withTimezone: true,
+    }),
+    effectsAttempts: integer("effects_attempts").default(0).notNull(),
+    effectsLastAttemptAt: timestamp("effects_last_attempt_at", {
+      withTimezone: true,
+    }),
+    effectsLeaseExpiresAt: timestamp("effects_lease_expires_at", {
+      withTimezone: true,
+    }),
+    effectsProcessingOwner: text("effects_processing_owner"),
+    effectsLastError: text("effects_last_error"),
+    effectsCompletedAt: timestamp("effects_completed_at", {
+      withTimezone: true,
+    }),
     createdAt: timestamp("created_at").defaultNow().notNull(),
     updatedAt: timestamp("updated_at")
       .defaultNow()
@@ -483,6 +501,10 @@ export const nativeTokenLaunch = pgTable(
       .notNull(),
   },
   (table) => [
+    check(
+      "native_token_launch_effects_status_chk",
+      sql`${table.effectsStatus} IN ('pending', 'processing', 'completed', 'failed')`,
+    ),
     uniqueIndex("native_token_launch_asset_uidx").on(table.assetId),
     uniqueIndex("native_token_launch_network_mint_uidx").on(
       table.network,
@@ -496,6 +518,11 @@ export const nativeTokenLaunch = pgTable(
       table.creatorUserId,
       table.createdAt,
     ),
+    index("native_token_launch_effects_incomplete_idx")
+      .on(table.effectsStatus, table.effectsLastAttemptAt)
+      .where(
+        sql`${table.launchStatus} = 'confirmed' AND ${table.effectsStatus} <> 'completed'`,
+      ),
   ],
 );
 
@@ -1231,6 +1258,8 @@ export const tradeAttributionSnapshot = pgTable(
     }),
     processingAttempts: integer("processing_attempts").default(0).notNull(),
     lastAttemptAt: timestamp("last_attempt_at", { withTimezone: true }),
+    leaseExpiresAt: timestamp("lease_expires_at", { withTimezone: true }),
+    processingOwner: text("processing_owner"),
     lastError: text("last_error"),
     completedAt: timestamp("completed_at", { withTimezone: true }),
     createdAt: timestamp("created_at", { withTimezone: true })

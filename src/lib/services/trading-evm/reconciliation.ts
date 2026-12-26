@@ -733,7 +733,7 @@ export async function confirmAndReconcileEvmTrade(
             tradeUsdAmount: reread.tradeUsdAmount,
             confirmedAt: reread.confirmedAt ?? new Date(),
           });
-          if (!effectRes.completed) {
+          if (!effectRes.completed && effectRes.status !== "lease_busy") {
             console.error(
               "[HAFNIR UnifiedActivity] Incomplete EVM post-trade effects on re-confirm:",
               {
@@ -771,7 +771,7 @@ export async function confirmAndReconcileEvmTrade(
       tradeUsdAmount: confirmed.tradeUsdAmount,
       confirmedAt: confirmed.confirmedAt ?? new Date(),
     });
-    if (!effectRes.completed) {
+    if (!effectRes.completed && effectRes.status !== "lease_busy") {
       console.error(
         "[HAFNIR UnifiedActivity] Incomplete EVM post-trade effects (recoverable):",
         {

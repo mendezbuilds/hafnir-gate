@@ -601,6 +601,11 @@ export function evaluateReferredUsersWithPhase34(params: {
   };
 }
 
+/**
+ * Evaluates a referrer's attributed users strictly read-only (no DB writes).
+ * Reward ledger persistence happens exclusively in the confirmed-trade write
+ * pipeline (`accrueReferralForConfirmedTrade`), never during GET handlers.
+ */
 async function loadAndEvaluateReferrerData(referrerUserId: string) {
   const db = getDb();
 
@@ -716,16 +721,9 @@ async function loadAndEvaluateReferrerData(referrerUserId: string) {
     existingLedgerEntries,
   });
 
-  // Idempotently persist newly qualified reward entitlements (never duplicates)
-  if (evaluated.newEntitlementsToRecord.length > 0) {
-    for (const entitlement of evaluated.newEntitlementsToRecord) {
-      await db
-        .insert(referralRewardLedger)
-        .values(entitlement)
-        .onConflictDoNothing();
-    }
-  }
-
+  // Intentionally read-only: GET overview/list endpoints must never mutate
+  // `referral_reward_ledger`. Confirmed trade accrual writes idempotently via
+  // `accrueReferralForConfirmedTrade` inside the post-trade transaction pipeline.
   return {
     items: evaluated.items,
     totalQualifyingVolumeUsd: evaluated.totalQualifyingVolumeUsd,
