@@ -11,6 +11,10 @@ import {
 import { getDb } from "@/lib/db";
 import { processConfirmedTradeEffects } from "@/lib/services/unified-activity";
 import {
+  isProductionRewardsEligibleNetwork,
+  ROBINHOOD_MAINNET_CHAIN_ID,
+} from "@/lib/networks/registry";
+import {
   evmTradeExecution,
   platformActivity,
   platformFeeLedger,
@@ -37,6 +41,29 @@ import {
 } from "./types";
 
 const MAX_CLOCK_SKEW_MS = 120_000; // 2 minutes bounded clock skew
+
+function validateRobinhoodMainnetExecutionRecord(trade: {
+  network?: string | null;
+  chainId?: number | null;
+}): { ok: true } | { ok: false; error: string } {
+  if (trade.network !== "robinhood") {
+    return {
+      ok: false,
+      error: `Unsupported or missing EVM execution network: "${String(trade.network ?? "")}". Only "robinhood" is supported.`,
+    };
+  }
+  if (
+    typeof trade.chainId !== "number" ||
+    !Number.isInteger(trade.chainId) ||
+    trade.chainId !== ROBINHOOD_MAINNET_CHAIN_ID
+  ) {
+    return {
+      ok: false,
+      error: `Unsupported or missing EVM execution chainId: "${String(trade.chainId ?? "")}". Expected Robinhood Chain (${ROBINHOOD_MAINNET_CHAIN_ID}).`,
+    };
+  }
+  return { ok: true };
+}
 
 function serializeEvmTradeRecord(
   row: typeof evmTradeExecution.$inferSelect,
@@ -110,6 +137,10 @@ export async function confirmAndReconcileEvmTrade(
   }
   if (trade.userId !== userId) {
     return { ok: false, error: "Forbidden: trade belongs to another user." };
+  }
+  const tradeNetCheck = validateRobinhoodMainnetExecutionRecord(trade);
+  if (!tradeNetCheck.ok) {
+    return tradeNetCheck;
   }
 
   const normalizedTxHash = input.txHash.toLowerCase();
@@ -720,14 +751,15 @@ export async function confirmAndReconcileEvmTrade(
     ) {
       if (
         reread.confirmationStatus === "confirmed" &&
-        reread.reconciliationStatus === "reconciled"
+        reread.reconciliationStatus === "reconciled" &&
+        isProductionRewardsEligibleNetwork(reread.network)
       ) {
         try {
           const effectRes = await processConfirmedTradeEffects({
             chainFamily: "evm",
             executionId: reread.id,
             userId: reread.userId,
-            network: "robinhood",
+            network: reread.network,
             tokenAddress: reread.tokenAddress,
             productCategory: reread.productCategory,
             tradeUsdAmount: reread.tradeUsdAmount,
@@ -760,33 +792,35 @@ export async function confirmAndReconcileEvmTrade(
   }
 
   const confirmed = updatedRows[0]!;
-  try {
-    const effectRes = await processConfirmedTradeEffects({
-      chainFamily: "evm",
-      executionId: confirmed.id,
-      userId: confirmed.userId,
-      network: "robinhood",
-      tokenAddress: confirmed.tokenAddress,
-      productCategory: confirmed.productCategory,
-      tradeUsdAmount: confirmed.tradeUsdAmount,
-      confirmedAt: confirmed.confirmedAt ?? new Date(),
-    });
-    if (!effectRes.completed && effectRes.status !== "lease_busy") {
+  if (isProductionRewardsEligibleNetwork(confirmed.network)) {
+    try {
+      const effectRes = await processConfirmedTradeEffects({
+        chainFamily: "evm",
+        executionId: confirmed.id,
+        userId: confirmed.userId,
+        network: confirmed.network,
+        tokenAddress: confirmed.tokenAddress,
+        productCategory: confirmed.productCategory,
+        tradeUsdAmount: confirmed.tradeUsdAmount,
+        confirmedAt: confirmed.confirmedAt ?? new Date(),
+      });
+      if (!effectRes.completed && effectRes.status !== "lease_busy") {
+        console.error(
+          "[HAFNIR UnifiedActivity] Incomplete EVM post-trade effects (recoverable):",
+          {
+            executionKey: effectRes.executionKey,
+            status: effectRes.status,
+            completedStages: effectRes.completedStages,
+            failedStages: effectRes.failedStages,
+          },
+        );
+      }
+    } catch (err) {
       console.error(
-        "[HAFNIR UnifiedActivity] Incomplete EVM post-trade effects (recoverable):",
-        {
-          executionKey: effectRes.executionKey,
-          status: effectRes.status,
-          completedStages: effectRes.completedStages,
-          failedStages: effectRes.failedStages,
-        },
+        "[HAFNIR UnifiedActivity] EVM post-trade processing error (recoverable):",
+        err,
       );
     }
-  } catch (err) {
-    console.error(
-      "[HAFNIR UnifiedActivity] EVM post-trade processing error (recoverable):",
-      err,
-    );
   }
 
   return { ok: true, data: serializeEvmTradeRecord(confirmed) };
@@ -829,6 +863,10 @@ export async function markEvmTradeFailed(
   }
   if (trade.userId !== userId) {
     return { ok: false, error: "Forbidden: trade belongs to another user." };
+  }
+  const tradeNetCheck = validateRobinhoodMainnetExecutionRecord(trade);
+  if (!tradeNetCheck.ok) {
+    return tradeNetCheck;
   }
   if (trade.executionStatus === "confirmed") {
     return {

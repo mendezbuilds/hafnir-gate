@@ -16,6 +16,7 @@ import {
   resetDistributedRateLimitsForTests,
 } from "@/lib/services/rate-limit/distributed";
 import { HAFNIR_UNISWAP_V3_FEE_ROUTER_ABI } from "./abi";
+import { NETWORK_REGISTRY } from "@/lib/networks/registry";
 import {
   HAFNIR_EVM_FEE_BPS,
   ROBINHOOD_CHAIN_ID,
@@ -23,7 +24,7 @@ import {
   type EvmTradingFeatureStatus,
 } from "./types";
 
-const DEFAULT_ROBINHOOD_RPC_URL = "https://rpc.mainnet.chain.robinhood.com";
+const DEFAULT_ROBINHOOD_RPC_URL = NETWORK_REGISTRY.robinhood.defaultRpcUrl!;
 const RPC_TIMEOUT_MS = 8_000;
 const ROUTER_VERIFY_CACHE_TTL_MS = 45_000;
 const STATUS_RATE_LIMIT_WINDOW_MS = 60_000;

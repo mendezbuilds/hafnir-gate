@@ -1,4 +1,5 @@
 import type { MarketResult } from "./types";
+import { normalizeAssetAddressForNetwork } from "@/lib/networks/registry";
 
 export const DEFAULT_CACHE_TTL_MS = 60_000;
 export const DEFAULT_ERROR_COOLDOWN_MS = 15_000;
@@ -24,10 +25,11 @@ export interface CacheExecutionOptions {
 
 /**
  * Builds deterministic cache keys across network, asset, provider, and timeframe dimensions.
+ * Normalizes EVM addresses to lowercase while preserving Solana base58 case sensitivity.
  */
 export function buildMarketCacheKey(parts: MarketCacheKeyParts): string {
   const network = parts.network.trim().toLowerCase();
-  const asset = parts.asset.trim();
+  const asset = normalizeAssetAddressForNetwork(network, parts.asset);
   const provider = parts.provider.trim().toLowerCase();
   const timeframe = parts.timeframe?.trim() ?? "-";
   const scope = parts.scope?.trim().toLowerCase() ?? "-";

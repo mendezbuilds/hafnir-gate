@@ -1,7 +1,11 @@
 import { getAddress, isAddress, type Address } from "viem";
 import { z } from "zod";
+import {
+  ROBINHOOD_MAINNET_CHAIN_ID,
+  ROBINHOOD_UNISWAP_V3_ADDRESSES,
+} from "@/lib/networks/registry";
 
-export const ROBINHOOD_CHAIN_ID = 4663;
+export const ROBINHOOD_CHAIN_ID = ROBINHOOD_MAINNET_CHAIN_ID;
 export const HAFNIR_EVM_FEE_BPS = 100; // 1.00%
 export const BPS_DENOMINATOR = 10_000;
 
@@ -9,15 +13,9 @@ export const UNISWAP_V3_FEE_TIERS = [3000, 500, 10_000, 100] as const;
 export type UniswapV3FeeTier = (typeof UNISWAP_V3_FEE_TIERS)[number];
 
 /**
- * Verified Uniswap v3 infrastructure on Robinhood Chain Mainnet (Chain ID 4663).
+ * Re-exported canonical Uniswap v3 addresses on Robinhood Chain Mainnet (Chain ID 4663).
  */
-export const ROBINHOOD_UNISWAP_V3_ADDRESSES = {
-  factory: "0x1f7d7550B1b028f7571E69A784071F0205FD2EfA" as Address,
-  positionManager: "0x73991a25C818Bf1f1128dEAaB1492D45638DE0D3" as Address,
-  swapRouter02: "0xCaf681a66D020601342297493863E78C959E5cb2" as Address,
-  quoterV2: "0x33e885eD0Ec9bF04EcfB19341582aADCb4c8A9E7" as Address,
-  weth9: "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73" as Address,
-} as const;
+export { ROBINHOOD_UNISWAP_V3_ADDRESSES };
 
 export type EvmTradeDirection = "buy" | "sell";
 

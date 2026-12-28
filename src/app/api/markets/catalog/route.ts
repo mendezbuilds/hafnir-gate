@@ -112,6 +112,7 @@ export async function GET(request: NextRequest) {
         q.graduated === true
           ? listGraduationTimestampsByMint(
               res.items.map((r) => r.addressNormalized),
+              q.network,
             )
           : Promise.resolve(new Map<string, Date>()),
       ]);

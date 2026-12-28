@@ -1,7 +1,13 @@
 import { PublicKey } from "@solana/web3.js";
 import { getAddress, isAddress } from "viem";
+import {
+  NETWORK_REGISTRY,
+  ROBINHOOD_MAINNET_CHAIN_ID,
+  ROBINHOOD_TESTNET_CHAIN_ID,
+  type ChainFamily,
+} from "@/lib/networks/registry";
 
-export type ChainFamily = "evm" | "solana";
+export type { ChainFamily };
 
 export interface SupportedChain {
   family: ChainFamily;
@@ -16,13 +22,24 @@ export const SUPPORTED_EVM_CHAINS: readonly SupportedChain[] = [
   { family: "evm", chainId: "8453", numericChainId: 8453, name: "Base" },
   { family: "evm", chainId: "10", numericChainId: 10, name: "Optimism" },
   { family: "evm", chainId: "137", numericChainId: 137, name: "Polygon" },
-  { family: "evm", chainId: "4663", numericChainId: 4663, name: "Robinhood Chain" },
+  {
+    family: "evm",
+    chainId: NETWORK_REGISTRY.robinhood.walletChainId,
+    numericChainId: ROBINHOOD_MAINNET_CHAIN_ID,
+    name: NETWORK_REGISTRY.robinhood.displayName,
+  },
+  {
+    family: "evm",
+    chainId: NETWORK_REGISTRY["robinhood-testnet"].walletChainId,
+    numericChainId: ROBINHOOD_TESTNET_CHAIN_ID,
+    name: NETWORK_REGISTRY["robinhood-testnet"].displayName,
+  },
 ] as const;
 
 export const SUPPORTED_SOLANA_CHAIN: SupportedChain = {
   family: "solana",
-  chainId: "solana:mainnet",
-  name: "Solana",
+  chainId: NETWORK_REGISTRY.solana.walletChainId,
+  name: NETWORK_REGISTRY.solana.displayName,
 };
 
 export function isSupportedChain(
@@ -30,7 +47,10 @@ export function isSupportedChain(
   chainId: string,
 ): boolean {
   if (family === "solana") {
-    return chainId === "solana:mainnet" || chainId === "solana:devnet";
+    return (
+      chainId === NETWORK_REGISTRY.solana.walletChainId ||
+      chainId === NETWORK_REGISTRY["solana-devnet"].walletChainId
+    );
   }
   return SUPPORTED_EVM_CHAINS.some((c) => c.chainId === chainId);
 }

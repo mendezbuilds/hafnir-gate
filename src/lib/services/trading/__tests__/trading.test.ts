@@ -555,6 +555,7 @@ describe("Phase D1 & D1.1: Jupiter Post-Graduation Trading & Security", () => {
     mockState.tradeRow = {
       id: "trade_c1",
       userId: "user_1",
+      network: "solana",
       txSignature: null,
       userWallet: USER_WALLET,
       tokenMint: TOKEN_MINT,
@@ -668,6 +669,7 @@ describe("Phase D1 & D1.1: Jupiter Post-Graduation Trading & Security", () => {
     mockState.tradeRow = {
       id: "trade_race",
       userId: "user_1",
+      network: "solana",
       txSignature: sig,
       userWallet: USER_WALLET,
       tokenMint: TOKEN_MINT,
@@ -727,6 +729,7 @@ describe("Phase D1 & D1.1: Jupiter Post-Graduation Trading & Security", () => {
     const makeBaseTrade = (overrides: Record<string, unknown> = {}) => ({
       id: "trade_fail_1",
       userId: "user_1",
+      network: "solana",
       txSignature: null,
       userWallet: USER_WALLET,
       tokenMint: TOKEN_MINT,

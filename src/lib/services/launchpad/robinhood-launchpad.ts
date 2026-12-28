@@ -59,10 +59,16 @@ import type {
   PreparedLaunchResponse,
 } from "./types";
 
-export const ROBINHOOD_CHAIN_ID = 4663;
+import {
+  NETWORK_REGISTRY,
+  ROBINHOOD_MAINNET_CHAIN_ID,
+  ROBINHOOD_UNISWAP_V3_ADDRESSES,
+} from "@/lib/networks/registry";
+
+export const ROBINHOOD_CHAIN_ID = ROBINHOOD_MAINNET_CHAIN_ID;
 export const ROBINHOOD_RPC_URL =
   process.env.ROBINHOOD_RPC_URL?.trim() ||
-  "https://rpc.mainnet.chain.robinhood.com";
+  NETWORK_REGISTRY.robinhood.defaultRpcUrl!;
 
 export const ROBINHOOD_CREATION_FEE_USD = "1.00";
 export const FEE_PRICE_TOLERANCE_BPS = 500; // 5% price tolerance
@@ -74,10 +80,10 @@ const DUPLICATE_PREPARE_WINDOW_MS = 2 * 60 * 1000;
 
 // Verified Uniswap v3 deployments on Robinhood Chain Mainnet (Chain ID 4663)
 export const ROBINHOOD_UNISWAP_V3 = {
-  factory: "0x1f7d7550b1b028f7571e69a784071f0205fd2efa" as Address,
-  positionManager: "0x73991a25c818bf1f1128deaab1492d45638de0d3" as Address,
-  swapRouter02: "0xcaf681a66d020601342297493863e78c959e5cb2" as Address,
-  weth9: "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73" as Address,
+  factory: ROBINHOOD_UNISWAP_V3_ADDRESSES.factory.toLowerCase() as Address,
+  positionManager: ROBINHOOD_UNISWAP_V3_ADDRESSES.positionManager.toLowerCase() as Address,
+  swapRouter02: ROBINHOOD_UNISWAP_V3_ADDRESSES.swapRouter02.toLowerCase() as Address,
+  weth9: ROBINHOOD_UNISWAP_V3_ADDRESSES.weth9,
   defaultFeeTier: 3000,
   tickLower: -887220,
   tickUpper: 887220,

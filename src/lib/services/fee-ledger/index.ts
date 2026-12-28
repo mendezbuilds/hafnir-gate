@@ -9,6 +9,7 @@ import {
   walletIdentity,
 } from "@/lib/db/schema";
 import { getMarketDataSnapshot } from "@/lib/services/market-data";
+import { isProductionFeeLedgerEligibleNetwork } from "@/lib/networks/registry";
 import { normalizeWalletAddress } from "@/lib/wallet/chains";
 
 export type FeeLedgerNetwork = "solana" | "robinhood";
@@ -314,6 +315,16 @@ export async function resolveTrustedFeeAttribution(params: {
   traderUserId: string;
   traderWallet: string;
 }): Promise<TrustedFeeAttribution> {
+  if (!isProductionFeeLedgerEligibleNetwork(params.network)) {
+    return {
+      traderUserId: params.traderUserId,
+      traderWallet: params.traderWallet,
+      creatorUserId: null,
+      creatorWallet: null,
+      referrerUserId: null,
+      attributionStatus: "unavailable",
+    };
+  }
   if (!params.traderUserId.trim() || !params.traderWallet.trim()) {
     return {
       traderUserId: params.traderUserId,
@@ -444,6 +455,9 @@ export interface BuildVerifiedFeeLedgerInput {
 export function buildVerifiedFeeLedgerValues(
   input: BuildVerifiedFeeLedgerInput,
 ): typeof platformFeeLedger.$inferInsert | null {
+  if (!isProductionFeeLedgerEligibleNetwork(input.network)) {
+    return null;
+  }
   if (input.reconciliationStatus !== "reconciled") {
     return null;
   }

@@ -18,14 +18,19 @@ import type {
   MarketResult,
   SpotTokenMetadata,
 } from "../types";
+import {
+  NETWORK_REGISTRY,
+  ROBINHOOD_MAINNET_CHAIN_ID,
+  ROBINHOOD_UNISWAP_V3_ADDRESSES,
+} from "@/lib/networks/registry";
 
-export const ROBINHOOD_CHAIN_ID = 4663;
-const DEFAULT_ROBINHOOD_RPC_URL = "https://rpc.mainnet.chain.robinhood.com";
+export const ROBINHOOD_CHAIN_ID = ROBINHOOD_MAINNET_CHAIN_ID;
+const DEFAULT_ROBINHOOD_RPC_URL = NETWORK_REGISTRY.robinhood.defaultRpcUrl!;
 const RPC_TIMEOUT_MS = 6_000;
 
 export const ROBINHOOD_UNISWAP_V3_CORE = {
-  factory: "0x1f7d7550b1b028f7571e69a784071f0205fd2efa" as Address,
-  weth9: "0x0Bd7D308f8E1639FAb988df18A8011f41EAcAD73" as Address,
+  factory: ROBINHOOD_UNISWAP_V3_ADDRESSES.factory.toLowerCase() as Address,
+  weth9: ROBINHOOD_UNISWAP_V3_ADDRESSES.weth9,
   defaultFeeTier: 3000,
 } as const;
 

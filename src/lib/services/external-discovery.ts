@@ -541,7 +541,7 @@ async function executePoolsMultiRefresh(params: {
         match.volume24hUsd != null)
     ) {
       const addr = candidate.addressNormalized ?? candidate.address;
-      recordTokenActivitySnapshot(`solana:${addr}`, {
+      recordTokenActivitySnapshot(`spot:solana:${addr}`, {
         address: addr,
         priceUsd: match.priceUsd ?? null,
         marketCapUsd: match.marketCapUsd ?? null,
@@ -755,7 +755,7 @@ export async function resolveGraduatedPumpFunDexPoolsBatch(options?: {
           },
         ]);
       }
-      recordTokenActivitySnapshot(`solana:${address}`, {
+      recordTokenActivitySnapshot(`spot:solana:${address}`, {
         address,
         priceUsd: snap.priceUsd ?? null,
         marketCapUsd: snap.marketCapUsd ?? null,
@@ -854,7 +854,7 @@ export async function resolveGraduatedPumpFunDexPoolsBatch(options?: {
                 },
               ]);
             }
-            recordTokenActivitySnapshot(`solana:${matchedMint}`, {
+            recordTokenActivitySnapshot(`spot:solana:${matchedMint}`, {
               address: matchedMint,
               priceUsd: spot.priceUsd ?? null,
               marketCapUsd: spot.marketCapUsd ?? null,

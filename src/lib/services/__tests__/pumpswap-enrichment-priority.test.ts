@@ -133,7 +133,7 @@ describe("PumpSwap immediate enrichment and webhook priority", () => {
       }),
     );
     expect(mockRecordTokenActivitySnapshot).toHaveBeenCalledWith(
-      `solana:${mint}`,
+      `spot:solana:${mint}`,
       expect.objectContaining({
         address: mint,
         priceUsd: 0.0021,

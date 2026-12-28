@@ -544,6 +544,7 @@ export async function getAuthoritativeTraderFinancials(params: {
           .where(
             and(
               eq(solanaTradeExecution.userId, params.userId),
+              eq(solanaTradeExecution.network, "solana"),
               eq(solanaTradeExecution.executionStatus, "confirmed"),
               eq(solanaTradeExecution.confirmationStatus, "confirmed"),
               eq(solanaTradeExecution.reconciliationStatus, "reconciled"),
@@ -586,6 +587,7 @@ export async function getAuthoritativeTraderFinancials(params: {
           .where(
             and(
               eq(evmTradeExecution.userId, params.userId),
+              eq(evmTradeExecution.network, "robinhood"),
               eq(evmTradeExecution.executionStatus, "confirmed"),
               eq(evmTradeExecution.confirmationStatus, "confirmed"),
               eq(evmTradeExecution.reconciliationStatus, "reconciled"),

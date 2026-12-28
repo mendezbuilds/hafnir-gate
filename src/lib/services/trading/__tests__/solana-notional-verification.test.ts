@@ -233,6 +233,7 @@ describe("Milestone 3.1.1: Solana Actual Notional & Jupiter Verification", () =>
     mockState.tradeRow = {
       id: "trade_no_jup",
       userId: "user_1",
+      network: "solana",
       txSignature: null,
       userWallet: USER_WALLET,
       tokenMint: TOKEN_MINT,
@@ -303,6 +304,7 @@ describe("Milestone 3.1.1: Solana Actual Notional & Jupiter Verification", () =>
     mockState.tradeRow = {
       id: "trade_buy_1",
       userId: "user_1",
+      network: "solana",
       txSignature: null,
       userWallet: USER_WALLET,
       tokenMint: TOKEN_MINT,
@@ -390,6 +392,7 @@ describe("Milestone 3.1.1: Solana Actual Notional & Jupiter Verification", () =>
     mockState.tradeRow = {
       id: "trade_sell_slip",
       userId: "user_1",
+      network: "solana",
       txSignature: null,
       userWallet: USER_WALLET,
       tokenMint: TOKEN_MINT,
@@ -485,6 +488,7 @@ describe("Milestone 3.1.1: Solana Actual Notional & Jupiter Verification", () =>
     mockState.tradeRow = {
       id: "trade_missing_bal",
       userId: "user_1",
+      network: "solana",
       txSignature: null,
       userWallet: USER_WALLET,
       tokenMint: TOKEN_MINT,
@@ -568,6 +572,7 @@ describe("Milestone 3.1.1: Solana Actual Notional & Jupiter Verification", () =>
     mockState.tradeRow = {
       id: "trade_replay_1",
       userId: "user_1",
+      network: "solana",
       txSignature: sig,
       userWallet: USER_WALLET,
       tokenMint: TOKEN_MINT,
@@ -773,6 +778,7 @@ describe("Milestone 3.1.1: Solana Actual Notional & Jupiter Verification", () =>
     mockState.tradeRow = {
       id: "trade_sys_transfer",
       userId: "user_1",
+      network: "solana",
       txSignature: null,
       userWallet: USER_WALLET,
       tokenMint: TOKEN_MINT,
@@ -925,6 +931,7 @@ describe("Milestone 3.1.1: Solana Actual Notional & Jupiter Verification", () =>
     mockState.tradeRow = {
       id: "trade_spoof_fee",
       userId: "user_1",
+      network: "solana",
       txSignature: null,
       userWallet: USER_WALLET,
       tokenMint: TOKEN_MINT,
@@ -1076,6 +1083,7 @@ describe("Milestone 3.1.1: Solana Actual Notional & Jupiter Verification", () =>
     mockState.tradeRow = {
       id: "trade_missing_inner",
       userId: "user_1",
+      network: "solana",
       txSignature: null,
       userWallet: USER_WALLET,
       tokenMint: TOKEN_MINT,
@@ -1164,6 +1172,7 @@ describe("Milestone 3.1.2.1: Solana Accounting Defect Remediation", () => {
     return {
       id: "trade_remed_1",
       userId: "user_1",
+      network: "solana",
       txSignature: null,
       userWallet: USER_WALLET,
       tokenMint: TOKEN_MINT,
@@ -2001,6 +2010,7 @@ describe("Phase 3.1.3: E3 Execution Blocker Remediation", () => {
     return {
       id: "trade_e3_1",
       userId: "user_1",
+      network: "solana",
       txSignature: null,
       userWallet: USER_WALLET,
       tokenMint: TOKEN_MINT,

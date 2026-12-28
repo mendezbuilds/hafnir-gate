@@ -108,15 +108,16 @@ export class MarketDataEngine {
   async discoverTokens(
     query: TokenDiscoveryQuery,
   ): Promise<MarketResult<SpotAsset[]>> {
-    const provider =
-      (query.network
-        ? this.tokenDiscoveryProviders.find(
-            (p) => !p.supportsNetwork || p.supportsNetwork(query.network!),
-          )
-        : this.tokenDiscoveryProviders[0]) ?? this.tokenDiscoveryProviders[0];
+    const provider = query.network
+      ? this.tokenDiscoveryProviders.find(
+          (p) => !p.supportsNetwork || p.supportsNetwork(query.network!),
+        )
+      : this.tokenDiscoveryProviders[0];
     if (!provider) {
       return unavailableResult(
-        "No token discovery provider configured for this ecosystem.",
+        query.network
+          ? `No token discovery provider supports network "${query.network}".`
+          : "No token discovery provider configured for this ecosystem.",
       );
     }
 
@@ -134,12 +135,13 @@ export class MarketDataEngine {
     network: ChainNetworkId,
     address: string,
   ): Promise<MarketResult<SpotTokenMetadata>> {
-    const provider =
-      this.tokenMetadataProviders.find(
-        (p) => !p.supportsNetwork || p.supportsNetwork(network),
-      ) ?? this.tokenMetadataProviders[0];
+    const provider = this.tokenMetadataProviders.find(
+      (p) => !p.supportsNetwork || p.supportsNetwork(network),
+    );
     if (!provider) {
-      return unavailableResult("No token metadata provider configured.");
+      return unavailableResult(
+        `No token metadata provider supports network "${network}".`,
+      );
     }
 
     const key = buildMarketCacheKey({
@@ -157,12 +159,13 @@ export class MarketDataEngine {
   async discoverPools(
     query: PoolDiscoveryQuery,
   ): Promise<MarketResult<DexPool[]>> {
-    const provider =
-      this.poolDiscoveryProviders.find(
-        (p) => !p.supportsNetwork || p.supportsNetwork(query.network),
-      ) ?? this.poolDiscoveryProviders[0];
+    const provider = this.poolDiscoveryProviders.find(
+      (p) => !p.supportsNetwork || p.supportsNetwork(query.network),
+    );
     if (!provider) {
-      return unavailableResult("No pool discovery provider configured.");
+      return unavailableResult(
+        `No pool discovery provider supports network "${query.network}".`,
+      );
     }
 
     const key = buildMarketCacheKey({
@@ -178,12 +181,13 @@ export class MarketDataEngine {
   async getHistoricalOhlc(
     query: HistoricalOhlcQuery,
   ): Promise<MarketResult<OhlcCandle[]>> {
-    const provider =
-      this.historicalOhlcProviders.find(
-        (p) => !p.supportsOhlcQuery || p.supportsOhlcQuery(query),
-      ) ?? this.historicalOhlcProviders[0];
+    const provider = this.historicalOhlcProviders.find(
+      (p) => !p.supportsOhlcQuery || p.supportsOhlcQuery(query),
+    );
     if (!provider) {
-      return unavailableResult("No historical OHLC provider configured.");
+      return unavailableResult(
+        `No historical OHLC provider supports "${query.networkOrVenue}" (${query.instrumentKind}).`,
+      );
     }
 
     const key = buildMarketCacheKey({

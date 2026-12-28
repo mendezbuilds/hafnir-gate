@@ -11,6 +11,7 @@ import {
   user,
 } from "@/lib/db/schema";
 import { formatScaledUsd } from "@/lib/services/fee-ledger";
+import { isProductionRewardsEligibleNetwork } from "@/lib/networks/registry";
 import { parseUsdToScaled } from "@/lib/services/rewards/types";
 import {
   DAILY_MISSIONS,
@@ -235,6 +236,7 @@ async function upsertMissionProgressAndAwardPoints(params: {
 export async function recordArenaTradeProgress(
   params: {
     userId: string;
+    network: string;
     marketBucket: MarketBucket;
     isHafnirLaunchpad: boolean;
     isCreatorToken: boolean;
@@ -243,6 +245,7 @@ export async function recordArenaTradeProgress(
   },
   executor?: DbExecutor,
 ): Promise<void> {
+  if (!isProductionRewardsEligibleNetwork(params.network)) return;
   const db = executor ?? getDb();
   const { activeCampaignId } = await ensureArenaSeeds(db);
   const dayKey = getUtcDayKey(params.confirmedAt);
@@ -431,10 +434,12 @@ export async function evaluateSpecialQuestsForTrade(
 export async function recordSpecialQuestTokenCreation(
   params: {
     userId: string;
+    network: string;
     confirmedAt: Date;
   },
   executor?: DbExecutor,
 ): Promise<void> {
+  if (!isProductionRewardsEligibleNetwork(params.network)) return;
   const db = executor ?? getDb();
   await ensureArenaSeeds(db);
   const q = await db.query.arenaSpecialQuest?.findFirst?.({

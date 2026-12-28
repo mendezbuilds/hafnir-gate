@@ -1,7 +1,12 @@
+import {
+  getConfiguredExplorerBaseUrl,
+  getNetworkDefinition,
+  NETWORK_REGISTRY,
+} from "@/lib/networks/registry";
+
 export type SolanaCluster = "mainnet-beta" | "devnet";
 
-const SOLSCAN_BASE_URL = "https://solscan.io";
-const ROBINHOOD_BLOCKSCOUT_BASE_URL = "https://robinhoodchain.blockscout.com";
+const SOLSCAN_BASE_URL = NETWORK_REGISTRY.solana.explorerBaseUrl!;
 
 /**
  * Resolves the Solana cluster for explorer URLs.
@@ -60,15 +65,37 @@ export function getSolscanAccountUrl(
   );
 }
 
+function resolveExplorerUrl(
+  network: string,
+  kind: "tx" | "address" | "token",
+  identifier: string,
+): string {
+  const def = getNetworkDefinition(network);
+  if (!def) {
+    throw new Error(
+      `Unsupported network "${network}" for explorer URL generation.`,
+    );
+  }
+  if (def.chainFamily === "evm") {
+    const baseUrl = getConfiguredExplorerBaseUrl(def.id);
+    if (!baseUrl) {
+      throw new Error(
+        `Explorer URL is not configured for ${def.displayName}. Set ${def.explorerEnvVar ?? "explorer config"}.`,
+      );
+    }
+    return `${baseUrl}/${kind}/${encodeURIComponent(identifier)}`;
+  }
+  if (kind === "tx") return getSolscanTxUrl(identifier, def.id);
+  if (kind === "token") return getSolscanTokenUrl(identifier, def.id);
+  return getSolscanAccountUrl(identifier, def.id);
+}
+
 /**
- * Builds a network-aware transaction URL across HAFNIR's supported networks
- * (Solscan for Solana/Devnet, Blockscout for Robinhood Chain).
+ * Builds a network-aware transaction URL across HAFNIR's registered networks.
+ * Throws safely on unknown networks or unconfigured Testnet explorer URLs.
  */
 export function getExplorerTxUrl(network: string, txHash: string): string {
-  if (network === "robinhood") {
-    return `${ROBINHOOD_BLOCKSCOUT_BASE_URL}/tx/${encodeURIComponent(txHash)}`;
-  }
-  return getSolscanTxUrl(txHash, network);
+  return resolveExplorerUrl(network, "tx", txHash);
 }
 
 /**
@@ -78,10 +105,7 @@ export function getExplorerAddressUrl(
   network: string,
   address: string,
 ): string {
-  if (network === "robinhood") {
-    return `${ROBINHOOD_BLOCKSCOUT_BASE_URL}/address/${encodeURIComponent(address)}`;
-  }
-  return getSolscanAccountUrl(address, network);
+  return resolveExplorerUrl(network, "address", address);
 }
 
 /**
@@ -91,8 +115,5 @@ export function getExplorerTokenUrl(
   network: string,
   tokenAddress: string,
 ): string {
-  if (network === "robinhood") {
-    return `${ROBINHOOD_BLOCKSCOUT_BASE_URL}/token/${encodeURIComponent(tokenAddress)}`;
-  }
-  return getSolscanTokenUrl(tokenAddress, network);
+  return resolveExplorerUrl(network, "token", tokenAddress);
 }

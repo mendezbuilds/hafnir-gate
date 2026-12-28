@@ -907,6 +907,7 @@ export async function getLeaderboardData(params: {
             platformFeeLedger,
             eq(platformFeeLedger.solanaExecutionId, solanaTradeExecution.id),
           )
+          .where(eq(solanaTradeExecution.network, "solana"))
       : Promise.resolve([]),
     effectiveFilters.network === "all" ||
     effectiveFilters.network === "robinhood"
@@ -940,6 +941,7 @@ export async function getLeaderboardData(params: {
             platformFeeLedger,
             eq(platformFeeLedger.evmExecutionId, evmTradeExecution.id),
           )
+          .where(eq(evmTradeExecution.network, "robinhood"))
       : Promise.resolve([]),
   ]);
 

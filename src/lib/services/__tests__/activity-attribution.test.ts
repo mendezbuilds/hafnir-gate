@@ -285,6 +285,7 @@ describe("Milestone 2.3: Shared Activity & Attribution Foundation", () => {
     state.solanaTrade = {
       id: "trade_fail_1",
       userId: "user_1",
+      network: "solana",
       tokenMint: SOL_MINT,
       direction: "buy",
       txSignature: null,

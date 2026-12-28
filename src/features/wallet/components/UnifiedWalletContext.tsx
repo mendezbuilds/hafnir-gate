@@ -9,6 +9,7 @@ import {
 import { useWallet } from "@solana/wallet-adapter-react";
 import type { PublicKey } from "@solana/web3.js";
 import { useAccount } from "wagmi";
+import { ROBINHOOD_MAINNET_CHAIN_ID } from "@/lib/networks/registry";
 
 export interface UnifiedWalletState {
   solanaPublicKey: PublicKey | null;
@@ -62,7 +63,7 @@ export function UnifiedWalletBridge({ children }: { children: ReactNode }) {
       evmConnected: isEvmConnected,
       evmConnecting,
       evmChainId,
-      evmOnRobinhood: isEvmConnected && evmChainId === 4663,
+      evmOnRobinhood: isEvmConnected && evmChainId === ROBINHOOD_MAINNET_CHAIN_ID,
       anyConnected: isSolConnected || isEvmConnected,
     };
   }, [

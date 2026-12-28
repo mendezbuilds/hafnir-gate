@@ -856,6 +856,7 @@ async function fetchUnconfirmedExecutionsForUser(
           .where(
             and(
               eq(solanaTradeExecution.userId, userId),
+              eq(solanaTradeExecution.network, "solana"),
               inArray(solanaTradeExecution.productCategory, ["spot", "trench"]),
               inArray(solanaTradeExecution.executionStatus, statusFilter),
             ),
@@ -882,6 +883,7 @@ async function fetchUnconfirmedExecutionsForUser(
           .where(
             and(
               eq(evmTradeExecution.userId, userId),
+              eq(evmTradeExecution.network, "robinhood"),
               inArray(evmTradeExecution.productCategory, ["spot", "trench"]),
               inArray(evmTradeExecution.executionStatus, statusFilter),
             ),

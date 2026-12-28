@@ -1,6 +1,12 @@
 import { randomUUID } from "node:crypto";
-import { and, asc, eq, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
+import { and, asc, eq, inArray, isNotNull, isNull, lt, lte, ne, or, sql } from "drizzle-orm";
 import { getDb, type DbExecutor } from "@/lib/db";
+import {
+  getChainFamilyForNetwork,
+  isProductionRewardsEligibleNetwork,
+  normalizeAssetAddressForNetwork,
+  PRODUCTION_REWARD_NETWORK_IDS,
+} from "@/lib/networks/registry";
 import {
   evmTradeExecution,
   marketAsset,
@@ -71,6 +77,7 @@ export interface PostTradeEffectsResult {
   completed: boolean;
   status:
     | "skipped_zero_usd"
+    | "skipped_non_production_network"
     | "completed"
     | "partial_failure"
     | "failed"
@@ -97,6 +104,7 @@ export interface PostLaunchEffectsResult {
   completed: boolean;
   status:
     | "skipped_unconfirmed"
+    | "skipped_non_production_network"
     | "completed"
     | "partial_failure"
     | "failed"
@@ -233,11 +241,21 @@ export async function classifyTradeMarketContext(
   isCreatorToken: boolean;
 }> {
   const db = executor ?? getDb();
+  const normalizedAddress = normalizeAssetAddressForNetwork(
+    params.network,
+    params.tokenAddress,
+  );
+  const chainFamily = getChainFamilyForNetwork(params.network);
+  const launchMintPredicate =
+    chainFamily === "evm"
+      ? sql`lower(${nativeTokenLaunch.tokenMintAddress}) = ${normalizedAddress}`
+      : eq(nativeTokenLaunch.tokenMintAddress, normalizedAddress);
+
   const [asset, launch] = await Promise.all([
     db.query.marketAsset?.findFirst?.({
       where: and(
         eq(marketAsset.network, params.network),
-        eq(marketAsset.address, params.tokenAddress),
+        eq(marketAsset.addressNormalized, normalizedAddress),
       ),
       columns: {
         graduated: true,
@@ -247,7 +265,7 @@ export async function classifyTradeMarketContext(
     db.query.nativeTokenLaunch?.findFirst?.({
       where: and(
         eq(nativeTokenLaunch.network, params.network),
-        eq(nativeTokenLaunch.tokenMintAddress, params.tokenAddress),
+        launchMintPredicate,
       ),
       columns: {
         id: true,
@@ -424,6 +442,20 @@ export async function processConfirmedTradeEffects(
   deps?: PostTradeEffectsDeps,
 ): Promise<PostTradeEffectsResult> {
   const executionKey = `${params.chainFamily}:${params.executionId}`;
+  // Strict fail-closed network isolation: development or unknown networks may never
+  // enter production trade_attribution_snapshot, referrals, Arena, XP, or achievements.
+  if (!isProductionRewardsEligibleNetwork(params.network)) {
+    return {
+      processed: false,
+      duplicate: false,
+      completed: false,
+      status: "skipped_non_production_network",
+      executionKey,
+      completedStages: [],
+      skippedStages: [],
+      failedStages: [],
+    };
+  }
   const tradeUsdScaled = parseUsdToScaled(params.tradeUsdAmount);
   if (tradeUsdScaled <= BigInt(0)) {
     return {
@@ -663,6 +695,7 @@ export async function processConfirmedTradeEffects(
     await accrueReferralForConfirmedTrade(
       {
         referredUserId: locked.userId,
+        network: locked.network,
         tradeUsdScaled: canonicalTradeUsdScaled,
         confirmedAt: locked.confirmedAt,
       },
@@ -675,6 +708,7 @@ export async function processConfirmedTradeEffects(
     await recordArenaTradeProgress(
       {
         userId: locked.userId,
+        network: locked.network,
         marketBucket: canonicalBucket,
         isHafnirLaunchpad: locked.isHafnirLaunchpad,
         isCreatorToken: locked.isCreatorToken,
@@ -877,10 +911,16 @@ export async function retryPendingTradeEffects(params?: {
   const pendingWhere = params?.executionKey
     ? and(
         eq(tradeAttributionSnapshot.executionKey, params.executionKey),
+        inArray(tradeAttributionSnapshot.network, [
+          ...PRODUCTION_REWARD_NETWORK_IDS,
+        ]),
         incompleteSnapshotCondition(),
         claimableSnapshotLeaseCondition(now),
       )
     : and(
+        inArray(tradeAttributionSnapshot.network, [
+          ...PRODUCTION_REWARD_NETWORK_IDS,
+        ]),
         incompleteSnapshotCondition(),
         lt(tradeAttributionSnapshot.processingAttempts, maxAttempts),
         claimableSnapshotLeaseCondition(now),
@@ -916,6 +956,7 @@ export async function retryPendingTradeEffects(params?: {
       : [];
 
   for (const snap of pendingSnapshots) {
+    if (!isProductionRewardsEligibleNetwork(snap.network)) continue;
     attempted += 1;
     const chainFamily: "solana" | "evm" = snap.solanaExecutionId
       ? "solana"
@@ -1000,6 +1041,7 @@ export async function retryPendingTradeEffects(params?: {
         )
         .where(
           and(
+            eq(solanaTradeExecution.network, "solana"),
             eq(solanaTradeExecution.executionStatus, "confirmed"),
             eq(solanaTradeExecution.confirmationStatus, "confirmed"),
             eq(solanaTradeExecution.reconciliationStatus, "reconciled"),
@@ -1026,6 +1068,7 @@ export async function retryPendingTradeEffects(params?: {
         )
         .where(
           and(
+            eq(evmTradeExecution.network, "robinhood"),
             eq(evmTradeExecution.executionStatus, "confirmed"),
             eq(evmTradeExecution.confirmationStatus, "confirmed"),
             eq(evmTradeExecution.reconciliationStatus, "reconciled"),
@@ -1154,6 +1197,21 @@ export async function processConfirmedLaunchEffects(
       duplicate: false,
       completed: false,
       status: "skipped_unconfirmed",
+      launchId: params.launchId,
+      completedStages: [],
+      skippedStages: [],
+      failedStages: [],
+    };
+  }
+
+  // Strict fail-closed network isolation: development or unknown launch networks
+  // may never trigger production quest, XP, or achievement effects.
+  if (!isProductionRewardsEligibleNetwork(existing.network)) {
+    return {
+      processed: false,
+      duplicate: false,
+      completed: false,
+      status: "skipped_non_production_network",
       launchId: params.launchId,
       completedStages: [],
       skippedStages: [],
@@ -1321,10 +1379,11 @@ export async function processConfirmedLaunchEffects(
   }
 
   // 1. Special quest completion for token creation
-  const afterQuest = await runAtomicLaunchStage("quest", async (tx) => {
+  const afterQuest = await runAtomicLaunchStage("quest", async (tx, locked) => {
     await recordSpecialQuestTokenCreation(
       {
         userId: creatorUserId,
+        network: locked.network,
         confirmedAt: canonicalConfirmedAt,
       },
       tx,
@@ -1499,12 +1558,14 @@ export async function retryPendingLaunchEffects(params?: {
   const pendingWhere = params?.launchId
     ? and(
         eq(nativeTokenLaunch.id, params.launchId),
+        inArray(nativeTokenLaunch.network, [...PRODUCTION_REWARD_NETWORK_IDS]),
         eq(nativeTokenLaunch.launchStatus, "confirmed"),
         isNotNull(nativeTokenLaunch.creatorUserId),
         incompleteLaunchEffectsCondition(),
         claimableLaunchLeaseCondition(now),
       )
     : and(
+        inArray(nativeTokenLaunch.network, [...PRODUCTION_REWARD_NETWORK_IDS]),
         eq(nativeTokenLaunch.launchStatus, "confirmed"),
         isNotNull(nativeTokenLaunch.creatorUserId),
         incompleteLaunchEffectsCondition(),
@@ -1530,6 +1591,7 @@ export async function retryPendingLaunchEffects(params?: {
   const candidates = await db
     .select({
       id: nativeTokenLaunch.id,
+      network: nativeTokenLaunch.network,
       creatorUserId: nativeTokenLaunch.creatorUserId,
       confirmedAt: nativeTokenLaunch.confirmedAt,
     })
@@ -1550,6 +1612,7 @@ export async function retryPendingLaunchEffects(params?: {
 
   for (const launch of candidates) {
     if (!launch.creatorUserId) continue;
+    if (!isProductionRewardsEligibleNetwork(launch.network)) continue;
     attempted += 1;
     try {
       const res = await processConfirmedLaunchEffects(

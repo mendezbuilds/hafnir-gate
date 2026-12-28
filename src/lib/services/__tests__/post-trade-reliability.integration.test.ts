@@ -725,18 +725,48 @@ describe.skipIf(!SHOULD_RUN)(
     it("F1. excludes Solana trades with reconciliationStatus='mismatch' from downstream effects and backfill", async () => {
       expect(
         isTradeEligibleForPostTradeEffects({
+          network: "solana",
           confirmationStatus: "confirmed",
           reconciliationStatus: "mismatch",
         }),
       ).toBe(false);
       expect(
         isTradeEligibleForPostTradeEffects({
+          network: "solana",
           confirmationStatus: "unconfirmed",
           reconciliationStatus: "reconciled",
         }),
       ).toBe(false);
       expect(
         isTradeEligibleForPostTradeEffects({
+          network: "solana-devnet",
+          confirmationStatus: "confirmed",
+          reconciliationStatus: "reconciled",
+        }),
+      ).toBe(false);
+      expect(
+        isTradeEligibleForPostTradeEffects({
+          network: "robinhood-testnet",
+          confirmationStatus: "confirmed",
+          reconciliationStatus: "reconciled",
+        }),
+      ).toBe(false);
+      expect(
+        isTradeEligibleForPostTradeEffects({
+          confirmationStatus: "confirmed",
+          reconciliationStatus: "reconciled",
+        }),
+      ).toBe(false);
+      expect(
+        isTradeEligibleForPostTradeEffects({
+          network: "solana",
+          confirmationStatus: "confirmed",
+          reconciliationStatus: "reconciled",
+        }),
+      ).toBe(true);
+      expect(
+        isTradeEligibleForPostTradeEffects({
+          network: "robinhood",
           confirmationStatus: "confirmed",
           reconciliationStatus: "reconciled",
         }),

@@ -13,6 +13,10 @@ import {
 } from "@/lib/db/schema";
 import { formatScaledUsd } from "@/lib/services/fee-ledger";
 import {
+  isProductionRewardsEligibleNetwork,
+  PRODUCTION_REWARD_NETWORK_IDS,
+} from "@/lib/networks/registry";
+import {
   computeLeaderboardRankings,
   type LeaderboardEvmCandidate,
   type LeaderboardSolanaCandidate,
@@ -324,12 +328,22 @@ export async function attributeReferralToUser(params: {
     db
       .select({ id: solanaTradeExecution.id })
       .from(solanaTradeExecution)
-      .where(eq(solanaTradeExecution.userId, params.referredUserId))
+      .where(
+        and(
+          eq(solanaTradeExecution.userId, params.referredUserId),
+          inArray(solanaTradeExecution.network, [...PRODUCTION_REWARD_NETWORK_IDS]),
+        ),
+      )
       .limit(1),
     db
       .select({ id: evmTradeExecution.id })
       .from(evmTradeExecution)
-      .where(eq(evmTradeExecution.userId, params.referredUserId))
+      .where(
+        and(
+          eq(evmTradeExecution.userId, params.referredUserId),
+          inArray(evmTradeExecution.network, [...PRODUCTION_REWARD_NETWORK_IDS]),
+        ),
+      )
       .limit(1),
   ]);
 
@@ -678,7 +692,12 @@ async function loadAndEvaluateReferrerData(referrerUserId: string) {
         platformFeeLedger,
         eq(platformFeeLedger.solanaExecutionId, solanaTradeExecution.id),
       )
-      .where(inArray(solanaTradeExecution.userId, referredIds)),
+      .where(
+        and(
+          inArray(solanaTradeExecution.userId, referredIds),
+          inArray(solanaTradeExecution.network, [...PRODUCTION_REWARD_NETWORK_IDS]),
+        ),
+      ),
     db
       .select({
         id: evmTradeExecution.id,
@@ -709,7 +728,12 @@ async function loadAndEvaluateReferrerData(referrerUserId: string) {
         platformFeeLedger,
         eq(platformFeeLedger.evmExecutionId, evmTradeExecution.id),
       )
-      .where(inArray(evmTradeExecution.userId, referredIds)),
+      .where(
+        and(
+          inArray(evmTradeExecution.userId, referredIds),
+          inArray(evmTradeExecution.network, [...PRODUCTION_REWARD_NETWORK_IDS]),
+        ),
+      ),
   ]);
 
   const evaluated = evaluateReferredUsersWithPhase34({
@@ -852,11 +876,13 @@ export async function resolveActiveReferrerForUser(
 export async function accrueReferralForConfirmedTrade(
   params: {
     referredUserId: string;
+    network: string;
     tradeUsdScaled: bigint;
     confirmedAt: Date;
   },
   executor?: DbExecutor,
 ): Promise<void> {
+  if (!isProductionRewardsEligibleNetwork(params.network)) return;
   if (params.tradeUsdScaled <= BigInt(0)) return;
   const db = executor ?? getDb();
   const attr = await db.query.referralAttribution?.findFirst?.({

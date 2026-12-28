@@ -3,7 +3,12 @@ import path from "node:path";
 import { PublicKey } from "@solana/web3.js";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { encodeAbiParameters, encodeEventTopics, getAddress, type Address, type PublicClient } from "viem";
-import { platformActivity, platformFeeLedger } from "@/lib/db/schema";
+import {
+  evmTradeExecution,
+  platformActivity,
+  platformFeeLedger,
+  solanaTradeExecution,
+} from "@/lib/db/schema";
 
 const {
   mockGetTransaction,
@@ -111,12 +116,16 @@ const {
       for (const q of queries) {
         if (q.__op === "update") {
           const val = q.val as Record<string, unknown>;
+          const isSolanaUpdate = q.table === solanaTradeExecution;
+          const isEvmUpdate = q.table === evmTradeExecution;
           const canUpdateSolana =
+            isSolanaUpdate &&
             stagedSolana &&
             (stagedSolana.executionStatus === "prepared" ||
               stagedSolana.executionStatus === "submitted") &&
             s.concurrentConfirmWinner;
           const canUpdateEvm =
+            isEvmUpdate &&
             stagedEvm &&
             (stagedEvm.executionStatus === "prepared" ||
               stagedEvm.executionStatus === "submitted") &&
@@ -420,6 +429,7 @@ describe("Phase 1.2: Unified Cross-Network Fee Ledger", () => {
     state.solanaTrade = {
       id: "sol_trade_1",
       userId: "user_trader_1",
+      network: "solana",
       txSignature: null,
       userWallet: SOL_USER_WALLET,
       tokenMint: SOL_TOKEN_MINT,

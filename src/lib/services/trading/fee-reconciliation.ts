@@ -18,6 +18,10 @@ import {
 import { getDb } from "@/lib/db";
 import { processConfirmedTradeEffects } from "@/lib/services/unified-activity";
 import {
+  isProductionFeeLedgerEligibleNetwork,
+  isProductionRewardsEligibleNetwork,
+} from "@/lib/networks/registry";
+import {
   nativeTokenLaunch,
   platformActivity,
   platformFeeLedger,
@@ -72,13 +76,28 @@ const ALLOWED_NON_JUPITER_TOP_LEVEL_PROGRAMS = new Set<string>([
 ]);
 const WSOL_DECIMALS = 9;
 
+function parseStrictSolanaExecutionNetwork(
+  raw: string | null | undefined,
+): "solana" | "solana-devnet" | null {
+  if (raw === "solana" || raw === "solana-devnet") {
+    return raw;
+  }
+  return null;
+}
+
 function serializeTradeRecord(
   row: typeof solanaTradeExecution.$inferSelect,
 ): ConfirmedSolanaTradeResult {
+  const network = parseStrictSolanaExecutionNetwork(row.network);
+  if (!network) {
+    throw new Error(
+      `Unsupported or missing Solana execution network: "${String(row.network ?? "")}".`,
+    );
+  }
   return {
     tradeId: row.id,
     txSignature: row.txSignature ?? "",
-    network: row.network === "solana-devnet" ? "solana-devnet" : "solana",
+    network,
     direction: row.direction as "buy" | "sell",
     tokenMint: row.tokenMint,
     userWallet: row.userWallet,
@@ -2777,14 +2796,17 @@ function verifySolanaOnChainTxIdentity(params: {
 }
 
 /**
- * Only confirmed AND fee-reconciled trades may trigger downstream rewards,
- * Arena progress, XP, or achievement effects.
+ * Only confirmed, fee-reconciled trades on production reward-eligible networks
+ * may trigger downstream rewards, Arena progress, XP, or achievement effects.
+ * Unknown, missing, or development networks fail closed.
  */
 export function isTradeEligibleForPostTradeEffects(trade: {
+  network?: string | null;
   confirmationStatus: string;
   reconciliationStatus: string;
 }): boolean {
   return (
+    isProductionRewardsEligibleNetwork(trade.network) &&
     trade.confirmationStatus === "confirmed" &&
     trade.reconciliationStatus === "reconciled"
   );
@@ -2818,14 +2840,19 @@ export async function confirmAndReconcileSolanaTrade(
   if (trade.userId !== userId) {
     return { ok: false, error: "Forbidden: trade belongs to another user." };
   }
-  if (input.network && input.network !== trade.network) {
+  const tradeNetwork = parseStrictSolanaExecutionNetwork(trade.network);
+  if (!tradeNetwork) {
     return {
       ok: false,
-      error: `Network mismatch: execution belongs to ${trade.network}, not ${input.network}.`,
+      error: `Unsupported or missing Solana execution network: "${String(trade.network ?? "")}".`,
     };
   }
-  const tradeNetwork =
-    trade.network === "solana-devnet" ? "solana-devnet" : "solana";
+  if (input.network && input.network !== tradeNetwork) {
+    return {
+      ok: false,
+      error: `Network mismatch: execution belongs to ${tradeNetwork}, not ${input.network}.`,
+    };
+  }
   const isDevnetTrade = tradeNetwork === "solana-devnet";
 
   // Idempotent replay handling (MED-3: verify & recover missing accounting records)
@@ -3449,8 +3476,13 @@ export async function confirmAndReconcileSolanaTrade(
         ? 9
         : 0;
 
+  const isProductionFeeNetwork =
+    !isDevnetTrade && isProductionFeeLedgerEligibleNetwork(tradeNetwork);
+
   const [valuation, tradeValuation] =
-    reconciliationStatus === "reconciled" && feeDelta > BigInt(0)
+    isProductionFeeNetwork &&
+    reconciliationStatus === "reconciled" &&
+    feeDelta > BigInt(0)
       ? await Promise.all([
           trade.feeMint === WSOL_MINT
             ? resolveFeeUsdValuation({
@@ -3495,12 +3527,21 @@ export async function confirmAndReconcileSolanaTrade(
           },
         ];
 
-  const attribution = await resolveTrustedFeeAttribution({
-    network: "solana",
-    tokenAddress: trade.tokenMint,
-    traderUserId: trade.userId,
-    traderWallet: trade.userWallet,
-  });
+  const attribution = isProductionFeeNetwork
+    ? await resolveTrustedFeeAttribution({
+        network: "solana",
+        tokenAddress: trade.tokenMint,
+        traderUserId: trade.userId,
+        traderWallet: trade.userWallet,
+      })
+    : {
+        traderUserId: trade.userId,
+        traderWallet: trade.userWallet,
+        creatorUserId: null,
+        creatorWallet: null,
+        referrerUserId: null,
+        attributionStatus: "unavailable" as const,
+      };
 
   // platform_fee_ledger enforces network IN ('solana', 'robinhood'); Devnet DBC partner fees
   // accrue on-chain in virtualPool.partnerQuoteFee and are tracked via dbc_revenue_claim.
@@ -3828,14 +3869,19 @@ export async function markSolanaTradeFailed(
   if (trade.userId !== userId) {
     return { ok: false, error: "Forbidden: trade belongs to another user." };
   }
-  if (input.network && input.network !== trade.network) {
+  const tradeNetwork = parseStrictSolanaExecutionNetwork(trade.network);
+  if (!tradeNetwork) {
     return {
       ok: false,
-      error: `Network mismatch: execution belongs to ${trade.network}, not ${input.network}.`,
+      error: `Unsupported or missing Solana execution network: "${String(trade.network ?? "")}".`,
     };
   }
-  const tradeNetwork =
-    trade.network === "solana-devnet" ? "solana-devnet" : "solana";
+  if (input.network && input.network !== tradeNetwork) {
+    return {
+      ok: false,
+      error: `Network mismatch: execution belongs to ${tradeNetwork}, not ${input.network}.`,
+    };
+  }
   const isDevnetTrade = tradeNetwork === "solana-devnet";
   if (trade.executionStatus === "confirmed") {
     return {
@@ -3957,12 +4003,12 @@ export async function markSolanaTradeFailed(
     userId,
     category: "trading",
     eventType: PLATFORM_ACTIVITY_EVENTS.SOLANA_SWAP_FAILED,
-    title: `Solana ${trade.direction === "buy" ? "Buy" : "Sell"} Failed`,
+    title: `${isDevnetTrade ? "Solana Devnet" : "Solana"} ${trade.direction === "buy" ? "Buy" : "Sell"} Failed`,
     detail: errorMessage,
     metadata: {
       tradeId: trade.id,
-      network: "solana",
-      productCategory: "spot",
+      network: tradeNetwork,
+      productCategory: isDevnetTrade ? "trench" : "spot",
       direction: trade.direction,
       tokenAddress: trade.tokenMint,
       txReference: candidateSignature ?? trade.txSignature ?? null,

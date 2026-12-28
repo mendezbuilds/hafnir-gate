@@ -763,7 +763,7 @@ export async function listCatalogAssets(
       inArray(marketAsset.network, ["solana", "robinhood"]),
       inArray(marketAsset.origin, ["hafnir_bonding", "hafnir_instant_pool"]),
       eq(nativeTokenLaunch.network, marketAsset.network),
-      sql`lower(${nativeTokenLaunch.tokenMintAddress}) = lower(${marketAsset.addressNormalized})`,
+      sql`CASE WHEN ${marketAsset.network} IN ('robinhood', 'robinhood-testnet') THEN lower(${nativeTokenLaunch.tokenMintAddress}) = ${marketAsset.addressNormalized} ELSE ${nativeTokenLaunch.tokenMintAddress} = ${marketAsset.addressNormalized} END`,
       inArray(nativeTokenLaunch.launchStatus, ["confirmed", "graduated"]),
     );
   } else {
@@ -1541,22 +1541,39 @@ export async function listGraduatedPlaceholderMetadataCandidates(options?: {
 
 export async function listGraduationTimestampsByMint(
   mints: string[],
+  network?: CatalogNetwork,
 ): Promise<Map<string, Date>> {
   const map = new Map<string, Date>();
   if (!process.env.DATABASE_URL || mints.length === 0) return map;
   try {
     const db = getDb();
-    const keys = mints.map((m) => `graduation:${m}`);
+    const isEvm = network === "robinhood";
+    const keys = mints.map((m) => {
+      const normalized = isEvm ? m.trim().toLowerCase() : m.trim();
+      return `graduation:${normalized}`;
+    });
+    const whereClause = network
+      ? and(
+          eq(ingestionEvent.network, network),
+          inArray(ingestionEvent.eventKey, keys),
+        )
+      : inArray(ingestionEvent.eventKey, keys);
     const rows = await db
       .select({
         eventKey: ingestionEvent.eventKey,
+        network: ingestionEvent.network,
         eventTimestamp: ingestionEvent.eventTimestamp,
       })
       .from(ingestionEvent)
-      .where(inArray(ingestionEvent.eventKey, keys));
+      .where(whereClause);
     for (const r of rows) {
       const mint = r.eventKey.replace(/^graduation:/, "");
-      if (mint) map.set(mint, r.eventTimestamp);
+      if (mint) {
+        map.set(mint, r.eventTimestamp);
+        if (network) {
+          map.set(`${r.network}:${mint}`, r.eventTimestamp);
+        }
+      }
     }
   } catch {
     // Non-fatal
