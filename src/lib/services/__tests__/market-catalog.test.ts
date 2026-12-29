@@ -51,11 +51,18 @@ describe("Catalog address normalization, origin classification & webhook auth", 
     ).toBe("robinhood_dex");
   });
 
-  it("verifies HMAC-SHA256 webhook signatures and rejects replays or expired timestamps", () => {
+  it("verifies HMAC-SHA256 webhook signatures bound to timestamp and rejects replays or expired timestamps", () => {
     const secret = "test-webhook-secret";
     const body = JSON.stringify({ eventId: "ev1" });
-    const sig = crypto.createHmac("sha256", secret).update(body).digest("hex");
     const nowSec = String(Math.floor(Date.now() / 1000));
+    const sig = crypto
+      .createHmac("sha256", secret)
+      .update(`${nowSec}.${body}`)
+      .digest("hex");
+    const bodyOnlySig = crypto
+      .createHmac("sha256", secret)
+      .update(body)
+      .digest("hex");
 
     expect(
       verifyWebhookAuthentication({
@@ -66,6 +73,28 @@ describe("Catalog address normalization, origin classification & webhook auth", 
         secret,
       }),
     ).toEqual({ ok: true });
+
+    // Body-only signature (timestamp not included in HMAC) must fail
+    expect(
+      verifyWebhookAuthentication({
+        rawBody: body,
+        signatureHeader: `sha256=${bodyOnlySig}`,
+        authorizationHeader: null,
+        timestampHeader: nowSec,
+        secret,
+      }).ok,
+    ).toBe(false);
+
+    // Missing timestamp must fail for HMAC
+    expect(
+      verifyWebhookAuthentication({
+        rawBody: body,
+        signatureHeader: `sha256=${sig}`,
+        authorizationHeader: null,
+        timestampHeader: null,
+        secret,
+      }).ok,
+    ).toBe(false);
 
     // Invalid signature
     expect(
@@ -79,12 +108,17 @@ describe("Catalog address normalization, origin classification & webhook auth", 
     ).toBe(false);
 
     // Expired timestamp (>5m)
+    const oldTs = String(Math.floor(Date.now() / 1000) - 600);
+    const oldSig = crypto
+      .createHmac("sha256", secret)
+      .update(`${oldTs}.${body}`)
+      .digest("hex");
     expect(
       verifyWebhookAuthentication({
         rawBody: body,
-        signatureHeader: sig,
+        signatureHeader: oldSig,
         authorizationHeader: null,
-        timestampHeader: String(Math.floor(Date.now() / 1000) - 600),
+        timestampHeader: oldTs,
         secret,
       }).ok,
     ).toBe(false);

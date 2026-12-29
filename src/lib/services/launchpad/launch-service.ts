@@ -1,4 +1,6 @@
 import { createHash, randomUUID } from "node:crypto";
+import { createRequire } from "node:module";
+import path from "node:path";
 import { DynamicBondingCurveClient } from "@meteora-ag/dynamic-bonding-curve-sdk";
 import {
   Connection,
@@ -52,6 +54,11 @@ import {
   validateHafnirDbcPoolConfigRules,
 } from "./meteora-dbc-config";
 import {
+  computeDammV2ClmmSwapQuote,
+  fetchMeteoraDammV2PoolContext,
+} from "@/lib/services/trading/meteora-damm-v2-execution";
+import {
+  computeMeteoraDammV2FullRangePoolParams,
   createAssociatedTokenAccountIdempotentInstruction,
   createInitializeMint2Instruction,
   createMetadataAccountV3Instruction,
@@ -96,6 +103,274 @@ const LAMPORTS_PER_SOL_BIG = BigInt(LAMPORTS_PER_SOL);
 const MAX_SOL_PRICE_AGE_MS = 5 * 60 * 1000;
 const MAX_SOL_PRICE_FUTURE_SKEW_MS = 120_000;
 const SOL_FEE_TOLERANCE_BPS = 500; // 5%
+export const DEFAULT_INITIAL_BUY_SLIPPAGE_BPS = 100; // 1%
+export const MIN_INITIAL_BUY_SLIPPAGE_BPS = 1;
+export const MAX_INITIAL_BUY_SLIPPAGE_BPS = 500;
+
+export function resolveInitialBuySlippageBps(
+  rawSlippageBps: number | undefined,
+): { ok: true; slippageBps: number } | { ok: false; error: string } {
+  if (rawSlippageBps === undefined) {
+    return { ok: true, slippageBps: DEFAULT_INITIAL_BUY_SLIPPAGE_BPS };
+  }
+  if (
+    typeof rawSlippageBps !== "number" ||
+    !Number.isInteger(rawSlippageBps) ||
+    rawSlippageBps < MIN_INITIAL_BUY_SLIPPAGE_BPS ||
+    rawSlippageBps > MAX_INITIAL_BUY_SLIPPAGE_BPS
+  ) {
+    return {
+      ok: false,
+      error: `Initial buy slippage must be an integer between ${MIN_INITIAL_BUY_SLIPPAGE_BPS} and ${MAX_INITIAL_BUY_SLIPPAGE_BPS} bps.`,
+    };
+  }
+  return { ok: true, slippageBps: rawSlippageBps };
+}
+
+export async function quoteDammV2InitialBuy(params: {
+  network: "solana" | "solana-devnet";
+  amountIn: bigint;
+  slippageBps: number;
+  existingTokenMint?: string | null;
+  initialBaseUnits: bigint;
+  initialQuoteUnits: bigint;
+  tradeFeeBps?: number;
+}): Promise<
+  | { ok: true; outputAmount: bigint; minimumAmountOut: bigint }
+  | { ok: false; error: string }
+> {
+  if (params.amountIn <= BigInt(0)) {
+    return { ok: false, error: "Initial buy amount must be greater than 0." };
+  }
+  const slipCheck = resolveInitialBuySlippageBps(params.slippageBps);
+  if (!slipCheck.ok) return slipCheck;
+
+  let sqrtPrice: bigint;
+  let sqrtMinPrice: bigint;
+  let sqrtMaxPrice: bigint;
+  let liquidity: bigint;
+  let cliffFeeNumerator: bigint;
+
+  if (params.existingTokenMint) {
+    const ctxRes = await fetchMeteoraDammV2PoolContext({
+      tokenMint: params.existingTokenMint,
+      network: params.network,
+    });
+    if (!ctxRes.ok) {
+      return {
+        ok: false,
+        error: `Unable to quote DAMM v2 creator initial buy: ${ctxRes.error}`,
+      };
+    }
+    sqrtPrice = ctxRes.data.sqrtPrice;
+    sqrtMinPrice = ctxRes.data.sqrtMinPrice;
+    sqrtMaxPrice = ctxRes.data.sqrtMaxPrice;
+    liquidity = ctxRes.data.liquidity;
+    cliffFeeNumerator = ctxRes.data.cliffFeeNumerator;
+  } else {
+    try {
+      const poolParams = computeMeteoraDammV2FullRangePoolParams({
+        tokenAAmount: params.initialBaseUnits,
+        tokenBAmount: params.initialQuoteUnits,
+      });
+      sqrtPrice = poolParams.sqrtPrice;
+      sqrtMinPrice = poolParams.sqrtMinPrice;
+      sqrtMaxPrice = poolParams.sqrtMaxPrice;
+      liquidity = poolParams.liquidity;
+      cliffFeeNumerator = BigInt(params.tradeFeeBps ?? 25) * BigInt(100_000);
+    } catch (err) {
+      return {
+        ok: false,
+        error:
+          err instanceof Error
+            ? `Unable to quote DAMM v2 creator initial buy: ${err.message}`
+            : "Unable to quote DAMM v2 creator initial buy.",
+      };
+    }
+  }
+
+  const quote = computeDammV2ClmmSwapQuote({
+    sqrtPrice,
+    sqrtMinPrice,
+    sqrtMaxPrice,
+    liquidity,
+    cliffFeeNumerator,
+    direction: "buy",
+    amountIn: params.amountIn,
+    slippageBps: slipCheck.slippageBps,
+  });
+  if (!quote.ok) {
+    return {
+      ok: false,
+      error: `Unable to quote DAMM v2 creator initial buy: ${quote.error}`,
+    };
+  }
+  if (quote.outputAmount <= BigInt(0) || quote.minimumAmountOut <= BigInt(0)) {
+    return {
+      ok: false,
+      error:
+        "DAMM v2 creator initial buy quote returned zero minimum output tokens.",
+    };
+  }
+
+  return {
+    ok: true,
+    outputAmount: quote.outputAmount,
+    minimumAmountOut: quote.minimumAmountOut,
+  };
+}
+
+interface LaunchDbcSdkBindings {
+  client: {
+    state: {
+      getPoolAndConfig: (poolPk: unknown) => Promise<{
+        pool: Record<string, unknown>;
+        config: Record<string, unknown>;
+      }>;
+      getPoolConfig: (
+        configPk: unknown,
+      ) => Promise<Record<string, unknown> | null>;
+    };
+    pool: {
+      swapQuote: (params: Record<string, unknown>) => {
+        outputAmount?: { toString(): string };
+        minimumAmountOut?: { toString(): string };
+      };
+    };
+  };
+  sdkWeb3: {
+    Connection: new (url: string, commitment: string) => unknown;
+    PublicKey: new (val: string) => { toBase58(): string };
+  };
+  BN: new (val: string | number) => unknown;
+}
+
+let launchDbcBindingsOverride: LaunchDbcSdkBindings | null = null;
+
+export function setLaunchDbcSdkBindingsForTests(
+  override: LaunchDbcSdkBindings | null,
+): void {
+  launchDbcBindingsOverride = override;
+}
+
+function getLaunchDbcSdkBindings(rpcUrl: string): LaunchDbcSdkBindings {
+  if (launchDbcBindingsOverride) return launchDbcBindingsOverride;
+  const rootRequire = createRequire(path.join(process.cwd(), "package.json"));
+  const sdkEntryPath = rootRequire.resolve(
+    "@meteora-ag/dynamic-bonding-curve-sdk",
+  );
+  const req = createRequire(sdkEntryPath);
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const dbc = req("@meteora-ag/dynamic-bonding-curve-sdk") as {
+    DynamicBondingCurveClient: new (
+      conn: unknown,
+      commitment: string,
+    ) => LaunchDbcSdkBindings["client"];
+  };
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const sdkWeb3 = req("@solana/web3.js") as LaunchDbcSdkBindings["sdkWeb3"];
+  // eslint-disable-next-line @typescript-eslint/no-require-imports
+  const BN = req("bn.js") as LaunchDbcSdkBindings["BN"];
+  return {
+    client: new dbc.DynamicBondingCurveClient(
+      new sdkWeb3.Connection(rpcUrl, "confirmed"),
+      "confirmed",
+    ),
+    sdkWeb3,
+    BN,
+  };
+}
+
+export async function quoteDbcInitialBuy(params: {
+  cluster: SolanaLaunchCluster;
+  configPubkey: PublicKey;
+  existingPoolAddress?: string | null;
+  amountIn: bigint;
+  slippageBps: number;
+}): Promise<
+  | { ok: true; outputAmount: bigint; minimumAmountOut: bigint }
+  | { ok: false; error: string }
+> {
+  if (params.amountIn <= BigInt(0)) {
+    return { ok: false, error: "Initial buy amount must be greater than 0." };
+  }
+  const slipCheck = resolveInitialBuySlippageBps(params.slippageBps);
+  if (!slipCheck.ok) return slipCheck;
+
+  try {
+    const { client, sdkWeb3, BN } = getLaunchDbcSdkBindings(
+      getSolanaLaunchRpcUrl(params.cluster),
+    );
+    let virtualPool: Record<string, unknown>;
+    let config: Record<string, unknown> | null;
+
+    if (params.existingPoolAddress) {
+      const state = await client.state.getPoolAndConfig(
+        new sdkWeb3.PublicKey(params.existingPoolAddress),
+      );
+      virtualPool = state.pool;
+      config = state.config;
+    } else {
+      config = await client.state.getPoolConfig(
+        new sdkWeb3.PublicKey(params.configPubkey.toBase58()),
+      );
+      if (!config) {
+        return {
+          ok: false,
+          error:
+            "Unable to load Meteora DBC partner config to quote creator initial buy.",
+        };
+      }
+      virtualPool = {
+        poolState: {
+          sqrtPrice: config.sqrtStartPrice,
+          quoteReserve: new BN(0),
+          activationPoint: new BN(0),
+          hasSwap: false,
+          volatilityTracker: {
+            volatilityAccumulator: new BN(0),
+          },
+        },
+      };
+    }
+
+    const q = client.pool.swapQuote({
+      virtualPool,
+      config,
+      swapBaseForQuote: false,
+      amountIn: new BN(params.amountIn.toString()),
+      slippageBps: slipCheck.slippageBps,
+      hasReferral: false,
+      currentPoint: new BN(Math.floor(Date.now() / 1000)),
+    });
+
+    const outRaw = q?.outputAmount?.toString();
+    const minOutRaw = q?.minimumAmountOut?.toString();
+    if (!outRaw || !minOutRaw) {
+      return {
+        ok: false,
+        error: "Meteora DBC creator initial buy quote returned empty output.",
+      };
+    }
+    const outputAmount = BigInt(outRaw);
+    const minimumAmountOut = BigInt(minOutRaw);
+    if (outputAmount <= BigInt(0) || minimumAmountOut <= BigInt(0)) {
+      return {
+        ok: false,
+        error:
+          "Meteora DBC creator initial buy quote returned zero minimum output tokens.",
+      };
+    }
+    return { ok: true, outputAmount, minimumAmountOut };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `Unable to quote Meteora DBC creator initial buy: ${
+        err instanceof Error ? err.message : "Quote error"
+      }`,
+    };
+  }
+}
 
 export function resolveSolanaLaunchTreasuryAddress(
   cluster: SolanaLaunchCluster = "mainnet-beta",
@@ -486,6 +761,11 @@ export async function prepareSolanaTokenLaunch(
   const initialBuyAmount = input.initialBuyAmount?.trim() || "";
   const hasInitialBuy =
     Boolean(initialBuyAmount) && Number(initialBuyAmount) > 0;
+  const initialBuySlippageRes = resolveInitialBuySlippageBps(input.slippageBps);
+  if (!initialBuySlippageRes.ok) {
+    return initialBuySlippageRes;
+  }
+  const initialBuySlippageBps = initialBuySlippageRes.slippageBps;
 
   if (launchProvider === "meteora_dbc") {
     if (
@@ -837,6 +1117,17 @@ export async function prepareSolanaTokenLaunch(
         initialBuyAmount,
         quoteDecimals,
       );
+      const dammBuyQuote = await quoteDammV2InitialBuy({
+        network: input.network,
+        amountIn: buyUnits,
+        slippageBps: initialBuySlippageBps,
+        existingTokenMint: poolAlreadyInitialized ? mintPubkey.toBase58() : null,
+        initialBaseUnits: basePoolUnits,
+        initialQuoteUnits: quoteUnits,
+      });
+      if (!dammBuyQuote.ok) {
+        return { ok: false, error: dammBuyQuote.error };
+      }
       const tx3 = new Transaction({
         feePayer: creatorPubkey,
         blockhash: recentBlockhash.blockhash as never,
@@ -882,7 +1173,7 @@ export async function prepareSolanaTokenLaunch(
           inputMint: quoteMintPubkey,
           outputMint: mintPubkey,
           amountIn: buyUnits,
-          minimumAmountOut: BigInt(1),
+          minimumAmountOut: dammBuyQuote.minimumAmountOut,
         }),
       );
 
@@ -896,12 +1187,10 @@ export async function prepareSolanaTokenLaunch(
       );
       transactionStepKinds.push("initial_buy");
 
-      estimatedInitialBuyTokens = estimateCpmmBuyTokens(
-        basePoolUnits,
-        quoteUnits,
-        buyUnits,
-        input.decimals,
-      );
+      const outDivisor = BigInt(10) ** BigInt(input.decimals);
+      estimatedInitialBuyTokens = (
+        dammBuyQuote.outputAmount / outDivisor
+      ).toLocaleString("en-US");
     }
   } else {
     // Meteora Dynamic Bonding Curve
@@ -978,6 +1267,16 @@ export async function prepareSolanaTokenLaunch(
         initialBuyAmount,
         quoteDecimals,
       );
+      const dbcBuyQuote = await quoteDbcInitialBuy({
+        cluster,
+        configPubkey: dbcConfigPubkey!,
+        existingPoolAddress: dbcPoolExistsOnChain ? curveAddress : null,
+        amountIn: buyUnits,
+        slippageBps: initialBuySlippageBps,
+      });
+      if (!dbcBuyQuote.ok) {
+        return { ok: false, error: dbcBuyQuote.error };
+      }
       const tx2 = new Transaction({
         feePayer: creatorPubkey,
         blockhash: recentBlockhash.blockhash as never,
@@ -1024,7 +1323,7 @@ export async function prepareSolanaTokenLaunch(
           outputMint: mintPubkey,
           payer: creatorPubkey,
           amountIn: buyUnits,
-          minimumAmountOut: BigInt(1),
+          minimumAmountOut: dbcBuyQuote.minimumAmountOut,
         }),
       );
 
@@ -1039,6 +1338,11 @@ export async function prepareSolanaTokenLaunch(
           : `Step 2: Creator Buy (${initialBuyAmount} ${solQuoteSymbol})`,
       );
       transactionStepKinds.push("initial_buy");
+
+      const outDivisor = BigInt(10) ** BigInt(effectiveDecimals);
+      estimatedInitialBuyTokens = (
+        dbcBuyQuote.outputAmount / outDivisor
+      ).toLocaleString("en-US");
     }
   }
 

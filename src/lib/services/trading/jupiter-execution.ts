@@ -113,6 +113,36 @@ export function stripRawQuote(
     swapMode: quote.swapMode,
     estimatedNetworkFeeLamports: quote.estimatedNetworkFeeLamports,
     routeLabels: quote.routeLabels,
+    ...(quote.dbcTotalFeeBps !== undefined
+      ? { dbcTotalFeeBps: quote.dbcTotalFeeBps }
+      : {}),
+    ...(quote.dbcHafnirFeeBps !== undefined
+      ? { dbcHafnirFeeBps: quote.dbcHafnirFeeBps }
+      : {}),
+    ...(quote.dbcMeteoraFeeBps !== undefined
+      ? { dbcMeteoraFeeBps: quote.dbcMeteoraFeeBps }
+      : {}),
+    ...(quote.additionalPlatformFeeBps !== undefined
+      ? { additionalPlatformFeeBps: quote.additionalPlatformFeeBps }
+      : {}),
+    ...(quote.dbcTradingFeeRaw !== undefined
+      ? { dbcTradingFeeRaw: quote.dbcTradingFeeRaw }
+      : {}),
+    ...(quote.dbcProtocolFeeRaw !== undefined
+      ? { dbcProtocolFeeRaw: quote.dbcProtocolFeeRaw }
+      : {}),
+    ...(quote.dammV2PoolFeeBps !== undefined
+      ? { dammV2PoolFeeBps: quote.dammV2PoolFeeBps }
+      : {}),
+    ...(quote.dammV2PoolFeeRaw !== undefined
+      ? { dammV2PoolFeeRaw: quote.dammV2PoolFeeRaw }
+      : {}),
+    ...(quote.poolAddress !== undefined
+      ? { poolAddress: quote.poolAddress }
+      : {}),
+    ...(quote.configAddress !== undefined
+      ? { configAddress: quote.configAddress }
+      : {}),
     quotedAt: quote.quotedAt,
   };
 }

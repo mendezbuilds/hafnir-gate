@@ -39,15 +39,32 @@ import { cn } from "@/lib/utils";
 interface TraderSummaryPayload {
   summary: {
     confirmedTradesCount: number;
-    totalVolumeUsd: string;
-    totalFeesPaidUsd: string;
     byProductCategory: {
-      spot: { confirmedTradesCount: number; volumeUsd: string };
-      trench: { confirmedTradesCount: number; volumeUsd: string };
+      spot: {
+        confirmedTradesCount: number;
+        totalVolumeUsd?: string | null;
+        totalFeesPaidUsd?: string | null;
+      };
+      trench: {
+        confirmedTradesCount: number;
+        totalVolumeUsd?: string | null;
+        totalFeesPaidUsd?: string | null;
+      };
+      perp?: {
+        confirmedTradesCount: number;
+        totalVolumeUsd?: string | null;
+        totalFeesPaidUsd?: string | null;
+      };
     };
     byNetwork: {
-      solana: { confirmedTradesCount: number; volumeUsd: string };
-      robinhood: { confirmedTradesCount: number; volumeUsd: string };
+      solana: {
+        confirmedTradesCount: number;
+        totalVolumeUsd?: string | null;
+      };
+      robinhood: {
+        confirmedTradesCount: number;
+        totalVolumeUsd?: string | null;
+      };
     };
   };
   trades: {
@@ -81,13 +98,18 @@ interface CreatorSummaryPayload {
   };
   tokens: {
     items: Array<{
-      id: string;
-      name: string;
-      symbol: string;
+      launchId: string;
       network: string;
-      tokenAddress: string;
+      launchMechanism: string;
+      launchProvider: string;
+      tokenMintAddress: string;
+      tokenName: string;
+      tokenSymbol: string;
+      decimals: number;
+      initialSupply: string;
       graduated: boolean;
-      createdAt: string;
+      txSignature: string | null;
+      confirmedAt: string | null;
     }>;
   };
   activity: {
@@ -434,7 +456,7 @@ export function UserProfileClient({
           value={
             loadingTrader
               ? "Loading..."
-              : formatUsd(traderData?.summary?.totalVolumeUsd)
+              : formatUsd(traderData?.summary?.byProductCategory?.spot?.totalVolumeUsd)
           }
           sublabel={
             traderData?.summary
@@ -474,7 +496,7 @@ export function UserProfileClient({
               ? "Loading..."
               : `${arenaData?.progression?.unlockedCount ?? 0}/${arenaData?.progression?.totalBadgesCount ?? 0}`
           }
-          sublabel={`Fees paid: ${formatUsd(traderData?.summary?.totalFeesPaidUsd)}`}
+          sublabel={`Fees paid: ${formatUsd(traderData?.summary?.byProductCategory?.spot?.totalFeesPaidUsd)}`}
         />
       </div>
 
@@ -658,25 +680,31 @@ export function UserProfileClient({
             <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
               {creatorData.tokens.items.map((l) => (
                 <div
-                  key={l.id}
+                  key={l.launchId}
                   className="flex items-center justify-between rounded-xl border border-white/[0.08] bg-white/[0.02] p-3.5"
                 >
                   <div>
                     <div className="flex items-center gap-2">
                       <span className="font-semibold text-[#f4f8fa]">
-                        {l.name}
+                        {l.tokenName}
                       </span>
-                      <Badge variant="emerald">{l.symbol}</Badge>
+                      <Badge variant="emerald">{l.tokenSymbol}</Badge>
                       {l.graduated ? (
                         <Badge variant="silver">Graduated</Badge>
                       ) : null}
                     </div>
                     <p className="mt-1 font-mono text-[11px] text-[#7e94a1]">
-                      {l.network} · {l.tokenAddress.slice(0, 8)}…
+                      {l.network} ·{" "}
+                      {l.tokenMintAddress
+                        ? `${l.tokenMintAddress.slice(0, 8)}…`
+                        : "Pending mint"}
+                      {l.confirmedAt
+                        ? ` · ${new Date(l.confirmedAt).toLocaleDateString()}`
+                        : ""}
                     </p>
                   </div>
                   <Link
-                    href={`/launchpad/tokens/${l.network}/${l.tokenAddress}`}
+                    href={`/launchpad/tokens/${l.network}/${l.tokenMintAddress}`}
                     className="inline-flex items-center gap-1 text-xs text-[#84fbe0] hover:underline"
                   >
                     <span>Inspect</span>

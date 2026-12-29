@@ -8,17 +8,11 @@ import {
   stripRawQuote,
   tradeQuoteRequestSchema,
 } from "@/lib/services/trading";
+import { sanitizeTradeApiError } from "@/lib/services/trading/error-sanitizer";
 import {
   evmTradeQuoteRequestSchema,
   fetchRobinhoodTradeQuote,
 } from "@/lib/services/trading-evm";
-
-function sanitizeTradeError(message: string, fallback: string): string {
-  if (/https?:\/\/|econnrefused|etimedout|fetch failed/i.test(message)) {
-    return fallback;
-  }
-  return message;
-}
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession();
@@ -73,7 +67,7 @@ export async function POST(request: NextRequest) {
     if (!result.ok) {
       return NextResponse.json(
         {
-          error: sanitizeTradeError(
+          error: sanitizeTradeApiError(
             result.error,
             "Unable to fetch Robinhood Chain quote.",
           ),
@@ -105,7 +99,15 @@ export async function POST(request: NextRequest) {
 
   const result = await fetchSolanaTradeQuote(parsed.data);
   if (!result.ok) {
-    return NextResponse.json({ error: result.error }, { status: 400 });
+    return NextResponse.json(
+      {
+        error: sanitizeTradeApiError(
+          result.error,
+          "Unable to fetch Solana trade quote.",
+        ),
+      },
+      { status: 400 },
+    );
   }
 
   return NextResponse.json({ quote: stripRawQuote(result.data) });

@@ -11,6 +11,7 @@ const {
   mockUpsertMarketPool,
   mockVerifyAndAssessAsset,
   mockRecordActivity,
+  mockFetchMeteoraDammV2PoolContext,
   mockDb,
   mockGetLatestBlockhash,
   mockGetMinimumBalanceForRentExemption,
@@ -26,6 +27,7 @@ const {
   mockUpsertMarketPool: vi.fn(),
   mockVerifyAndAssessAsset: vi.fn(),
   mockRecordActivity: vi.fn(),
+  mockFetchMeteoraDammV2PoolContext: vi.fn(),
   mockGetLatestBlockhash: vi.fn(),
   mockGetMinimumBalanceForRentExemption: vi.fn(),
   mockGetAccountInfo: vi.fn(),
@@ -90,6 +92,17 @@ vi.mock("@solana/web3.js", async () => {
   };
 });
 
+vi.mock("@/lib/services/trading/meteora-damm-v2-execution", async (importOriginal) => {
+  const actual =
+    await importOriginal<
+      typeof import("@/lib/services/trading/meteora-damm-v2-execution")
+    >();
+  return {
+    ...actual,
+    fetchMeteoraDammV2PoolContext: mockFetchMeteoraDammV2PoolContext,
+  };
+});
+
 import {
   computeOneUsdInSolLamports,
   confirmSolanaTokenLaunch,
@@ -97,9 +110,11 @@ import {
   prepareSolanaTokenLaunch,
   reconcileSolanaLaunch,
   resolveSolanaLaunchTreasuryAddress,
+  setLaunchDbcSdkBindingsForTests,
   syncSolanaBondingGraduation,
 } from "../launch-service";
 import {
+  computeMeteoraDammV2FullRangePoolParams,
   createMeteoraDammV2SwapInstruction,
   findAssociatedTokenAddress,
   findMeteoraDammV2Addresses,
@@ -147,9 +162,52 @@ describe("Solana Launchpad E2E ($1 Fee, Instant Pool, Bonding Curve, Graduation)
     mockUpsertMarketPool.mockResolvedValue({ id: "pool_sol_1" });
     mockVerifyAndAssessAsset.mockResolvedValue({});
     mockRecordActivity.mockResolvedValue({});
+    const defaultDammParams = computeMeteoraDammV2FullRangePoolParams({
+      tokenAAmount: BigInt("800000000000000000"),
+      tokenBAmount: BigInt("1000000000"),
+    });
+    mockFetchMeteoraDammV2PoolContext.mockResolvedValue({
+      ok: true,
+      data: {
+        ...defaultDammParams,
+        cliffFeeNumerator: BigInt(25) * BigInt(100_000),
+      },
+    });
+    setLaunchDbcSdkBindingsForTests({
+      client: {
+        state: {
+          getPoolAndConfig: vi.fn().mockResolvedValue({
+            pool: { poolState: {} },
+            config: { sqrtStartPrice: "1000000000000" },
+          }),
+          getPoolConfig: vi.fn().mockResolvedValue({
+            sqrtStartPrice: "1000000000000",
+          }),
+        },
+        pool: {
+          swapQuote: vi.fn().mockReturnValue({
+            outputAmount: { toString: () => "500000000000" },
+            minimumAmountOut: { toString: () => "495000000000" },
+          }),
+        },
+      },
+      sdkWeb3: {
+        Connection: class {},
+        PublicKey: class {
+          constructor(private v: string) {}
+          toBase58() {
+            return this.v;
+          }
+        },
+      },
+      BN: class {
+        constructor(public v: string | number) {}
+      },
+    });
   });
 
   afterEach(() => {
+    setLaunchDbcSdkBindingsForTests(null);
     if (origTreasury === undefined)
       delete process.env.HAFNIR_SOLANA_FEE_RECIPIENT;
     else process.env.HAFNIR_SOLANA_FEE_RECIPIENT = origTreasury;
@@ -452,9 +510,52 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
     mockUpsertMarketPool.mockResolvedValue({ id: "pool_dev_1" });
     mockVerifyAndAssessAsset.mockResolvedValue({});
     mockRecordActivity.mockResolvedValue({});
+    const defaultDammParams = computeMeteoraDammV2FullRangePoolParams({
+      tokenAAmount: BigInt("800000000000000000"),
+      tokenBAmount: BigInt("1000000000"),
+    });
+    mockFetchMeteoraDammV2PoolContext.mockResolvedValue({
+      ok: true,
+      data: {
+        ...defaultDammParams,
+        cliffFeeNumerator: BigInt(25) * BigInt(100_000),
+      },
+    });
+    setLaunchDbcSdkBindingsForTests({
+      client: {
+        state: {
+          getPoolAndConfig: vi.fn().mockResolvedValue({
+            pool: { poolState: {} },
+            config: { sqrtStartPrice: "1000000000000" },
+          }),
+          getPoolConfig: vi.fn().mockResolvedValue({
+            sqrtStartPrice: "1000000000000",
+          }),
+        },
+        pool: {
+          swapQuote: vi.fn().mockReturnValue({
+            outputAmount: { toString: () => "500000000000" },
+            minimumAmountOut: { toString: () => "495000000000" },
+          }),
+        },
+      },
+      sdkWeb3: {
+        Connection: class {},
+        PublicKey: class {
+          constructor(private v: string) {}
+          toBase58() {
+            return this.v;
+          }
+        },
+      },
+      BN: class {
+        constructor(public v: string | number) {}
+      },
+    });
   });
 
   afterEach(() => {
+    setLaunchDbcSdkBindingsForTests(null);
     if (origDevnetTreasury === undefined) {
       delete process.env.HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT;
     } else {

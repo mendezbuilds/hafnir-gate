@@ -869,120 +869,330 @@ export async function resolveActiveReferrerForUser(
   return attr?.referrerUserId ?? null;
 }
 
+function parseCountedExecutionKeys(rawMeta: string | null | undefined): {
+  meta: Record<string, unknown>;
+  countedExecutionKeys: string[];
+} {
+  if (!rawMeta) return { meta: {}, countedExecutionKeys: [] };
+  try {
+    const parsed = JSON.parse(rawMeta) as unknown;
+    if (!parsed || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { meta: {}, countedExecutionKeys: [] };
+    }
+    const meta = parsed as Record<string, unknown>;
+    const existing = Array.isArray(meta.countedExecutionKeys)
+      ? meta.countedExecutionKeys.filter(
+          (k): k is string => typeof k === "string" && k.trim().length > 0,
+        )
+      : [];
+    return { meta, countedExecutionKeys: existing };
+  } catch {
+    return { meta: {}, countedExecutionKeys: [] };
+  }
+}
+
 /**
  * Incrementally accrues referral volume and 0.05% reward (capped at $5.00 per
  * referred user) on each verified & reconciled post-attribution trade.
+ *
+ * Safeguards:
+ * - `executionKey` is required and deduplicated inside the same transaction under row locks.
+ * - Skips suspended or trade-restricted referred users.
+ * - Skips referred users flagged for wash-trading / suspicious patterns by the leaderboard engine.
  */
 export async function accrueReferralForConfirmedTrade(
   params: {
     referredUserId: string;
+    executionKey: string;
     network: string;
     tradeUsdScaled: bigint;
     confirmedAt: Date;
   },
   executor?: DbExecutor,
 ): Promise<void> {
+  const executionKey = params.executionKey?.trim();
+  if (!executionKey) {
+    throw new Error("executionKey is required for referral trade accrual.");
+  }
   if (!isProductionRewardsEligibleNetwork(params.network)) return;
   if (params.tradeUsdScaled <= BigInt(0)) return;
-  const db = executor ?? getDb();
-  const attr = await db.query.referralAttribution?.findFirst?.({
-    where: and(
-      eq(referralAttribution.referredUserId, params.referredUserId),
-      eq(referralAttribution.status, "active"),
-    ),
-  });
-  if (!attr) return;
-  if (params.confirmedAt.getTime() < attr.attributedAt.getTime()) return;
 
-  const existingRows = await db
-    .select()
-    .from(referralRewardLedger)
-    .where(eq(referralRewardLedger.referredUserId, params.referredUserId))
-    .for("update");
-  const existing = existingRows[0];
-
-  const prevVolScaled = existing
-    ? parseNumericToScaledBigInt(existing.qualifyingVolumeUsd)
-    : BigInt(0);
-  const nextVolScaled = prevVolScaled + params.tradeUsdScaled;
-  const nextRewardScaled = computeReferralRewardScaled(nextVolScaled);
-  if (nextRewardScaled <= BigInt(0)) return;
-
-  const nextVolStr = formatScaledUsd(nextVolScaled);
-  const nextRewardStr = formatScaledUsd(nextRewardScaled);
-
-  if (!existing) {
-    const inserted = await db
-      .insert(referralRewardLedger)
-      .values({
-        id: `refrew_${randomUUID()}`,
-        idempotencyKey: `ref_qual:${params.referredUserId}`,
-        attributionId: attr.id,
-        referrerUserId: attr.referrerUserId,
-        referredUserId: params.referredUserId,
-        qualifyingVolumeUsd: nextVolStr,
-        thresholdUsd: REFERRAL_THRESHOLD_USD,
-        economicsStatus: "configured",
-        rewardStatus: "approved",
-        rewardAssetSymbol: "USDC",
-        rewardAmount: nextRewardStr,
-        qualifiedAt: params.confirmedAt,
-        auditMetadata: JSON.stringify({
-          source: "unified_trade_accrual",
-          rateBps: 5,
-          maxRewardUsd: REFERRAL_MAX_REWARD_USD,
-        }),
+  const runAccrual = async (tx: DbExecutor): Promise<void> => {
+    // 1. Lock user row first (matches unified-activity lock order) and verify account eligibility.
+    const referredUserRows = await tx
+      .select({
+        id: user.id,
+        name: user.name,
+        username: user.username,
+        image: user.image,
+        isPublicProfile: user.isPublicProfile,
+        accountStatus: user.accountStatus,
+        canTrade: user.canTrade,
       })
-      .onConflictDoNothing()
-      .returning({ id: referralRewardLedger.id });
-
-    if (inserted.length > 0) {
+      .from(user)
+      .where(eq(user.id, params.referredUserId))
+      .for("no key update");
+    const referredUser = referredUserRows[0];
+    if (
+      !referredUser ||
+      referredUser.accountStatus !== "active" ||
+      referredUser.canTrade !== true
+    ) {
       return;
     }
 
-    const lockedExistingRows = await db
+    // 2. Verify active post-attribution relationship.
+    const attr = await tx.query.referralAttribution?.findFirst?.({
+      where: and(
+        eq(referralAttribution.referredUserId, params.referredUserId),
+        eq(referralAttribution.status, "active"),
+      ),
+    });
+    if (!attr) return;
+    if (params.confirmedAt.getTime() < attr.attributedAt.getTime()) return;
+
+    // 3. Skip wash-trade flagged referred users using the authoritative Phase 3.4 detector.
+    // Query sequentially because a single `pg` transaction client cannot pipeline parallel queries.
+    const solCandidates = await tx
+      .select({
+        id: solanaTradeExecution.id,
+        userId: solanaTradeExecution.userId,
+        idempotencyKey: solanaTradeExecution.idempotencyKey,
+        productCategory: solanaTradeExecution.productCategory,
+        direction: solanaTradeExecution.direction,
+        tokenMint: solanaTradeExecution.tokenMint,
+        txSignature: solanaTradeExecution.txSignature,
+        executionStatus: solanaTradeExecution.executionStatus,
+        confirmationStatus: solanaTradeExecution.confirmationStatus,
+        reconciliationStatus: solanaTradeExecution.reconciliationStatus,
+        onChainFeeDelta: solanaTradeExecution.onChainFeeDelta,
+        usdValuationStatus: solanaTradeExecution.usdValuationStatus,
+        tradeUsdAmount: solanaTradeExecution.tradeUsdAmount,
+        confirmedAt: solanaTradeExecution.confirmedAt,
+        createdAt: solanaTradeExecution.createdAt,
+        ledgerReconciliationStatus: platformFeeLedger.reconciliationStatus,
+        ledgerFeeAmountRaw: platformFeeLedger.feeAmountRaw,
+        ledgerFeeUsdAmount: platformFeeLedger.feeUsdAmount,
+        ledgerUsdValuationStatus: platformFeeLedger.usdValuationStatus,
+        ledgerAuditMetadata: platformFeeLedger.auditMetadata,
+        ledgerCreatorUserId: platformFeeLedger.creatorUserId,
+      })
+      .from(solanaTradeExecution)
+      .leftJoin(
+        platformFeeLedger,
+        eq(platformFeeLedger.solanaExecutionId, solanaTradeExecution.id),
+      )
+      .where(
+        and(
+          eq(solanaTradeExecution.userId, params.referredUserId),
+          inArray(solanaTradeExecution.network, [
+            ...PRODUCTION_REWARD_NETWORK_IDS,
+          ]),
+        ),
+      );
+    const evmCandidates = await tx
+      .select({
+        id: evmTradeExecution.id,
+        userId: evmTradeExecution.userId,
+        idempotencyKey: evmTradeExecution.idempotencyKey,
+        productCategory: evmTradeExecution.productCategory,
+        direction: evmTradeExecution.direction,
+        tokenAddress: evmTradeExecution.tokenAddress,
+        txHash: evmTradeExecution.txHash,
+        actualInputAmount: evmTradeExecution.actualInputAmount,
+        actualOutputAmount: evmTradeExecution.actualOutputAmount,
+        onChainFeeEth: evmTradeExecution.onChainFeeEth,
+        executionStatus: evmTradeExecution.executionStatus,
+        confirmationStatus: evmTradeExecution.confirmationStatus,
+        reconciliationStatus: evmTradeExecution.reconciliationStatus,
+        usdValuationStatus: evmTradeExecution.usdValuationStatus,
+        tradeUsdAmount: evmTradeExecution.tradeUsdAmount,
+        confirmedAt: evmTradeExecution.confirmedAt,
+        createdAt: evmTradeExecution.createdAt,
+        ledgerReconciliationStatus: platformFeeLedger.reconciliationStatus,
+        ledgerFeeAmountRaw: platformFeeLedger.feeAmountRaw,
+        ledgerFeeUsdAmount: platformFeeLedger.feeUsdAmount,
+        ledgerUsdValuationStatus: platformFeeLedger.usdValuationStatus,
+        ledgerCreatorUserId: platformFeeLedger.creatorUserId,
+      })
+      .from(evmTradeExecution)
+      .leftJoin(
+        platformFeeLedger,
+        eq(platformFeeLedger.evmExecutionId, evmTradeExecution.id),
+      )
+      .where(
+        and(
+          eq(evmTradeExecution.userId, params.referredUserId),
+          inArray(evmTradeExecution.network, [
+            ...PRODUCTION_REWARD_NETWORK_IDS,
+          ]),
+        ),
+      );
+
+    const attributedAtMs = toTimestampMs(attr.attributedAt) ?? 0;
+    const postAttrSol = solCandidates.filter((s) => {
+      const ms = toTimestampMs(s.confirmedAt);
+      return ms !== null && ms >= attributedAtMs;
+    });
+    const postAttrEvm = evmCandidates.filter((e) => {
+      const ms = toTimestampMs(e.confirmedAt);
+      return ms !== null && ms >= attributedAtMs;
+    });
+    const userEval = computeLeaderboardRankings({
+      users: [referredUser],
+      solanaCandidates: postAttrSol,
+      evmCandidates: postAttrEvm,
+      filters: {
+        page: 1,
+        limit: 50,
+        network: "all",
+        product: "all",
+        window: "all",
+        includeFlagged: false,
+      },
+      viewerUserId: params.referredUserId,
+    });
+    if (userEval.viewer?.reviewStatus === "flagged_for_review") {
+      return;
+    }
+
+    // 4. Lock ledger row, deduplicate executionKey, and update atomically in the same transaction.
+    const existingRows = await tx
       .select()
       .from(referralRewardLedger)
       .where(eq(referralRewardLedger.referredUserId, params.referredUserId))
       .for("update");
-    const lockedExisting = lockedExistingRows[0];
+    const existing = existingRows[0];
+
     if (
-      !lockedExisting ||
-      lockedExisting.rewardStatus === "paid" ||
-      lockedExisting.rewardStatus === "rejected"
+      existing &&
+      (existing.rewardStatus === "paid" || existing.rewardStatus === "rejected")
     ) {
       return;
     }
-    const mergedVolScaled =
-      parseNumericToScaledBigInt(lockedExisting.qualifyingVolumeUsd) +
-      params.tradeUsdScaled;
-    const mergedRewardScaled = computeReferralRewardScaled(mergedVolScaled);
-    if (mergedRewardScaled <= BigInt(0)) return;
-    await db
+
+    const { meta, countedExecutionKeys } = parseCountedExecutionKeys(
+      existing?.auditMetadata,
+    );
+    if (countedExecutionKeys.includes(executionKey)) {
+      return;
+    }
+
+    const nextCountedKeys = [...countedExecutionKeys, executionKey];
+    const prevVolScaled = existing
+      ? parseNumericToScaledBigInt(existing.qualifyingVolumeUsd)
+      : BigInt(0);
+    const nextVolScaled = prevVolScaled + params.tradeUsdScaled;
+    const nextRewardScaled = computeReferralRewardScaled(nextVolScaled);
+    if (nextRewardScaled <= BigInt(0)) return;
+
+    const nextVolStr = formatScaledUsd(nextVolScaled);
+    const nextRewardStr = formatScaledUsd(nextRewardScaled);
+    const nextAuditMetadata = JSON.stringify({
+      ...meta,
+      source: "unified_trade_accrual",
+      rateBps: 5,
+      maxRewardUsd: REFERRAL_MAX_REWARD_USD,
+      countedExecutionKeys: nextCountedKeys,
+    });
+
+    if (!existing) {
+      const inserted = await tx
+        .insert(referralRewardLedger)
+        .values({
+          id: `refrew_${randomUUID()}`,
+          idempotencyKey: `ref_qual:${params.referredUserId}`,
+          attributionId: attr.id,
+          referrerUserId: attr.referrerUserId,
+          referredUserId: params.referredUserId,
+          qualifyingVolumeUsd: nextVolStr,
+          thresholdUsd: REFERRAL_THRESHOLD_USD,
+          economicsStatus: "configured",
+          rewardStatus: "approved",
+          rewardAssetSymbol: "USDC",
+          rewardAmount: nextRewardStr,
+          qualifiedAt: params.confirmedAt,
+          auditMetadata: nextAuditMetadata,
+        })
+        .onConflictDoNothing()
+        .returning({ id: referralRewardLedger.id });
+
+      if (inserted.length > 0) {
+        return;
+      }
+
+      const lockedExistingRows = await tx
+        .select()
+        .from(referralRewardLedger)
+        .where(eq(referralRewardLedger.referredUserId, params.referredUserId))
+        .for("update");
+      const lockedExisting = lockedExistingRows[0];
+      if (
+        !lockedExisting ||
+        lockedExisting.rewardStatus === "paid" ||
+        lockedExisting.rewardStatus === "rejected"
+      ) {
+        return;
+      }
+      const mergedParsed = parseCountedExecutionKeys(
+        lockedExisting.auditMetadata,
+      );
+      if (mergedParsed.countedExecutionKeys.includes(executionKey)) {
+        return;
+      }
+      const mergedVolScaled =
+        parseNumericToScaledBigInt(lockedExisting.qualifyingVolumeUsd) +
+        params.tradeUsdScaled;
+      const mergedRewardScaled = computeReferralRewardScaled(mergedVolScaled);
+      if (mergedRewardScaled <= BigInt(0)) return;
+      await tx
+        .update(referralRewardLedger)
+        .set({
+          qualifyingVolumeUsd: formatScaledUsd(mergedVolScaled),
+          economicsStatus: "configured",
+          rewardStatus: "approved",
+          rewardAssetSymbol: "USDC",
+          rewardAmount: formatScaledUsd(mergedRewardScaled),
+          auditMetadata: JSON.stringify({
+            ...mergedParsed.meta,
+            source: "unified_trade_accrual",
+            rateBps: 5,
+            maxRewardUsd: REFERRAL_MAX_REWARD_USD,
+            countedExecutionKeys: [
+              ...mergedParsed.countedExecutionKeys,
+              executionKey,
+            ],
+          }),
+        })
+        .where(eq(referralRewardLedger.id, lockedExisting.id));
+      return;
+    }
+
+    await tx
       .update(referralRewardLedger)
       .set({
-        qualifyingVolumeUsd: formatScaledUsd(mergedVolScaled),
+        qualifyingVolumeUsd: nextVolStr,
         economicsStatus: "configured",
         rewardStatus: "approved",
         rewardAssetSymbol: "USDC",
-        rewardAmount: formatScaledUsd(mergedRewardScaled),
+        rewardAmount: nextRewardStr,
+        auditMetadata: nextAuditMetadata,
       })
-      .where(eq(referralRewardLedger.id, lockedExisting.id));
+      .where(eq(referralRewardLedger.id, existing.id));
+  };
+
+  if (executor) {
+    await runAccrual(executor);
     return;
   }
 
-  if (existing.rewardStatus === "paid" || existing.rewardStatus === "rejected") {
+  const db = getDb();
+  if (typeof (db as { transaction?: unknown }).transaction === "function") {
+    await db.transaction(async (tx) => {
+      await runAccrual(tx);
+    });
     return;
   }
 
-  await db
-    .update(referralRewardLedger)
-    .set({
-      qualifyingVolumeUsd: nextVolStr,
-      economicsStatus: "configured",
-      rewardStatus: "approved",
-      rewardAssetSymbol: "USDC",
-      rewardAmount: nextRewardStr,
-    })
-    .where(eq(referralRewardLedger.id, existing.id));
+  await runAccrual(db);
 }

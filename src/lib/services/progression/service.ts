@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
-import { desc, eq, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, sql } from "drizzle-orm";
 import { getDb, type DbExecutor } from "@/lib/db";
+import { PRODUCTION_REWARD_NETWORK_IDS } from "@/lib/networks/registry";
 import {
   achievementDefinition,
   arenaPointsLedger,
@@ -147,7 +148,13 @@ export async function evaluateAchievementsForUser(
   const launchAgg = await db
     .select({ count: sql<number>`count(*)::int` })
     .from(nativeTokenLaunch)
-    .where(eq(nativeTokenLaunch.creatorUserId, userId));
+    .where(
+      and(
+        eq(nativeTokenLaunch.creatorUserId, userId),
+        inArray(nativeTokenLaunch.launchStatus, ["confirmed", "graduated"]),
+        inArray(nativeTokenLaunch.network, [...PRODUCTION_REWARD_NETWORK_IDS]),
+      ),
+    );
   const pointsAgg = await db
     .select({
       points: sql<number>`coalesce(sum(${arenaPointsLedger.points}), 0)::int`,

@@ -6,6 +6,7 @@ import {
 } from "drizzle-orm/node-postgres";
 import { Pool } from "pg";
 import * as schema from "./schema";
+import { resolvePostgresSslConfig } from "./ssl";
 
 export type DatabaseInstance = NodePgDatabase<typeof schema>;
 export type DatabaseTransaction = Parameters<
@@ -21,15 +22,6 @@ function isNeonUrl(url: string): boolean {
     return new URL(url).hostname.endsWith(".neon.tech");
   } catch {
     return url.includes(".neon.tech");
-  }
-}
-
-function isLocalUrl(url: string): boolean {
-  try {
-    const host = new URL(url).hostname;
-    return host === "localhost" || host === "127.0.0.1";
-  } catch {
-    return false;
   }
 }
 
@@ -56,13 +48,14 @@ export function getDb(): DatabaseInstance {
     return cachedDb;
   }
 
+  const ssl = resolvePostgresSslConfig(databaseUrl);
   cachedPool = new Pool({
     connectionString: databaseUrl,
     max: 3,
     idleTimeoutMillis: 10_000,
     connectionTimeoutMillis: 10_000,
     allowExitOnIdle: true,
-    ssl: isLocalUrl(databaseUrl) ? undefined : { rejectUnauthorized: false },
+    ssl,
   });
 
   cachedDb = drizzlePg(cachedPool, { schema });

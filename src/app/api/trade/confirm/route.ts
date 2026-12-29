@@ -6,17 +6,11 @@ import {
   confirmAndReconcileSolanaTrade,
   confirmTradeRequestSchema,
 } from "@/lib/services/trading";
+import { sanitizeTradeApiError } from "@/lib/services/trading/error-sanitizer";
 import {
   confirmAndReconcileEvmTrade,
   evmConfirmTradeRequestSchema,
 } from "@/lib/services/trading-evm";
-
-function sanitizeConfirmError(message: string, fallback: string): string {
-  if (/https?:\/\/|econnrefused|etimedout|fetch failed/i.test(message)) {
-    return fallback;
-  }
-  return message;
-}
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession();
@@ -80,7 +74,7 @@ export async function POST(request: NextRequest) {
           : 400;
       return NextResponse.json(
         {
-          error: sanitizeConfirmError(
+          error: sanitizeTradeApiError(
             result.error,
             "Unable to verify Robinhood Chain transaction.",
           ),
@@ -125,7 +119,13 @@ export async function POST(request: NextRequest) {
         ? 409
         : 400;
     return NextResponse.json(
-      { error: result.error, retryable: Boolean(result.retryable) },
+      {
+        error: sanitizeTradeApiError(
+          result.error,
+          "Unable to verify Solana transaction.",
+        ),
+        retryable: Boolean(result.retryable),
+      },
       { status },
     );
   }

@@ -1,12 +1,15 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth/session";
+import { checkDistributedRateLimit } from "@/lib/services/rate-limit/distributed";
 import {
   attributeReferralBodySchema,
   attributeReferralToUser,
 } from "@/lib/services/referrals";
 
 const REFERRAL_COOKIE_NAME = "hafnir_ref";
+const REFERRAL_ATTR_RATE_LIMIT_MAX = 10;
+const REFERRAL_ATTR_RATE_LIMIT_WINDOW_MS = 60_000;
 
 function withClearedReferralCookie(response: NextResponse): NextResponse {
   response.cookies.set(REFERRAL_COOKIE_NAME, "", {
@@ -21,6 +24,26 @@ export async function POST(request: NextRequest) {
   const session = await getServerSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });
+  }
+
+  const rl = await checkDistributedRateLimit({
+    scope: "referral:attribute",
+    identifier: session.user.id,
+    maxRequests: REFERRAL_ATTR_RATE_LIMIT_MAX,
+    windowMs: REFERRAL_ATTR_RATE_LIMIT_WINDOW_MS,
+  });
+  if (!rl.allowed) {
+    return NextResponse.json(
+      {
+        error: rl.unavailable
+          ? "Rate limiter unavailable. Please try again shortly."
+          : "Referral attribution rate limit exceeded. Try again shortly.",
+      },
+      {
+        status: rl.unavailable ? 503 : 429,
+        headers: { "Retry-After": String(rl.retryAfterSec) },
+      },
+    );
   }
 
   let rawCode: string | undefined;

@@ -44,7 +44,6 @@ interface RewardsClientProps {
 
 type CategoryFilter =
   | "all"
-  | "trader"
   | "referral"
   | "creator"
   | "competition"
@@ -91,44 +90,20 @@ export function RewardsClient({
       refetchOnWindowFocus: false,
     });
 
-  // Trader Rewards eligibility is calculated exclusively from confirmed, available Trader Rewards.
-  // Pending Trader Rewards and other categories (Referral, Creator, Competition, Campaign) never count.
-  const traderMetrics = useMemo(() => {
-    const traderActivity = overview.rewardHistory.filter(
-      (r) => (r.source as string) === "trader",
+  // Referral Rewards balances come directly from authoritative server ledger summaries.
+  // Trader Cashback is marked "Coming Soon" and payout requests stay disabled until Phase 2.
+  const referralMetrics = useMemo(() => {
+    const referralActivity = overview.rewardHistory.filter(
+      (r) => r.source === "referral",
     );
 
-    let approvedGross = 0;
-    let pending = 0;
-    let hasConfigured = false;
-
-    for (const item of traderActivity) {
-      if (item.economicsStatus !== "configured") continue;
-      hasConfigured = true;
-      const amt = Number(item.amountUsd ?? "0") || 0;
-      if (amt <= 0) continue;
-      if (item.status === "approved" || item.status === "paid") {
-        approvedGross += amt;
-      } else if (item.status === "earned" || item.status === "pending_review") {
-        pending += amt;
-      }
-    }
-
-    let reservedOrPaid = 0;
-    let totalPaid = 0;
-    for (const p of overview.payoutHistory) {
-      const amt = Number(p.amountUsd) || 0;
-      if (p.status === "requested" || p.status === "processing") {
-        reservedOrPaid += amt;
-      } else if (p.status === "paid") {
-        reservedOrPaid += amt;
-        totalPaid += amt;
-      }
-    }
-
-    const availableNum = Math.max(0, approvedGross - reservedOrPaid);
-    const totalEarnedNum = approvedGross + pending;
-    const minNum = Number(overview.summary.minimumPayoutUsd || MINIMUM_PAYOUT_USD);
+    const availableUsd = overview.summary.availableRewardsUsd;
+    const availableNum = Number(availableUsd) || 0;
+    const totalEarnedUsd = overview.summary.totalEarnedUsd;
+    const pendingUsd = overview.summary.pendingRewardsUsd;
+    const totalPaidUsd = overview.summary.totalPaidUsd;
+    const minUsd = overview.summary.minimumPayoutUsd || MINIMUM_PAYOUT_USD;
+    const minNum = Number(minUsd) || Number(MINIMUM_PAYOUT_USD);
     const isEligible =
       availableNum >= minNum && overview.summary.isEligibleForPayout;
     const progressPct = Math.min(
@@ -136,35 +111,41 @@ export function RewardsClient({
       Math.max(0, Math.round((availableNum / minNum) * 100)),
     );
     const remainingUsd = Math.max(0, minNum - availableNum).toFixed(2);
+    const hasConfigured =
+      referralActivity.some((item) => item.economicsStatus === "configured") ||
+      availableNum > 0 ||
+      Number(totalEarnedUsd) > 0;
+    const hasAwaitingEconomics =
+      overview.summary.awaitingEconomicsCount > 0 ||
+      referralActivity.some((item) => item.status === "awaiting_economics");
 
-    const status = !hasConfigured
-      ? "Not Yet Configured"
-      : isEligible
+    const status = hasConfigured
+      ? isEligible
         ? "Eligible"
-        : "In Progress";
+        : "Active"
+      : hasAwaitingEconomics
+        ? "Awaiting Economics"
+        : "No Rewards Yet";
 
     return {
-      traderActivity,
-      availableUsd: availableNum.toFixed(2),
+      referralActivity,
+      availableUsd,
       availableNum,
-      totalEarnedUsd: totalEarnedNum.toFixed(2),
-      pendingUsd: pending.toFixed(2),
-      totalPaidUsd: totalPaid.toFixed(2),
-      activityCount: traderActivity.length,
+      totalEarnedUsd,
+      pendingUsd,
+      totalPaidUsd,
+      minUsd,
+      activityCount: referralActivity.length,
       status,
       isEligible,
       progressPct,
       remainingUsd,
     };
-  }, [
-    overview.rewardHistory,
-    overview.payoutHistory,
-    overview.summary.isEligibleForPayout,
-  ]);
+  }, [overview.rewardHistory, overview.summary]);
 
   // Real per-category summaries for additional HAFNIR reward programmes (never fabricated)
   const additionalCategories = useMemo(() => {
-    const summarize = (source: "referral" | "creator" | "competition") => {
+    const summarize = (source: "creator" | "competition") => {
       const items = overview.rewardHistory.filter((r) => r.source === source);
       let balance = 0;
       let earned = 0;
@@ -186,7 +167,7 @@ export function RewardsClient({
 
       const status = hasConfigured
         ? "Active"
-        : hasAwaitingEconomics || source === "referral"
+        : hasAwaitingEconomics
           ? "Awaiting Economics"
           : "Not Yet Configured";
 
@@ -198,19 +179,18 @@ export function RewardsClient({
       };
     };
 
-    const referral = summarize("referral");
     const creator = summarize("creator");
     const competition = summarize("competition");
 
     return [
       {
-        id: "referral",
-        label: "Referral Rewards",
-        balanceUsd: referral.balanceUsd,
-        earnedUsd: referral.earnedUsd,
-        status: referral.status,
-        icon: Users,
-        active: referral.hasActivity,
+        id: "cashback",
+        label: "Trader Cashback",
+        balanceUsd: "0.00",
+        earnedUsd: "0.00",
+        status: "Coming Soon",
+        icon: Flame,
+        active: false,
       },
       {
         id: "creator",
@@ -242,15 +222,16 @@ export function RewardsClient({
     ];
   }, [overview.rewardHistory]);
 
+  const payoutsEnabled = false;
   const [showPayoutForm, setShowPayoutForm] = useState(
-    openPayoutInitially && traderMetrics.isEligible,
+    Boolean(openPayoutInitially && payoutsEnabled),
   );
   const [network, setNetwork] = useState<PayoutNetwork>("solana");
   const [destinationType, setDestinationType] =
     useState<PayoutDestinationType>("connected");
   const [externalAddress, setExternalAddress] = useState("");
   const [selectedWalletId, setSelectedWalletId] = useState<string>("");
-  const [amountInput, setAmountInput] = useState(traderMetrics.availableUsd);
+  const [amountInput, setAmountInput] = useState(referralMetrics.availableUsd);
   const [reviewStep, setReviewStep] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [successNote, setSuccessNote] = useState<string | null>(null);
@@ -259,9 +240,7 @@ export function RewardsClient({
   const filteredRewardHistory = useMemo(() => {
     if (categoryFilter === "all") return overview.rewardHistory;
     if (categoryFilter === "campaign") return [];
-    return overview.rewardHistory.filter(
-      (r) => (r.source as string) === categoryFilter,
-    );
+    return overview.rewardHistory.filter((r) => r.source === categoryFilter);
   }, [categoryFilter, overview.rewardHistory]);
 
   const matchingWallets = useMemo(() => {
@@ -284,12 +263,12 @@ export function RewardsClient({
     return validatePayoutDestinationAddress(network, effectiveDestination);
   }, [network, effectiveDestination]);
 
-  const minNum = Number(overview.summary.minimumPayoutUsd || MINIMUM_PAYOUT_USD);
+  const minNum = Number(referralMetrics.minUsd || MINIMUM_PAYOUT_USD);
   const requestedNum = Number(amountInput);
   const amountValid =
     Number.isFinite(requestedNum) &&
     requestedNum >= minNum &&
-    requestedNum <= traderMetrics.availableNum;
+    requestedNum <= referralMetrics.availableNum;
 
   const payoutMutation = useMutation({
     mutationFn: async () => {
@@ -318,7 +297,7 @@ export function RewardsClient({
       setReviewStep(false);
       setShowPayoutForm(false);
       setSuccessNote(
-        `Trader Rewards payout request ${data.payout?.referenceId ?? ""} for $${data.payout?.amountUsd ?? amountInput} recorded with 0% HAFNIR fee.`,
+        `Referral Rewards payout request ${data.payout?.referenceId ?? ""} for $${data.payout?.amountUsd ?? amountInput} recorded with 0% HAFNIR fee.`,
       );
       void queryClient.invalidateQueries({ queryKey: ["rewards-overview"] });
     },
@@ -331,15 +310,19 @@ export function RewardsClient({
 
   const handleOpenReview = () => {
     setFormError(null);
-    if (!traderMetrics.isEligible) {
+    if (!payoutsEnabled) {
+      setFormError("Payout requests are disabled until Phase 2.");
+      return;
+    }
+    if (!referralMetrics.isEligible) {
       setFormError(
-        `Minimum payout eligibility is $${MINIMUM_PAYOUT_USD} in confirmed available Trader Rewards.`,
+        `Minimum payout eligibility is $${referralMetrics.minUsd} in confirmed available Referral Rewards.`,
       );
       return;
     }
     if (!amountValid) {
       setFormError(
-        `Enter an amount between $${MINIMUM_PAYOUT_USD} and $${traderMetrics.availableUsd}.`,
+        `Enter an amount between $${referralMetrics.minUsd} and $${referralMetrics.availableUsd}.`,
       );
       return;
     }
@@ -372,15 +355,15 @@ export function RewardsClient({
           </span>
         </h2>
         <p className="max-w-2xl text-xs leading-relaxed text-[#96aab6] sm:text-sm">
-          Unified view of HAFNIR reward programmes with dedicated Trader
-          Rewards payout eligibility (${MINIMUM_PAYOUT_USD} minimum, 0% HAFNIR
-          fee) across Solana and Robinhood Chain.
+          Unified view of HAFNIR reward programmes showing authoritative
+          Referral Rewards balances. Trader Cashback is Coming Soon and payout
+          requests are disabled until Phase 2.
         </p>
       </div>
 
-      {/* Primary Centerpiece: Trader Rewards + Trader Rewards Payout Eligibility */}
+      {/* Primary Centerpiece: Referral Rewards + Payout Status */}
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Featured Trader Rewards Card */}
+        {/* Featured Referral Rewards Card */}
         <GlassPanel
           variant="emerald"
           padding="lg"
@@ -390,62 +373,61 @@ export function RewardsClient({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="emerald" dot>
-                  Trader Rewards
+                  Referral Rewards
                 </Badge>
                 <Badge
-                  variant={traderMetrics.isEligible ? "positive" : "neutral"}
+                  variant={referralMetrics.isEligible ? "positive" : "neutral"}
                 >
-                  {traderMetrics.status}
+                  {referralMetrics.status}
                 </Badge>
               </div>
               <p className="mt-4 font-mono text-[10px] uppercase tracking-[0.2em] text-[#8fa3ae]">
-                Available Trader Rewards
+                Available Referral Rewards
               </p>
               <p className="mt-1 font-mono text-4xl font-bold tracking-tight text-[#f4f8fa] tabular-nums sm:text-5xl">
-                ${traderMetrics.availableUsd}
+                ${referralMetrics.availableUsd}
               </p>
             </div>
             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-[#19e6a2]/35 bg-[#19e6a2]/14 text-[#84fbe0]">
-              <Flame className="h-5 w-5" />
+              <Users className="h-5 w-5" />
             </span>
           </div>
 
           <div className="grid grid-cols-1 gap-3 border-t border-white/[0.08] pt-4 sm:grid-cols-3">
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
               <p className="font-mono text-[10px] uppercase tracking-wider text-[#6d828e]">
-                Total Trader Earned
+                Total Referral Earned
               </p>
               <p className="mt-1 font-mono text-lg font-semibold text-[#f4f8fa] tabular-nums">
-                ${traderMetrics.totalEarnedUsd}
+                ${referralMetrics.totalEarnedUsd}
               </p>
             </div>
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
               <p className="font-mono text-[10px] uppercase tracking-wider text-[#6d828e]">
-                Pending Trader
+                Pending Referral
               </p>
               <p className="mt-1 font-mono text-lg font-semibold text-[#cfdce3] tabular-nums">
-                ${traderMetrics.pendingUsd}
+                ${referralMetrics.pendingUsd}
               </p>
             </div>
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
               <p className="font-mono text-[10px] uppercase tracking-wider text-[#6d828e]">
-                Trader Activity
+                Referral Activity
               </p>
               <p className="mt-1 font-mono text-lg font-semibold text-[#84fbe0] tabular-nums">
-                {traderMetrics.activityCount}{" "}
-                {traderMetrics.activityCount === 1 ? "event" : "events"}
+                {referralMetrics.activityCount}{" "}
+                {referralMetrics.activityCount === 1 ? "event" : "events"}
               </p>
             </div>
           </div>
 
           <p className="text-xs leading-relaxed text-[#8fa3ae]">
-            Only confirmed, available Trader Rewards count toward the $
-            {MINIMUM_PAYOUT_USD} payout minimum. Pending Trader Rewards and other
-            reward categories do not contribute to Trader payout eligibility.
+            Balances reflect confirmed Referral Rewards from HAFNIR&apos;s server
+            ledger. Trader Cashback is Coming Soon.
           </p>
         </GlassPanel>
 
-        {/* Trader Rewards Payout Eligibility Card */}
+        {/* Payout Eligibility Card (Disabled until Phase 2) */}
         <GlassPanel
           padding="lg"
           className="flex flex-col justify-between gap-4 border border-white/[0.1] lg:col-span-5"
@@ -453,32 +435,26 @@ export function RewardsClient({
           <div className="space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#84fbe0]">
-                TRADER PAYOUT ELIGIBILITY
+                PAYOUT STATUS
               </span>
-              {traderMetrics.isEligible ? (
-                <Badge variant="positive" dot>
-                  Eligible
-                </Badge>
-              ) : (
-                <Badge variant="warning" dot>
-                  In Progress
-                </Badge>
-              )}
+              <Badge variant="neutral" dot>
+                Disabled until Phase 2
+              </Badge>
             </div>
 
             <div className="flex items-baseline justify-between gap-2">
               <div>
                 <p className="text-xs text-[#8fa3ae]">
-                  Confirmed Available Trader Rewards
+                  Available Referral Rewards
                 </p>
                 <p className="mt-0.5 font-mono text-3xl font-bold text-[#f4f8fa] tabular-nums">
-                  ${traderMetrics.availableUsd}
+                  ${referralMetrics.availableUsd}
                 </p>
               </div>
               <div className="text-right">
                 <p className="text-xs text-[#8fa3ae]">Minimum Payout</p>
                 <p className="mt-0.5 font-mono text-sm font-semibold text-[#84fbe0] tabular-nums">
-                  ${MINIMUM_PAYOUT_USD}
+                  ${referralMetrics.minUsd}
                 </p>
               </div>
             </div>
@@ -488,21 +464,21 @@ export function RewardsClient({
               <div className="h-2.5 w-full overflow-hidden rounded-full border border-white/[0.08] bg-[#04070a]">
                 <div
                   className={`h-full rounded-full transition-all duration-300 ${
-                    traderMetrics.isEligible
+                    referralMetrics.isEligible
                       ? "bg-gradient-to-r from-[#19e6a2] to-[#84fbe0]"
                       : "bg-[#19e6a2]/75"
                   }`}
-                  style={{ width: `${traderMetrics.progressPct}%` }}
+                  style={{ width: `${referralMetrics.progressPct}%` }}
                   role="progressbar"
-                  aria-valuenow={traderMetrics.progressPct}
+                  aria-valuenow={referralMetrics.progressPct}
                   aria-valuemin={0}
                   aria-valuemax={100}
-                  aria-label="Trader Rewards payout eligibility progress"
+                  aria-label="Referral Rewards payout eligibility progress"
                 />
               </div>
               <div className="flex items-center justify-between font-mono text-[11px]">
                 <span className="text-[#96aab6]">
-                  {traderMetrics.progressPct}% of ${MINIMUM_PAYOUT_USD}
+                  {referralMetrics.progressPct}% of ${referralMetrics.minUsd}
                 </span>
                 <span className="text-[#84fbe0]">
                   HAFNIR Payout Fee: {overview.summary.platformFeePct}%
@@ -510,27 +486,14 @@ export function RewardsClient({
               </div>
             </div>
 
-            {traderMetrics.isEligible ? (
-              <div className="flex items-start gap-2 rounded-xl border border-[#19e6a2]/30 bg-[#19e6a2]/10 p-3 text-xs text-[#84fbe0]">
-                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#19e6a2]" />
-                <span>
-                  Your Trader Rewards balance meets the ${MINIMUM_PAYOUT_USD}{" "}
-                  minimum. Request full or partial payouts with 0% HAFNIR
-                  platform fee.
-                </span>
-              </div>
-            ) : (
-              <div className="flex items-start gap-2 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 text-xs text-[#96aab6]">
-                <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#f0b44c]" />
-                <span>
-                  <strong className="text-[#f4f8fa]">
-                    ${traderMetrics.remainingUsd}
-                  </strong>{" "}
-                  more in confirmed Trader Rewards required to qualify. Pending
-                  Trader Rewards (${traderMetrics.pendingUsd}) do not count.
-                </span>
-              </div>
-            )}
+            <div className="flex items-start gap-2 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 text-xs text-[#96aab6]">
+              <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#f0b44c]" />
+              <span>
+                Payout requests are disabled until Phase 2 settlement
+                activation. Your confirmed Referral Rewards balance continues to
+                track accurately.
+              </span>
+            </div>
           </div>
 
           <div className="space-y-3 border-t border-white/[0.07] pt-3">
@@ -539,23 +502,23 @@ export function RewardsClient({
               variant="primary"
               size="lg"
               className="w-full"
-              disabled={!traderMetrics.isEligible}
+              disabled
               leftIcon={<ArrowUpRight className="h-4 w-4" />}
               onClick={() => {
                 setSuccessNote(null);
                 setFormError(null);
                 setReviewStep(false);
-                setAmountInput(traderMetrics.availableUsd);
-                setShowPayoutForm((v) => !v);
+                setAmountInput(referralMetrics.availableUsd);
+                setShowPayoutForm(false);
               }}
             >
-              Request Payout
+              Payouts Coming in Phase 2
             </Button>
 
             <div className="flex items-center justify-between font-mono text-[11px] text-[#6d828e]">
               <span>Total Paid</span>
               <span className="font-semibold text-[#19e6a2] tabular-nums">
-                ${traderMetrics.totalPaidUsd}
+                ${referralMetrics.totalPaidUsd}
               </span>
             </div>
           </div>
@@ -629,7 +592,7 @@ export function RewardsClient({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] pb-3">
             <div>
               <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#84fbe0]">
-                TRADER REWARDS PAYOUT REQUEST
+                REFERRAL REWARDS PAYOUT REQUEST
               </p>
               <h3 className="mt-1 text-base font-semibold text-[#f4f8fa]">
                 {reviewStep
@@ -786,10 +749,10 @@ export function RewardsClient({
                     </span>
                     <button
                       type="button"
-                      onClick={() => setAmountInput(traderMetrics.availableUsd)}
+                      onClick={() => setAmountInput(referralMetrics.availableUsd)}
                       className="font-mono text-[11px] text-[#84fbe0] hover:underline cursor-pointer"
                     >
-                      Max: ${traderMetrics.availableUsd}
+                      Max: ${referralMetrics.availableUsd}
                     </button>
                   </div>
                   <Input
@@ -800,8 +763,8 @@ export function RewardsClient({
                     aria-label="Payout amount USD"
                   />
                   <p className="mt-1.5 text-[11px] text-[#8fa3ae]">
-                    Partial payouts allowed. Minimum ${MINIMUM_PAYOUT_USD} in
-                    confirmed available Trader Rewards.
+                    Partial payouts allowed. Minimum ${referralMetrics.minUsd} in
+                    confirmed available Referral Rewards.
                   </p>
                 </div>
 
@@ -885,7 +848,7 @@ export function RewardsClient({
 
               <p className="text-xs text-[#96aab6]">
                 Blockchain network gas fees are separate from HAFNIR platform
-                fees and are not silently deducted from your Trader Rewards.
+                fees and are not silently deducted from your Referral Rewards.
               </p>
 
               <div className="flex flex-wrap justify-end gap-2">
@@ -931,7 +894,7 @@ export function RewardsClient({
           <EmptyState
             icon={<Gift className="h-5 w-5" />}
             title="No Payout Requests Yet"
-            description={`Once your confirmed Trader Rewards reach $${MINIMUM_PAYOUT_USD}, you can request a full or partial payout here with 0% HAFNIR platform fee.`}
+            description={`Once payouts are enabled in Phase 2 and your confirmed Referral Rewards reach $${referralMetrics.minUsd}, you can request a full or partial payout here with 0% HAFNIR platform fee.`}
           />
         ) : (
           <div className="space-y-2.5">
@@ -951,7 +914,7 @@ export function RewardsClient({
                       <Badge variant="neutral">
                         {p.network === "solana" ? "Solana" : "Robinhood Chain"}
                       </Badge>
-                      <Badge variant="emerald">Trader Rewards</Badge>
+                      <Badge variant="emerald">Referral Rewards</Badge>
                     </div>
                     <p className="truncate font-mono text-[11px] text-[#8fa3ae]">
                       To {shortenAddress(p.destinationAddress)} ·{" "}
@@ -1011,7 +974,6 @@ export function RewardsClient({
             {(
               [
                 { id: "all", label: "All" },
-                { id: "trader", label: "Trader" },
                 { id: "referral", label: "Referral" },
                 { id: "creator", label: "Creator" },
                 { id: "competition", label: "Competition" },

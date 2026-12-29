@@ -2984,14 +2984,22 @@ export async function confirmAndReconcileSolanaTrade(
                 feeRecipient: trade.feeRecipient,
                 expectedFeeAmount: BigInt(trade.hafnirFeeAmount),
               })
-            : reconcileSolanaFeeAccountFlow({
-                onChainTx,
-                accountKeys: identity.accountKeys,
-                feeAccount: trade.feeAccount,
-                feeRecipient: trade.feeRecipient,
-                feeMint: recoveredFeeMint,
-                expectedFeeAmount: BigInt(trade.hafnirFeeAmount),
-              });
+            : isMeteoraDammV2Recovery
+              ? reconcileMeteoraDammV2PoolFeeFlow({
+                  onChainTx,
+                  accountKeys: identity.accountKeys,
+                  userWallet: trade.userWallet,
+                  tokenMint: trade.tokenMint,
+                  direction: trade.direction as "buy" | "sell",
+                })
+              : reconcileSolanaFeeAccountFlow({
+                  onChainTx,
+                  accountKeys: identity.accountKeys,
+                  feeAccount: trade.feeAccount,
+                  feeRecipient: trade.feeRecipient,
+                  feeMint: recoveredFeeMint,
+                  expectedFeeAmount: BigInt(trade.hafnirFeeAmount),
+                });
         if (!recoveryFlow.reconciled) {
           return {
             ok: false,
@@ -3049,7 +3057,9 @@ export async function confirmAndReconcileSolanaTrade(
                 ? "pumpfun"
                 : trade.venue === "meteora_dbc"
                   ? "meteora_dbc"
-                  : "jupiter",
+                  : trade.venue === "meteora_damm_v2"
+                    ? "meteora_damm_v2"
+                    : "jupiter",
             solanaExecutionId: trade.id,
             evmExecutionId: null,
             txReference: trade.txSignature,
@@ -3058,7 +3068,9 @@ export async function confirmAndReconcileSolanaTrade(
                 ? "PumpFunPlatformFee"
                 : trade.venue === "meteora_dbc"
                   ? "MeteoraDbcPlatformFee"
-                  : "JupiterPlatformFee",
+                  : trade.venue === "meteora_damm_v2"
+                    ? "MeteoraDammV2PoolFee"
+                    : "JupiterPlatformFee",
             eventLogIndex: null,
             tokenAddress: trade.tokenMint,
             direction: trade.direction as "buy" | "sell",
@@ -3551,7 +3563,13 @@ export async function confirmAndReconcileSolanaTrade(
         network: "solana",
         chainId: null,
         productCategory: isPumpFun || isMeteoraDbc ? "trench" : "spot",
-        venue: isPumpFun ? "pumpfun" : isMeteoraDbc ? "meteora_dbc" : "jupiter",
+        venue: isPumpFun
+          ? "pumpfun"
+          : isMeteoraDbc
+            ? "meteora_dbc"
+            : isMeteoraDammV2
+              ? "meteora_damm_v2"
+              : "jupiter",
         solanaExecutionId: trade.id,
         evmExecutionId: null,
         txReference: input.txSignature,
@@ -3559,7 +3577,9 @@ export async function confirmAndReconcileSolanaTrade(
           ? "PumpFunPlatformFee"
           : isMeteoraDbc
             ? "MeteoraDbcPartnerFeeAccrual"
-            : "JupiterPlatformFee",
+            : isMeteoraDammV2
+              ? "MeteoraDammV2PoolFee"
+              : "JupiterPlatformFee",
         eventLogIndex: null,
         tokenAddress: trade.tokenMint,
         direction: trade.direction as "buy" | "sell",

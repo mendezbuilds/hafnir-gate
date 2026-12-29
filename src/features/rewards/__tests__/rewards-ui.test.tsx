@@ -1,5 +1,5 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
-import { fireEvent, render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen } from "@testing-library/react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { PayoutCertificateView } from "@/features/rewards/components/PayoutCertificateView";
 import { RewardsClient } from "@/features/rewards/components/RewardsClient";
@@ -11,15 +11,15 @@ import type {
 const VALID_SOLANA = "So11111111111111111111111111111111111111112";
 const VALID_EVM = "0x1111111111111111111111111111111111111111";
 
-function traderEntry(
+function referralEntry(
   id: string,
   amountUsd: string,
   status: "approved" | "pending_review",
 ): RewardHistoryEntry {
   return {
     id,
-    source: "trader" as RewardHistoryEntry["source"],
-    sourceLabel: "Trader Volume Reward",
+    source: "referral",
+    sourceLabel: "Referral Qualification Reward",
     status,
     economicsStatus: "configured",
     assetSymbol: "USDC",
@@ -34,6 +34,7 @@ function makeOverview(options?: {
   rewardHistory?: RewardHistoryEntry[];
   payoutHistory?: RewardsOverviewResponse["payoutHistory"];
   isEligibleForPayout?: boolean;
+  summary?: Partial<RewardsOverviewResponse["summary"]>;
 }): RewardsOverviewResponse {
   return {
     summary: {
@@ -42,10 +43,11 @@ function makeOverview(options?: {
       pendingRewardsUsd: "40.00",
       reservedRewardsUsd: "0.00",
       totalPaidUsd: "25.00",
-      minimumPayoutUsd: "25.00",
+      minimumPayoutUsd: "5.00",
       platformFeePct: 0,
       isEligibleForPayout: options?.isEligibleForPayout ?? true,
       awaitingEconomicsCount: 0,
+      ...options?.summary,
     },
     settlementStatus: {
       operational: false,
@@ -69,8 +71,8 @@ function makeOverview(options?: {
       },
     ],
     rewardHistory: options?.rewardHistory ?? [
-      traderEntry("tr_1", "115.00", "approved"),
-      traderEntry("tr_2", "40.00", "pending_review"),
+      referralEntry("ref_1", "115.00", "approved"),
+      referralEntry("ref_2", "40.00", "pending_review"),
     ],
     payoutHistory: options?.payoutHistory ?? [
       {
@@ -115,12 +117,12 @@ function makeOverview(options?: {
   };
 }
 
-describe("Unified Rewards Dashboard with Trader-Only Payout Eligibility", () => {
+describe("Unified Rewards Dashboard (Phase 1 Referral Balances & Disabled Payouts)", () => {
   beforeEach(() => {
     vi.restoreAllMocks();
   });
 
-  it("renders all 5 categories, excludes pending and other categories from $25 Trader eligibility, and disables Request Payout below $25", () => {
+  it("renders authoritative Referral Rewards balances, marks Trader Cashback Coming Soon, and keeps payouts disabled", () => {
     const qc = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -130,74 +132,60 @@ describe("Unified Rewards Dashboard with Trader-Only Payout Eligibility", () => 
           initialOverview={makeOverview({
             isEligibleForPayout: true,
             payoutHistory: [],
+            summary: {
+              totalEarnedUsd: "200.00",
+              availableRewardsUsd: "150.00",
+              pendingRewardsUsd: "50.00",
+              minimumPayoutUsd: "5.00",
+            },
             rewardHistory: [
-              traderEntry("tr_app", "15.00", "approved"),
-              traderEntry("tr_pend", "120.00", "pending_review"),
-              {
-                id: "ref_1",
-                source: "referral",
-                sourceLabel: "Referral Qualification Reward",
-                status: "approved",
-                economicsStatus: "configured",
-                assetSymbol: "USDC",
-                amountUsd: "200.00",
-                qualifyingVolumeUsd: "20000.00",
-                earnedAt: "2026-12-10T08:00:00.000Z",
-                approvedAt: "2026-12-10T08:30:00.000Z",
-              },
+              referralEntry("ref_1", "150.00", "approved"),
+              referralEntry("ref_2", "50.00", "pending_review"),
             ],
           })}
         />
       </QueryClientProvider>,
     );
 
-    // All 5 categories render, with Trader Rewards visually featured
-    expect(screen.getByText("Available Trader Rewards")).toBeInTheDocument();
-    expect(screen.getByText("Referral Rewards")).toBeInTheDocument();
+    expect(
+      screen.getAllByText("Available Referral Rewards").length,
+    ).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("Trader Cashback")).toBeInTheDocument();
+    expect(screen.getByText("Coming Soon")).toBeInTheDocument();
     expect(screen.getByText("Creator Rewards")).toBeInTheDocument();
     expect(screen.getByText("Competition Rewards")).toBeInTheDocument();
     expect(screen.getByText("Special / Campaign Rewards")).toBeInTheDocument();
-    expect(screen.getAllByText("Not Yet Configured").length).toBeGreaterThanOrEqual(3);
 
-    // Only confirmed Trader Rewards ($15.00) count toward $25 minimum; Referral ($200) and Pending ($120) do not
-    expect(screen.getAllByText("$15.00").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("$120.00").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getByText("60% of $25.00")).toBeInTheDocument();
-    expect(screen.getByText("$10.00")).toBeInTheDocument();
+    expect(screen.getAllByText("$150.00").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getAllByText("$50.00").length).toBeGreaterThanOrEqual(1);
+    expect(screen.getByText("100% of $5.00")).toBeInTheDocument();
     expect(
       screen.getByRole("progressbar", {
-        name: "Trader Rewards payout eligibility progress",
+        name: "Referral Rewards payout eligibility progress",
       }),
-    ).toHaveAttribute("aria-valuenow", "60");
+    ).toHaveAttribute("aria-valuenow", "100");
 
-    // Request Payout is visible inside eligibility card and disabled below $25
-    const requestBtn = screen.getByRole("button", { name: "Request Payout" });
-    expect(requestBtn).toBeVisible();
-    expect(requestBtn).toBeDisabled();
+    // Payout button remains disabled until Phase 2
+    const payoutBtn = screen.getByRole("button", {
+      name: "Payouts Coming in Phase 2",
+    });
+    expect(payoutBtn).toBeVisible();
+    expect(payoutBtn).toBeDisabled();
 
-    // Category filters in Reward Activity work
+    // Category filters exclude nonexistent "Trader" tab and keep valid tabs working
+    expect(
+      screen.queryByRole("tab", { name: "Trader" }),
+    ).not.toBeInTheDocument();
     fireEvent.click(screen.getByRole("tab", { name: "Referral" }));
     expect(
-      screen.getByText("Referral Qualification Reward"),
-    ).toBeInTheDocument();
-    expect(
-      screen.queryByText("Trader Volume Reward"),
-    ).not.toBeInTheDocument();
+      screen.getAllByText("Referral Qualification Reward"),
+    ).toHaveLength(2);
 
     fireEvent.click(screen.getByRole("tab", { name: "Campaign" }));
     expect(screen.getByText("No Campaign Rewards Yet")).toBeInTheDocument();
   });
 
-  it("enables Request Payout at >= $25 Trader Rewards, preserves partial payout flow with 0% fee, and shows Certificate link only for paid payouts", async () => {
-    const fetchSpy = vi.spyOn(globalThis, "fetch").mockResolvedValueOnce(
-      new Response(
-        JSON.stringify({
-          payout: { referenceId: "HAF-PAY-20261210-NEW003", amountUsd: "25.00" },
-        }),
-        { status: 201 },
-      ),
-    );
-
+  it("shows Certificate link only for paid payouts and never enables payout submission in Phase 1", () => {
     const qc = new QueryClient({
       defaultOptions: { queries: { retry: false } },
     });
@@ -207,9 +195,8 @@ describe("Unified Rewards Dashboard with Trader-Only Payout Eligibility", () => 
       </QueryClientProvider>,
     );
 
-    // 115 approved - (25 paid + 30 requested) = $60.00 available Trader Rewards
     expect(screen.getAllByText("$60.00").length).toBeGreaterThanOrEqual(1);
-    expect(screen.getAllByText("Trader Volume Reward")).toHaveLength(2);
+    expect(screen.getAllByText("Referral Qualification Reward")).toHaveLength(2);
 
     // Certificate link appears only for the paid payout, not requested
     const certLinks = screen.getAllByRole("link", { name: /Certificate/i });
@@ -219,27 +206,9 @@ describe("Unified Rewards Dashboard with Trader-Only Payout Eligibility", () => 
       "/rewards/certificates/HAF-PAY-20261210-PAID01",
     );
 
-    const requestBtn = screen.getByRole("button", { name: "Request Payout" });
-    expect(requestBtn).toBeEnabled();
-    fireEvent.click(requestBtn);
-
-    // Partial payout of $25.00 out of $60.00
-    fireEvent.change(screen.getByLabelText("Payout amount USD"), {
-      target: { value: "25.00" },
-    });
-    fireEvent.click(screen.getByRole("button", { name: "Review Payout" }));
-
-    expect(screen.getByText("$0.00 — You receive 100%")).toBeInTheDocument();
-    fireEvent.click(
-      screen.getByRole("button", { name: "Confirm Payout Request" }),
-    );
-
-    await waitFor(() => {
-      expect(fetchSpy).toHaveBeenCalledWith(
-        "/api/rewards/payouts",
-        expect.objectContaining({ method: "POST" }),
-      );
-    });
+    expect(
+      screen.getByRole("button", { name: "Payouts Coming in Phase 2" }),
+    ).toBeDisabled();
   });
 
   it("renders official HAFNIR payout certificate details", () => {

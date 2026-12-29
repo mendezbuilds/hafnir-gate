@@ -138,7 +138,7 @@ export const prepareLaunchSchema = z.object({
     )
     .optional()
     .default(""),
-  slippageBps: z.number().int().min(10).max(5000).optional(),
+  slippageBps: z.number().int().min(1).max(500).optional(),
   idempotencyKey: z.string().trim().min(8).max(128).optional(),
   forceRefresh: z.boolean().optional(),
 }).superRefine((data, ctx) => {

@@ -6,17 +6,11 @@ import {
   prepareSolanaTrade,
   prepareTradeRequestSchema,
 } from "@/lib/services/trading";
+import { sanitizeTradeApiError } from "@/lib/services/trading/error-sanitizer";
 import {
   evmPrepareTradeRequestSchema,
   prepareRobinhoodTrade,
 } from "@/lib/services/trading-evm";
-
-function sanitizePrepareError(message: string, fallback: string): string {
-  if (/https?:\/\/|econnrefused|etimedout|fetch failed/i.test(message)) {
-    return fallback;
-  }
-  return message;
-}
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession();
@@ -67,7 +61,7 @@ export async function POST(request: NextRequest) {
       const status = result.error.startsWith("Forbidden") ? 403 : 400;
       return NextResponse.json(
         {
-          error: sanitizePrepareError(
+          error: sanitizeTradeApiError(
             result.error,
             "Unable to prepare Robinhood Chain trade.",
           ),
@@ -100,7 +94,15 @@ export async function POST(request: NextRequest) {
   const result = await prepareSolanaTrade(session.user.id, parsed.data);
   if (!result.ok) {
     const status = result.error.startsWith("Forbidden") ? 403 : 400;
-    return NextResponse.json({ error: result.error }, { status });
+    return NextResponse.json(
+      {
+        error: sanitizeTradeApiError(
+          result.error,
+          "Unable to prepare Solana trade.",
+        ),
+      },
+      { status },
+    );
   }
 
   return NextResponse.json(result.data, { status: 201 });

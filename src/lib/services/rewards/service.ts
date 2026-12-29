@@ -57,8 +57,12 @@ function generateCertificateVerificationCode(params: {
   payoutRequestId: string;
   txSignature: string;
 }): string {
-  const secret =
-    process.env.BETTER_AUTH_SECRET?.trim() || "hafnir-certificate-verifier";
+  const secret = process.env.BETTER_AUTH_SECRET?.trim();
+  if (!secret) {
+    throw new Error(
+      "BETTER_AUTH_SECRET is not configured. Cannot generate payout certificate verification code.",
+    );
+  }
   const digest = createHmac("sha256", secret)
     .update(
       `${params.referenceId}:${params.payoutRequestId}:${params.txSignature}`,

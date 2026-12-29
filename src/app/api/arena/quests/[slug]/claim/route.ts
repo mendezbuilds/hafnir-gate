@@ -1,5 +1,5 @@
 import { NextResponse } from "next/server";
-import { and, eq } from "drizzle-orm";
+import { and, eq, notInArray } from "drizzle-orm";
 import { requireNotSuspended } from "@/lib/auth/authorization";
 import { getServerSession } from "@/lib/auth/session";
 import { getDb } from "@/lib/db";
@@ -43,39 +43,61 @@ export async function POST(
     );
   }
 
-  const completion = await db.query.arenaQuestCompletion?.findFirst?.({
-    where: and(
-      eq(arenaQuestCompletion.userId, session.user.id),
-      eq(arenaQuestCompletion.questId, quest.id),
-    ),
-  });
-
-  if (!completion || !completion.completed) {
-    return NextResponse.json(
-      { error: "Quest requirements not yet completed" },
-      { status: 400 },
-    );
-  }
-
-  if (completion.claimStatus === "paid" || completion.claimStatus === "requested") {
-    return NextResponse.json(
-      { error: `Reward already ${completion.claimStatus}` },
-      { status: 409 },
-    );
-  }
-
-  await db
+  const claimed = await db
     .update(arenaQuestCompletion)
     .set({
       claimStatus: "requested",
       claimedAt: new Date(),
     })
-    .where(eq(arenaQuestCompletion.id, completion.id));
+    .where(
+      and(
+        eq(arenaQuestCompletion.userId, session.user.id),
+        eq(arenaQuestCompletion.questId, quest.id),
+        eq(arenaQuestCompletion.completed, true),
+        notInArray(arenaQuestCompletion.claimStatus, ["requested", "paid"]),
+      ),
+    )
+    .returning({
+      id: arenaQuestCompletion.id,
+      claimStatus: arenaQuestCompletion.claimStatus,
+      usdcRewardUsd: arenaQuestCompletion.usdcRewardUsd,
+    });
+
+  if (claimed.length === 0) {
+    const completion = await db.query.arenaQuestCompletion?.findFirst?.({
+      where: and(
+        eq(arenaQuestCompletion.userId, session.user.id),
+        eq(arenaQuestCompletion.questId, quest.id),
+      ),
+    });
+
+    if (!completion || !completion.completed) {
+      return NextResponse.json(
+        { error: "Quest requirements not yet completed" },
+        { status: 400 },
+      );
+    }
+
+    if (
+      completion.claimStatus === "paid" ||
+      completion.claimStatus === "requested"
+    ) {
+      return NextResponse.json(
+        { error: `Reward already ${completion.claimStatus}` },
+        { status: 409 },
+      );
+    }
+
+    return NextResponse.json(
+      { error: "Unable to claim quest reward" },
+      { status: 409 },
+    );
+  }
 
   return NextResponse.json({
     ok: true,
     questSlug: slug,
-    claimStatus: "requested",
-    usdcRewardUsd: completion.usdcRewardUsd,
+    claimStatus: claimed[0].claimStatus,
+    usdcRewardUsd: claimed[0].usdcRewardUsd,
   });
 }

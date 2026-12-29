@@ -287,6 +287,7 @@ describe("Phase 1A — Strict Development-Network Isolation", () => {
         accrueReferralForConfirmedTrade(
           {
             referredUserId: "usr_1",
+            executionKey: `solana:exec_${net || "empty"}`,
             network: net,
             tradeUsdScaled: BigInt(1000) * BigInt(100_000_000),
             confirmedAt: new Date(),

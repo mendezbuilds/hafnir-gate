@@ -357,9 +357,11 @@ function makeSignedRequest(
   if (authMode === "bearer") {
     headers.authorization = `Bearer ${WEBHOOK_SECRET}`;
   } else if (authMode === "hmac") {
+    const timestamp = String(Math.floor(Date.now() / 1000));
+    headers["x-hafnir-timestamp"] = timestamp;
     headers["x-helius-signature"] = crypto
       .createHmac("sha256", WEBHOOK_SECRET)
-      .update(rawBody)
+      .update(`${timestamp}.${rawBody}`)
       .digest("hex");
   }
   return new NextRequest("http://localhost:3006/api/markets/ingest/webhook", {

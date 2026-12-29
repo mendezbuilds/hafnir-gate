@@ -1512,7 +1512,8 @@ export const normalizedWebhookEventSchema = z.object({
 export type NormalizedWebhookEvent = z.infer<typeof normalizedWebhookEventSchema>;
 
 /**
- * Verifies webhook HMAC-SHA256 signature (or Bearer authHeader for Helius) and optional timestamp window.
+ * Verifies webhook HMAC-SHA256 signature (requiring timestamp bound into the signed payload)
+ * or Bearer authHeader for Helius.
  */
 export function verifyWebhookAuthentication(params: {
   rawBody: string;
@@ -1529,19 +1530,31 @@ export function verifyWebhookAuthentication(params: {
     };
   }
 
-  if (params.timestampHeader) {
-    const ts = Number(params.timestampHeader);
+  const trimmedTimestamp = params.timestampHeader?.trim() ?? "";
+  if (trimmedTimestamp) {
+    if (!/^\d+$/.test(trimmedTimestamp)) {
+      return { ok: false, reason: "Invalid webhook timestamp header." };
+    }
+    const ts = Number(trimmedTimestamp);
     const nowSec = Math.floor(Date.now() / 1000);
-    if (!Number.isFinite(ts) || Math.abs(nowSec - ts) > 300) {
+    if (!Number.isSafeInteger(ts) || Math.abs(nowSec - ts) > 300) {
       return { ok: false, reason: "Webhook timestamp outside 5m replay window." };
     }
   }
 
   if (params.signatureHeader) {
+    if (!trimmedTimestamp) {
+      return {
+        ok: false,
+        reason: "Missing required x-hafnir-timestamp header for HMAC verification.",
+      };
+    }
+
     const provided = params.signatureHeader.trim().replace(/^sha256=/i, "");
+    const signedPayload = `${trimmedTimestamp}.${params.rawBody}`;
     const expected = crypto
       .createHmac("sha256", secret)
-      .update(params.rawBody)
+      .update(signedPayload)
       .digest("hex");
 
     const a = Buffer.from(provided, "utf8");

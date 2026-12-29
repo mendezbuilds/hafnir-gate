@@ -11,11 +11,13 @@ import { EcosystemSelector } from "@/features/markets/components/EcosystemSelect
 import { OhlcCandlestickChart } from "@/features/markets/components/OhlcCandlestickChart";
 import { useGlobalNetwork } from "@/features/network/NetworkContext";
 import { requestEvmChainSwitch } from "@/features/wallet/lib/switch-evm-chain";
-import type {
-  DexPool,
-  EcosystemId,
-  MarketInstrument,
-  SpotAsset,
+import {
+  getCapabilityUnavailableReason,
+  supportsCapability,
+  type DexPool,
+  type EcosystemId,
+  type MarketInstrument,
+  type SpotAsset,
 } from "@/lib/market-engine";
 import { ROBINHOOD_CHAIN_ID } from "@/lib/market-engine/providers/robinhood-rpc";
 import type { SolanaTokenTerminalData } from "@/lib/services/token-terminal";
@@ -113,8 +115,6 @@ export function MultiChainTradeTerminal({
   const {
     activeNetwork: globalEcosystem,
     setActiveNetwork,
-    supports,
-    unavailableReason,
     isSaving,
   } = useGlobalNetwork(initialEcosystem);
 
@@ -149,7 +149,7 @@ export function MultiChainTradeTerminal({
   const { isConnected: evmConnected, chainId: evmChainId } = useAccount();
   const { switchChainAsync } = useSwitchChain();
 
-  const swapSupported = supports("token_discovery");
+  const swapSupported = supportsCapability(ecosystem, "token_discovery");
   const { data, isLoading } = useQuery<DiscoverResponse>({
     queryKey: ["trade-markets", ecosystem],
     queryFn: async () => {
@@ -759,7 +759,7 @@ export function MultiChainTradeTerminal({
       {!swapSupported ? (
         <NetworkUnavailableNotice
           title="Token Swap Unavailable on Hyperliquid"
-          reason={unavailableReason("token_discovery")}
+          reason={getCapabilityUnavailableReason(ecosystem, "token_discovery")}
           suggestedNetwork="solana"
           suggestedLabel="Switch to Solana"
         />

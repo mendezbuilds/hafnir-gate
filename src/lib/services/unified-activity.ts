@@ -695,6 +695,7 @@ export async function processConfirmedTradeEffects(
     await accrueReferralForConfirmedTrade(
       {
         referredUserId: locked.userId,
+        executionKey: locked.executionKey,
         network: locked.network,
         tradeUsdScaled: canonicalTradeUsdScaled,
         confirmedAt: locked.confirmedAt,
