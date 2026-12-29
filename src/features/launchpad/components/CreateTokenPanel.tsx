@@ -31,6 +31,7 @@ import { useGlobalNetwork } from "@/features/network/NetworkContext";
 import { useWalletModal } from "@/features/wallet/components/WalletProviders";
 import { getSolanaBrowserRpcUrl } from "@/features/wallet/lib/solana-rpc";
 import { getExplorerTxUrl } from "@/lib/explorer";
+import { requireBrowserRpcUrl } from "@/lib/networks/browser-rpc";
 import {
   PLATFORM_GRADUATION_TARGETS,
   type LaunchMechanism,
@@ -544,7 +545,7 @@ export function CreateTokenPanel({
         }
 
         const rhClient = createPublicClient({
-          transport: http("https://rpc.mainnet.chain.robinhood.com", {
+          transport: http(requireBrowserRpcUrl("robinhood"), {
             timeout: 15_000,
           }),
         });

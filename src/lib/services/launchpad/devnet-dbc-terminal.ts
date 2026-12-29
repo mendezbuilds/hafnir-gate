@@ -9,6 +9,7 @@ import {
 } from "@solana/web3.js";
 import { and, desc, eq, inArray } from "drizzle-orm";
 import { getDb } from "@/lib/db";
+import { requireServerRpcUrl } from "@/lib/networks/rpc";
 import { nativeTokenLaunch } from "@/lib/db/schema";
 import { getMarketDataSnapshot } from "@/lib/services/market-data";
 import { fetchMeteoraDammV2PoolContext } from "@/lib/services/trading/meteora-damm-v2-execution";
@@ -26,10 +27,7 @@ const Q64 = 2 ** 64;
 const DEVNET_SNAPSHOT_TTL_MS = 10_000;
 
 export function getSolanaDevnetRpcUrl(): string {
-  return (
-    process.env.SOLANA_DEVNET_RPC_URL?.trim() ||
-    "https://api.devnet.solana.com"
-  );
+  return requireServerRpcUrl("solana-devnet");
 }
 
 export function getSolanaDevnetConnection(): Connection {

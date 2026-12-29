@@ -555,7 +555,7 @@ export function TokenInspectorTerminal({
                     </span>
                     {t.txHash ? (
                       <a
-                        href={getSolscanTxUrl(t.txHash)}
+                        href={getSolscanTxUrl(t.txHash, "solana")}
                         target="_blank"
                         rel="noreferrer"
                         aria-label="View trade on Solscan"

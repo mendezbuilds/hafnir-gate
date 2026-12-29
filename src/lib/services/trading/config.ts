@@ -1,4 +1,5 @@
 import { Connection, PublicKey } from "@solana/web3.js";
+import { requireServerRpcUrl } from "@/lib/networks/rpc";
 import {
   findAssociatedTokenAddress,
   SPL_TOKEN_PROGRAM_ID,
@@ -33,15 +34,7 @@ export function isSolanaTradingEnabled(
 export function getSolanaTradingRpcUrl(
   network: SolanaTradingNetwork = "solana",
 ): string {
-  if (network === "solana-devnet") {
-    return (
-      process.env.SOLANA_DEVNET_RPC_URL?.trim() ||
-      "https://api.devnet.solana.com"
-    );
-  }
-  return (
-    process.env.SOLANA_RPC_URL?.trim() || "https://api.mainnet-beta.solana.com"
-  );
+  return requireServerRpcUrl(network);
 }
 
 export function getJupiterSwapBaseUrl(): {

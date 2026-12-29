@@ -1141,7 +1141,7 @@ export function JupiterSwapPanel({
           </div>
           <p className="text-[11px] text-amber-100/90">{pendingTrade.message}</p>
           <a
-            href={getSolscanTxUrl(pendingTrade.txSignature)}
+            href={getSolscanTxUrl(pendingTrade.txSignature, "solana")}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1 font-mono text-[11px] underline"
@@ -1184,7 +1184,7 @@ export function JupiterSwapPanel({
             </span>
           </div>
           <a
-            href={getSolscanTxUrl(confirmedTrade.txSignature)}
+            href={getSolscanTxUrl(confirmedTrade.txSignature, "solana")}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1 font-mono text-[11px] underline"

@@ -56,7 +56,7 @@ export const robinhoodChain = defineChain({
   blockExplorers: {
     default: {
       name: "Robinhood Blockscout",
-      url: "https://robinhoodchain.blockscout.com",
+      url: NETWORK_REGISTRY.robinhood.explorerBaseUrl!,
     },
   },
 });

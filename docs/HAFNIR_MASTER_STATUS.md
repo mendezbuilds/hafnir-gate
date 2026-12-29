@@ -48,6 +48,51 @@
 
 ---
 
+## Phase 1B-A — Network Configuration and Routing Foundation (`PASS` — Approved & Committed)
+
+> **Scope:** Addresses **1B-01** (portfolio fallback & scoping), **1B-02** (centralized RPC/explorer resolution), **1B-04** (fail-closed Solana explorer resolution), and **1B-08** (explicit execution-table `network` predicates in `trader-overview.ts` + non-secret `/api/markets/health` config diagnostics) **only**. **Phase 1B as a whole is NOT complete** (`1B-03`, `1B-05`, `1B-06`, `1B-07`, `1B-09`, `1B-10` remain open).
+
+- **Status:** **`PASS`** (approved & committed on `chore/baseline-2026-12-24` as `feat(multichain): complete Phase 1B-A RPC routing and portfolio isolation`; not pushed)
+- **Files Created (3):**
+  - [browser-rpc.ts](file:///c:/Users/USER/Desktop/Hafnir%20Gate/src/lib/networks/browser-rpc.ts) — client-safe `resolveBrowserRpcUrl` / `requireBrowserRpcUrl` reading explicit `NEXT_PUBLIC_*` literals backed by `NETWORK_REGISTRY`.
+  - [rpc.ts](file:///c:/Users/USER/Desktop/Hafnir%20Gate/src/lib/networks/rpc.ts) — server-only `resolveServerRpcUrl`, `requireServerRpcUrl`, `resolveServerFallbackRpcUrl`, `resolveServerRpcEndpoints` backed by `NETWORK_REGISTRY` (includes `https://solana-rpc.publicnode.com` as primary public fallback only when `SOLANA_RPC_URL` is unset on Solana Mainnet).
+  - [phase1ba-routing.test.ts](file:///c:/Users/USER/Desktop/Hafnir%20Gate/src/lib/networks/__tests__/phase1ba-routing.test.ts) — 7 focused tests covering server/browser RPC boundaries, fail-closed portfolio EVM/Solana routing, Devnet non-valuation & SPL exclusion, and non-secret `/api/markets/health` diagnostics.
+- **Files Modified (19):**
+  - Portfolio & chain safety (`1B-01`): `src/lib/services/portfolio.ts`, `src/features/portfolio/components/PortfolioClient.tsx`
+  - RPC & explorer centralization (`1B-02`): `src/features/wallet/lib/solana-rpc.ts`, `src/lib/services/trading/config.ts`, `src/lib/services/launchpad/launch-service.ts`, `src/lib/services/launchpad/devnet-dbc-terminal.ts`, `src/lib/services/verification/authority-verifier.ts`, `src/lib/market-engine/providers/robinhood-rpc.ts`, `src/features/launchpad/components/CreateTokenPanel.tsx`, `src/features/trading/components/DevnetDbcSwapPanel.tsx`, `src/features/trading/components/RobinhoodSwapPanel.tsx`
+  - Solana explorer fail-closed (`1B-04`): `src/lib/explorer.ts`, `src/features/markets/components/TokenInspectorTerminal.tsx`, `src/features/trading/components/JupiterSwapPanel.tsx`, `src/features/trading/components/SpotRecentTrades.tsx`
+  - Trader overview & diagnostics (`1B-08`): `src/lib/services/trader-overview.ts`, `src/app/api/markets/health/route.ts`
+  - Updated tests: `src/lib/__tests__/explorer.test.ts`, `src/features/wallet/__tests__/solana-rpc.test.ts`, `src/lib/services/__tests__/trader-overview.test.ts` (realistic Drizzle `PgDialect` SQL AST `INNER JOIN` + `WHERE` predicate evaluator testing execution vs fee-ledger network matching)
+- **Routing Behavior — Before vs After:**
+  - **Portfolio EVM fallback (`1B-01`):** *Before:* missing/unknown EVM `chainId` (including `46630`) silently fell back to Ethereum Mainnet (`"1"`), and `PortfolioClient` merged all `chainFamily === "evm"` under Robinhood. *After:* `isSupportedPortfolioEvmChainId` rejects missing/unknown/unsupported chainIds (incl. `46630`) with `rpcStatus: "unavailable"` and `usdValue: null`; `PortfolioClient` matches Robinhood strictly on `NETWORK_REGISTRY.robinhood.walletChainId` (`"4663"`) and Solana strictly via `resolveNetworkByWalletChainId("solana", w.chainId)?.id === "solana"`; `scopedUsd` preserves `null` when no holdings on the active network have live USD pricing.
+  - **Portfolio Solana Devnet isolation (`1B-01`):** *Before:* Devnet wallets risked Mainnet USD pricing and SPL queries. *After:* `fetchSolanaNativeBalance` accepts explicit `networkId` (rejecting non-Solana), Devnet SOL receives `usdValue: null` / `priceStatus: "unavailable"`, and SPL holdings are fetched **only** for Mainnet Solana wallets.
+  - **RPC & explorer centralization (`1B-02`):** *Before:* 9 runtime files embedded raw Solana/Robinhood RPC or Blockscout URLs; `authority-verifier.ts` had no fallback transport. *After:* server and browser helpers resolve from `NETWORK_REGISTRY` with strict server/`NEXT_PUBLIC_*` separation, `robinhood` server clients (`portfolio.ts`, `authority-verifier.ts`) use `viem` `fallback()`, and `RobinhoodSwapPanel` uses `getExplorerTxUrl("robinhood", ...)`.
+  - **Solana explorer safety (`1B-04`):** *Before:* `resolveSolanaCluster` defaulted missing/empty/unknown clusters to `"mainnet-beta"`. *After:* `resolveSolanaCluster` throws on missing, empty, `"mainnet"`, `"testnet"`, `"robinhood"`, or unknown inputs; callers pass explicit `"solana"`.
+  - **Trader overview & health diagnostics (`1B-08`):** *Before:* `trader-overview.ts` verified queries filtered only `platformFeeLedger.network`; `/api/markets/health` did not surface env validation. *After:* explicit `eq(solanaTradeExecution.network, "solana")` (`:762`) and `eq(evmTradeExecution.network, "robinhood")` (`:806`) predicates added; `/api/markets/health` returns non-secret `networkConfig: { ok, networks: { [id]: { enabled, ok, issueCount } } }` with `Cache-Control: no-store` when `!envCheck.ok`.
+- **Verification Evidence (2026-12-28):**
+  - `pnpm typecheck`: **PASS** (`TYPECHECK_EXIT=0`)
+  - `pnpm lint`: **PASS** (`LINT_EXIT=0`, `0` errors, **`26` warnings**)
+  - Full offline Vitest (`pnpm vitest run --exclude "src/lib/services/launchpad/__tests__/devnet-terminal.test.ts" --reporter=dot`): **PASS** (`VITEST_EXIT=0`) — **`106 passed | 1 skipped (107)` files, `744 passed | 19 skipped (763)` tests, `0` failed** (`140.33s`)
+  - `pnpm build` (prior to test-only edit to `trader-overview.test.ts`; zero production code changed after): **PASS** (`BUILD_EXIT=0`, compiled in `8.8s`, `83/83` static pages generated)
+  - Targeted suites (`explorer.test.ts`, `solana-rpc.test.ts`, `portfolio-tokens.test.ts`, `phase1ba-routing.test.ts`, `trader-overview.test.ts`): **`5/5` files, `26/26` passed** (`trader-overview.test.ts` **`9/9`**, incl. 4 new network-matching tests covering Solana & Robinhood matched inclusion, mismatched execution/ledger exclusion, missing/empty/unsupported fail-closed exclusion, and unconfirmed history isolation).
+  - Earlier Phase 1B-A targeted checks: `reconciliation-fail-closed.test.ts` (`27`), `phase1a-foundation.test.ts` (`17`), `robinhood-swap-panel.test.tsx` (`8`) all passed.
+  - **Skipped / Excluded:** `src/lib/services/__tests__/post-trade-reliability.integration.test.ts` (1 file / **19 tests skipped**, requires local PG17 + `RUN_PG_INTEGRATION_TESTS=1`); `src/lib/services/launchpad/__tests__/devnet-terminal.test.ts` (1 file **excluded**, live Solana Devnet RPC).
+- **Newly Discovered Risks / Notes:**
+  - `@solana/web3.js` `clusterApiUrl()` appends a trailing `/`, whereas `NETWORK_REGISTRY.*.defaultRpcUrl` omits it (callers/tests updated accordingly).
+  - Legacy `wallet_identity.chain_id` fixtures/rows use `"mainnet-beta"` alongside `"solana:mainnet"` — normalized via `resolveNetworkByWalletChainId("solana", ...)` in `portfolio.ts` and `PortfolioClient.tsx`.
+  - Pre-existing build log noise (out of scope): `bigint: Failed to load bindings` pure-JS fallback, `indexedDB is not defined` during prerender, and `NEXT_PRERENDER_INTERRUPTED` on `/api/arena/leaderboards` (`request.url`).
+  - `authority-verifier.ts` still retains an unused/legacy `clusterApiUrl` import for the Solana branch (out of scope for 1B-A).
+- **Remaining Phase 1B Scope (NOT Started):**
+  - `1B-03` (Phase 1B-B): `wagmi.ts` `46630`, cluster-aware `ConnectionProvider`, hardcoded `4663` UI checks, `SolanaLaunchpadClient` devnet filter.
+  - `1B-05` (Phase 1B-B/C): `robinhood-testnet` (`46630`) across `market-engine`, `trading-evm`, `launchpad`, `/api/markets/live|sync`.
+  - `1B-06` (Phase 1B-C/E): `native_token_launch.token_mint_address_normalized` column/index (`0029+`), case-normalized writes/lookups, `network`-scoped `syncSolanaBondingGraduation`.
+  - `1B-07` (Phase 1B-C): 8 raw SQL `network = 'solana'` queries in `market-catalog.ts`.
+  - `1B-09` (Phase 1B-D): Robinhood launch confirmation effects/activity & recovery (`recovery_blocked`).
+  - `1B-10` (Phase 1B-E): Migration `0028` unapplied on Supabase; future `0029+` & RLS policy codification pending Mendez approval.
+- **Unchanged Production Posture:** No migrations created or applied (`0028` remains unapplied), no Supabase/RLS/prod data/`.env.local`/`vercel.json`/cron/deployment/Arena/reward-economics changes, no push to remote.
+
+---
+
 ## Phase 1B — Read-Only Multichain Network Foundation Assessment (2026-12-28)
 
 > **Scope:** Assessment only — **NOT implemented**. Covers all four required environments: **Solana Mainnet (`solana`)**, **Solana Devnet (`solana-devnet`)**, **Robinhood Chain Mainnet (`4663`)**, and **Robinhood Chain Testnet (`46630`)**.
@@ -538,9 +583,11 @@ All 26 Next.js pages exist across `(auth)` (4), `(platform)` (20), and `admin` (
 
 ## Section 14 — Immediate Next Task
 
-### Recommended Single Next Task (Pending Approval): **Phase 1B — Approve Scope Starting with `1B-A` (RPC/Explorer Centralization & Fail-Closed Portfolio Defaults)**
+### Recommended Single Next Task (Pending Approval): **Approve Phase 1B-B (`1B-03` + `1B-05` config layer)**
 
-Phase 1A is **closed (`PASS`, commit `36ffb3f8fadc9889672a6f77afb8d0b94e02a10b`)**. Phase 1B assessment is recorded above (`1B-01` through `1B-10`). Do not start implementing Phase 1B until Mendez reviews and approves the scope.
+- **Phase 1A:** CLOSED (`PASS`, commit `36ffb3f8fadc9889672a6f77afb8d0b94e02a10b`).
+- **Phase 1B-A (`1B-01`, `1B-02`, `1B-04`, `1B-08`):** **`PASS`** (approved & committed on `chore/baseline-2026-12-24`, not pushed). Full Phase 1B is **not** complete.
+- **Do NOT start Phase 1B-B** until Mendez explicitly approves the Phase 1B-B scope (and supplies verified `46630` RPC/explorer endpoints where required).
 
 - **Why it comes first:** Every downstream test — Solana Devnet, Robinhood Testnet (`46630`), Arena, and Rewards — is currently unsafe or blocked without a single source of truth for chain IDs (including `46630`) and airtight separation preventing test-network trades/launches from contaminating real fee, Arena, XP, achievement, and referral tables.
 - **Dependencies:** None.

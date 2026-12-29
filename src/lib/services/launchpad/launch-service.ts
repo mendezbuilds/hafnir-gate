@@ -10,6 +10,7 @@ import {
 } from "@solana/web3.js";
 import { and, desc, eq } from "drizzle-orm";
 import { requireTokenCreationCapability } from "@/lib/auth/authorization";
+import { requireServerRpcUrl } from "@/lib/networks/rpc";
 import {
   checkDistributedRateLimit,
   type RateLimitExecutor,
@@ -214,14 +215,8 @@ export function resolveLaunchCluster(
 }
 
 export function getSolanaLaunchRpcUrl(cluster: SolanaLaunchCluster): string {
-  if (cluster === "devnet") {
-    return (
-      process.env.SOLANA_DEVNET_RPC_URL?.trim() ||
-      "https://api.devnet.solana.com"
-    );
-  }
-  return (
-    process.env.SOLANA_RPC_URL?.trim() || "https://api.mainnet-beta.solana.com"
+  return requireServerRpcUrl(
+    cluster === "devnet" ? "solana-devnet" : "solana",
   );
 }
 

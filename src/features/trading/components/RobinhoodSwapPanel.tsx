@@ -71,7 +71,7 @@ type SwapPhase =
   | "confirmed"
   | "failed";
 
-const BLOCKSCOUT_TX_BASE = "https://robinhoodchain.blockscout.com/tx";
+import { getExplorerTxUrl } from "@/lib/explorer";
 const CONFIRM_MAX_RETRIES = 4;
 const CONFIRM_RETRY_DELAY_MS = 1500;
 
@@ -1037,7 +1037,7 @@ export function RobinhoodSwapPanel({
           <div className="flex flex-wrap items-center justify-between gap-2 font-mono text-[11px]">
             <span>Trade: {pendingTrade.tradeId}</span>
             <a
-              href={`${BLOCKSCOUT_TX_BASE}/${encodeURIComponent(pendingTrade.txHash)}`}
+              href={getExplorerTxUrl("robinhood", pendingTrade.txHash)}
               target="_blank"
               rel="noreferrer"
               className="inline-flex items-center gap-1 text-[#84fbe0] underline"
@@ -1077,7 +1077,7 @@ export function RobinhoodSwapPanel({
             </span>
           </div>
           <a
-            href={`${BLOCKSCOUT_TX_BASE}/${encodeURIComponent(confirmedTrade.txHash)}`}
+            href={getExplorerTxUrl("robinhood", confirmedTrade.txHash)}
             target="_blank"
             rel="noreferrer"
             className="inline-flex items-center gap-1 font-mono text-[11px] underline"

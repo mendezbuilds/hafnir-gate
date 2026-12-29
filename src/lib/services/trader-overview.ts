@@ -759,6 +759,7 @@ async function fetchVerifiedExecutionsForUser(
           .where(
             and(
               eq(solanaTradeExecution.userId, userId),
+              eq(solanaTradeExecution.network, "solana"),
               inArray(solanaTradeExecution.productCategory, ["spot", "trench"]),
               eq(solanaTradeExecution.executionStatus, "confirmed"),
               eq(solanaTradeExecution.confirmationStatus, "confirmed"),
@@ -802,6 +803,7 @@ async function fetchVerifiedExecutionsForUser(
           .where(
             and(
               eq(evmTradeExecution.userId, userId),
+              eq(evmTradeExecution.network, "robinhood"),
               inArray(evmTradeExecution.productCategory, ["spot", "trench"]),
               eq(evmTradeExecution.executionStatus, "confirmed"),
               eq(evmTradeExecution.confirmationStatus, "confirmed"),

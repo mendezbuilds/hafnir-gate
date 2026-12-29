@@ -15,6 +15,10 @@ import { NetworkUnavailableNotice } from "@/components/layout/NetworkUnavailable
 import { PageContainer } from "@/components/layout/PageContainer";
 import { Badge, Button, GlassPanel, Sparkline } from "@/components/ui";
 import { useGlobalNetwork } from "@/features/network/NetworkContext";
+import {
+  NETWORK_REGISTRY,
+  resolveNetworkByWalletChainId,
+} from "@/lib/networks/registry";
 import type { DashboardOverviewData } from "@/lib/services/dashboard";
 
 function shortenAddress(address: string): string {
@@ -35,19 +39,34 @@ export function PortfolioClient({
 
   const portfolioSupported = supports("portfolio_balances");
   const filteredWallets = portfolio.wallets.filter((w) => {
-    if (activeNetwork === "solana") return w.chainFamily === "solana";
-    if (activeNetwork === "robinhood") return w.chainFamily === "evm";
+    if (activeNetwork === "solana") {
+      return (
+        w.chainFamily === "solana" &&
+        resolveNetworkByWalletChainId("solana", w.chainId)?.id === "solana"
+      );
+    }
+    if (activeNetwork === "robinhood") {
+      return (
+        w.chainFamily === "evm" &&
+        w.chainId === NETWORK_REGISTRY.robinhood.walletChainId
+      );
+    }
     return true;
   });
 
   const filteredTokenHoldings =
     activeNetwork === "robinhood" ? [] : (portfolio.tokenHoldings ?? []);
 
+  const scopedHasLiveUsd =
+    filteredWallets.some((w) => w.usdValue !== null) ||
+    filteredTokenHoldings.some((t) => t.usdValue !== null);
   const scopedUsd =
     activeNetwork === "all"
       ? portfolio.totalUsdValue
-      : filteredWallets.reduce((sum, w) => sum + (w.usdValue ?? 0), 0) +
-        filteredTokenHoldings.reduce((sum, t) => sum + (t.usdValue ?? 0), 0);
+      : scopedHasLiveUsd
+        ? filteredWallets.reduce((sum, w) => sum + (w.usdValue ?? 0), 0) +
+          filteredTokenHoldings.reduce((sum, t) => sum + (t.usdValue ?? 0), 0)
+        : null;
 
   const totalUsdLabel = hideBalances
     ? "••••••"

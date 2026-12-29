@@ -1,10 +1,21 @@
-import { LAMPORTS_PER_SOL, PublicKey, clusterApiUrl } from "@solana/web3.js";
+import { LAMPORTS_PER_SOL, PublicKey } from "@solana/web3.js";
 import { and, eq, inArray } from "drizzle-orm";
-import { createPublicClient, formatEther, http } from "viem";
+import { createPublicClient, fallback, formatEther, http } from "viem";
 import { arbitrum, base, mainnet, optimism, polygon } from "viem/chains";
 import { getDb } from "@/lib/db";
 import { marketAsset, walletIdentity } from "@/lib/db/schema";
 import { robinhoodChain } from "@/lib/market-engine/providers/robinhood-rpc";
+import {
+  NETWORK_REGISTRY,
+  ROBINHOOD_MAINNET_CHAIN_ID,
+  resolveNetworkByWalletChainId,
+  type NetworkId,
+} from "@/lib/networks/registry";
+import {
+  resolveServerFallbackRpcUrl,
+  resolveServerRpcEndpoints,
+  resolveServerRpcUrl,
+} from "@/lib/networks/rpc";
 import type { MarketDataSnapshot } from "./market-data";
 
 export interface WalletAssetBalance {
@@ -50,14 +61,28 @@ const EVM_CHAINS = {
   "8453": { chain: base, name: "Base", symbol: "ETH", alchemySlug: "base-mainnet" },
   "10": { chain: optimism, name: "Optimism", symbol: "ETH", alchemySlug: "opt-mainnet" },
   "137": { chain: polygon, name: "Polygon", symbol: "POL", alchemySlug: "polygon-mainnet" },
-  "4663": { chain: robinhoodChain, name: "Robinhood Chain", symbol: "ETH", alchemySlug: null },
+  [String(ROBINHOOD_MAINNET_CHAIN_ID)]: {
+    chain: robinhoodChain,
+    name: NETWORK_REGISTRY.robinhood.displayName,
+    symbol: NETWORK_REGISTRY.robinhood.nativeSymbol,
+    alchemySlug: null,
+  },
 } as const;
 
 type EvmChainKey = keyof typeof EVM_CHAINS;
 
+function isSupportedPortfolioEvmChainId(
+  chainId: string | null | undefined,
+): chainId is Extract<EvmChainKey, string> {
+  return (
+    typeof chainId === "string" &&
+    Object.prototype.hasOwnProperty.call(EVM_CHAINS, chainId.trim())
+  );
+}
+
 function resolveEvmRpcUrl(chainId: EvmChainKey): string | undefined {
-  if (chainId === "4663") {
-    return process.env.ROBINHOOD_RPC_URL?.trim() || undefined;
+  if (chainId === String(ROBINHOOD_MAINNET_CHAIN_ID)) {
+    return resolveServerRpcUrl("robinhood") ?? undefined;
   }
   const alchemyKey = process.env.ALCHEMY_API_KEY?.trim();
   const slug = EVM_CHAINS[chainId].alchemySlug;
@@ -69,16 +94,34 @@ function resolveEvmRpcUrl(chainId: EvmChainKey): string | undefined {
 
 export async function fetchEvmNativeBalance(
   address: string,
-  chainId: string,
+  chainId: string | null | undefined,
 ): Promise<
   | { ok: true; formatted: string; numeric: number }
   | { ok: false; error: string }
 > {
-  const key = (chainId in EVM_CHAINS ? chainId : "1") as EvmChainKey;
-  const cfg = EVM_CHAINS[key];
+  const normalizedChainId = typeof chainId === "string" ? chainId.trim() : "";
+  if (!isSupportedPortfolioEvmChainId(normalizedChainId)) {
+    return {
+      ok: false,
+      error: `Unsupported or missing EVM chain ID: "${normalizedChainId}".`,
+    };
+  }
+  const cfg = EVM_CHAINS[normalizedChainId];
+  const primaryUrl = resolveEvmRpcUrl(normalizedChainId);
+  const fallbackUrl =
+    normalizedChainId === String(ROBINHOOD_MAINNET_CHAIN_ID)
+      ? resolveServerFallbackRpcUrl("robinhood")
+      : null;
+  const transport = fallbackUrl
+    ? fallback([
+        http(primaryUrl, { timeout: 6000 }),
+        http(fallbackUrl, { timeout: 6000 }),
+      ])
+    : http(primaryUrl, { timeout: 6000 });
+
   const client = createPublicClient({
     chain: cfg.chain,
-    transport: http(resolveEvmRpcUrl(key), { timeout: 6000 }),
+    transport,
   });
 
   try {
@@ -103,10 +146,17 @@ export async function fetchEvmNativeBalance(
 
 export async function fetchSolanaNativeBalance(
   address: string,
+  networkId: NetworkId = "solana",
 ): Promise<
   | { ok: true; formatted: string; numeric: number }
   | { ok: false; error: string }
 > {
+  if (networkId !== "solana" && networkId !== "solana-devnet") {
+    return {
+      ok: false,
+      error: `Unsupported Solana network: "${String(networkId)}".`,
+    };
+  }
   let pubkey: PublicKey;
   try {
     pubkey = new PublicKey(address);
@@ -114,13 +164,10 @@ export async function fetchSolanaNativeBalance(
     return { ok: false, error: "Invalid Solana address" };
   }
 
-  const configured = process.env.SOLANA_RPC_URL?.trim();
-  const endpoints = configured
-    ? [configured]
-    : [
-        "https://solana-rpc.publicnode.com",
-        clusterApiUrl("mainnet-beta"),
-      ];
+  const endpoints = resolveServerRpcEndpoints(networkId);
+  if (endpoints.length === 0) {
+    return { ok: false, error: `No RPC endpoint configured for ${networkId}.` };
+  }
 
   let lastError = "Solana RPC request failed";
 
@@ -218,13 +265,10 @@ export async function fetchSolanaTokenHoldings(
     return { ok: false, error: "Invalid Solana address" };
   }
 
-  const configured = process.env.SOLANA_RPC_URL?.trim();
-  const endpoints = configured
-    ? [configured]
-    : [
-        "https://solana-rpc.publicnode.com",
-        clusterApiUrl("mainnet-beta"),
-      ];
+  const endpoints = resolveServerRpcEndpoints("solana");
+  if (endpoints.length === 0) {
+    return { ok: false, error: "No RPC endpoint configured for solana." };
+  }
 
   let lastError = "Solana token RPC request failed";
 
@@ -350,30 +394,100 @@ export async function getUserPortfolioSnapshot(
   const results = await Promise.all(
     linkedWallets.map(async (wallet): Promise<WalletAssetBalance> => {
       const family = wallet.chainFamily === "solana" ? "solana" : "evm";
-      const evmKey = (wallet.chainId in EVM_CHAINS ? wallet.chainId : "1") as EvmChainKey;
-      const chainName =
-        family === "solana" ? "Solana" : EVM_CHAINS[evmKey].name;
-      const nativeSymbol =
-        family === "solana" ? "SOL" : EVM_CHAINS[evmKey].symbol;
+      const normalizedChainId = wallet.chainId?.trim() ?? "";
 
-      const balance =
-        family === "solana"
-          ? await fetchSolanaNativeBalance(wallet.address)
-          : await fetchEvmNativeBalance(wallet.address, wallet.chainId);
+      if (family === "solana") {
+        const solNetwork = resolveNetworkByWalletChainId(
+          "solana",
+          normalizedChainId,
+        );
+        if (!solNetwork) {
+          return {
+            walletId: wallet.id,
+            chainFamily: "solana",
+            chainId: normalizedChainId,
+            chainName: normalizedChainId
+              ? `Unsupported Solana (${normalizedChainId})`
+              : "Unsupported Solana",
+            walletProvider: wallet.walletProvider,
+            address: wallet.address,
+            nativeSymbol: "SOL",
+            balanceFormatted: null,
+            balanceNumeric: null,
+            usdValue: null,
+            priceStatus: "unavailable",
+            rpcStatus: "unavailable",
+            rpcError: `Unsupported or missing Solana chain ID: "${normalizedChainId}".`,
+          };
+        }
 
-      const unitPrice = marketData.nativePricesUsd[nativeSymbol];
+        const balance = await fetchSolanaNativeBalance(
+          wallet.address,
+          solNetwork.id,
+        );
+        // Never apply Mainnet USD valuation to Devnet balances.
+        const isProdSol = solNetwork.environment === "production";
+        const unitPrice = isProdSol ? marketData.nativePricesUsd.SOL : undefined;
+        const hasPrice =
+          isProdSol && typeof unitPrice === "number" && unitPrice > 0;
+        const usdValue =
+          balance.ok && hasPrice ? balance.numeric * unitPrice : null;
+
+        return {
+          walletId: wallet.id,
+          chainFamily: "solana",
+          chainId: normalizedChainId,
+          chainName: solNetwork.displayName,
+          walletProvider: wallet.walletProvider,
+          address: wallet.address,
+          nativeSymbol: solNetwork.nativeSymbol,
+          balanceFormatted: balance.ok ? balance.formatted : null,
+          balanceNumeric: balance.ok ? balance.numeric : null,
+          usdValue,
+          priceStatus: hasPrice ? "live" : "unavailable",
+          rpcStatus: balance.ok ? "ok" : "unavailable",
+          rpcError: balance.ok ? null : balance.error,
+        };
+      }
+
+      if (!isSupportedPortfolioEvmChainId(normalizedChainId)) {
+        return {
+          walletId: wallet.id,
+          chainFamily: "evm",
+          chainId: normalizedChainId,
+          chainName: normalizedChainId
+            ? `Unsupported EVM (${normalizedChainId})`
+            : "Unsupported EVM",
+          walletProvider: wallet.walletProvider,
+          address: wallet.address,
+          nativeSymbol: "ETH",
+          balanceFormatted: null,
+          balanceNumeric: null,
+          usdValue: null,
+          priceStatus: "unavailable",
+          rpcStatus: "unavailable",
+          rpcError: `Unsupported or missing EVM chain ID: "${normalizedChainId}".`,
+        };
+      }
+
+      const evmCfg = EVM_CHAINS[normalizedChainId];
+      const balance = await fetchEvmNativeBalance(
+        wallet.address,
+        normalizedChainId,
+      );
+      const unitPrice = marketData.nativePricesUsd[evmCfg.symbol];
       const hasPrice = typeof unitPrice === "number" && unitPrice > 0;
       const usdValue =
         balance.ok && hasPrice ? balance.numeric * unitPrice : null;
 
       return {
         walletId: wallet.id,
-        chainFamily: family,
-        chainId: wallet.chainId,
-        chainName,
+        chainFamily: "evm",
+        chainId: normalizedChainId,
+        chainName: evmCfg.name,
         walletProvider: wallet.walletProvider,
         address: wallet.address,
-        nativeSymbol,
+        nativeSymbol: evmCfg.symbol,
         balanceFormatted: balance.ok ? balance.formatted : null,
         balanceNumeric: balance.ok ? balance.numeric : null,
         usdValue,
@@ -384,8 +498,12 @@ export async function getUserPortfolioSnapshot(
     }),
   );
 
-  // Fetch non-zero Solana SPL token holdings (1 RPC call per Solana wallet)
-  const solanaWallets = linkedWallets.filter((w) => w.chainFamily === "solana");
+  // Fetch non-zero Solana SPL token holdings ONLY for Mainnet Solana wallets
+  const solanaWallets = linkedWallets.filter(
+    (w) =>
+      w.chainFamily === "solana" &&
+      resolveNetworkByWalletChainId("solana", w.chainId)?.id === "solana",
+  );
   const rawTokenResults = await Promise.all(
     solanaWallets.map((w) => fetchSolanaTokenHoldings(w.address)),
   );

@@ -9,14 +9,20 @@ export type SolanaCluster = "mainnet-beta" | "devnet";
 const SOLSCAN_BASE_URL = NETWORK_REGISTRY.solana.explorerBaseUrl!;
 
 /**
- * Resolves the Solana cluster for explorer URLs.
- * Mainnet ("solana", "mainnet", "mainnet-beta", or omitted) never inherits `?cluster=devnet`.
+ * Strictly resolves the Solana cluster for explorer URLs.
+ * Missing, empty, or unknown clusters throw instead of defaulting to Mainnet.
  */
 export function resolveSolanaCluster(network?: string | null): SolanaCluster {
-  if (network === "solana-devnet" || network === "devnet") {
+  const normalized = typeof network === "string" ? network.trim() : "";
+  if (normalized === "solana" || normalized === "mainnet-beta") {
+    return "mainnet-beta";
+  }
+  if (normalized === "solana-devnet" || normalized === "devnet") {
     return "devnet";
   }
-  return "mainnet-beta";
+  throw new Error(
+    `Unsupported or missing Solana cluster for explorer URL: "${normalized}".`,
+  );
 }
 
 function withClusterQuery(url: string, cluster: SolanaCluster): string {

@@ -1,8 +1,11 @@
+import { getTableName, type SQL } from "drizzle-orm";
+import { PgDialect, type PgColumn } from "drizzle-orm/pg-core";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import {
   evmTradeExecution,
   marketAsset,
   platformActivity,
+  platformFeeLedger,
   solanaTradeExecution,
 } from "@/lib/db/schema";
 import {
@@ -14,6 +17,201 @@ import {
   type SolanaRowWithProduct,
 } from "@/lib/services/trader-overview";
 
+type RowMap = Record<string, unknown>;
+type JoinedRow = Record<string, RowMap>;
+
+const pgDialect = new PgDialect();
+
+function evalSqlExpr(expr: SQL | undefined, tables: JoinedRow): boolean {
+  if (!expr) return true;
+  const { sql, params } = pgDialect.sqlToQuery(expr);
+
+  // Tokenize PostgreSQL parameterized boolean expressions emitted by Drizzle
+  // (`and`, `or`, `(`, `)`, `"table"."col"`, `$n`, `=`, `in`, `,`).
+  const tokens: string[] = [];
+  const re =
+    /\s*(\(|\)|,|=|"(?:[^"]+)"\."(?:[^"]+)"|\$\d+|[A-Za-z_][A-Za-z0-9_]*)\s*/g;
+  let lastIndex = 0;
+  let match: RegExpExecArray | null;
+  while ((match = re.exec(sql)) !== null) {
+    if (match.index !== lastIndex) {
+      throw new Error(
+        `Unsupported SQL syntax in test evaluator near "${sql.slice(lastIndex)}"`,
+      );
+    }
+    tokens.push(match[1]);
+    lastIndex = re.lastIndex;
+  }
+  if (lastIndex !== sql.length) {
+    throw new Error(
+      `Unsupported trailing SQL in test evaluator: "${sql.slice(lastIndex)}"`,
+    );
+  }
+
+  let pos = 0;
+  const peek = () => tokens[pos];
+  const consume = (expected?: string): string => {
+    const tok = tokens[pos++];
+    if (tok === undefined) {
+      throw new Error(`Unexpected end of SQL: "${sql}"`);
+    }
+    if (expected && tok.toLowerCase() !== expected.toLowerCase()) {
+      throw new Error(`Expected "${expected}" got "${tok}" in SQL: "${sql}"`);
+    }
+    return tok;
+  };
+
+  const resolveColumn = (ref: string): unknown => {
+    const m = /^"([^"]+)"\."([^"]+)"$/.exec(ref);
+    if (!m) {
+      throw new Error(`Invalid column reference "${ref}" in SQL: "${sql}"`);
+    }
+    const row = tables[m[1]];
+    if (!row) return undefined;
+    return row[m[2]];
+  };
+
+  const resolveParam = (ref: string): unknown => {
+    if (!/^\$\d+$/.test(ref)) {
+      throw new Error(`Invalid parameter "${ref}" in SQL: "${sql}"`);
+    }
+    const idx = Number(ref.slice(1)) - 1;
+    return params[idx];
+  };
+
+  const parsePrimary = (): boolean => {
+    const tok = peek();
+    if (tok === "(") {
+      consume("(");
+      const val = parseOr();
+      consume(")");
+      return val;
+    }
+    if (!tok || !tok.startsWith('"')) {
+      throw new Error(`Expected column reference got "${tok}" in SQL: "${sql}"`);
+    }
+    const leftVal = resolveColumn(consume());
+    const op = consume().toLowerCase();
+    if (op === "=") {
+      const rightTok = consume();
+      const rightVal = rightTok.startsWith('"')
+        ? resolveColumn(rightTok)
+        : resolveParam(rightTok);
+      // PostgreSQL NULL semantics: null/undefined never match via `=`.
+      if (leftVal === null || leftVal === undefined) return false;
+      if (rightVal === null || rightVal === undefined) return false;
+      return leftVal === rightVal;
+    }
+    if (op === "in") {
+      consume("(");
+      const values: unknown[] = [];
+      if (peek() !== ")") {
+        values.push(resolveParam(consume()));
+        while (peek() === ",") {
+          consume(",");
+          values.push(resolveParam(consume()));
+        }
+      }
+      consume(")");
+      if (leftVal === null || leftVal === undefined) return false;
+      return values.some((v) => v !== null && v !== undefined && v === leftVal);
+    }
+    throw new Error(`Unsupported SQL operator "${op}" in SQL: "${sql}"`);
+  };
+
+  const parseAnd = (): boolean => {
+    let result = parsePrimary();
+    while (peek()?.toLowerCase() === "and") {
+      consume("and");
+      const next = parsePrimary();
+      result = result && next;
+    }
+    return result;
+  };
+
+  const parseOr = (): boolean => {
+    let result = parseAnd();
+    while (peek()?.toLowerCase() === "or") {
+      consume("or");
+      const next = parseAnd();
+      result = result || next;
+    }
+    return result;
+  };
+
+  const result = parseOr();
+  if (pos !== tokens.length) {
+    throw new Error(
+      `Unconsumed SQL tokens starting at "${tokens[pos]}" in SQL: "${sql}"`,
+    );
+  }
+  return result;
+}
+
+function projectRow(
+  fields: Record<string, PgColumn> | undefined,
+  tables: JoinedRow,
+  primaryTableName: string,
+): RowMap {
+  if (!fields) {
+    return { ...(tables[primaryTableName] ?? {}) };
+  }
+  const out: RowMap = {};
+  for (const [alias, col] of Object.entries(fields)) {
+    const colTable = getTableName(col.table);
+    const colName = col.name;
+    out[alias] = tables[colTable]?.[colName];
+  }
+  return out;
+}
+
+type SolanaVerifiedFixture = SolanaRowWithProduct & {
+  userId: string;
+  network?: string | null;
+  ledgerNetwork?: string | null;
+};
+
+type EvmVerifiedFixture = EvmRowWithProduct & {
+  userId: string;
+  network?: string | null;
+  ledgerNetwork?: string | null;
+};
+
+type SolanaUnconfirmedFixture = {
+  id: string;
+  userId: string;
+  network?: string | null;
+  productCategory: string;
+  venue: string;
+  direction: string;
+  tokenMint: string;
+  txSignature: string | null;
+  executionStatus: string;
+  confirmationStatus: string;
+  reconciliationStatus: string;
+  errorMessage: string | null;
+  confirmedAt: Date | null;
+  createdAt: Date;
+};
+
+type EvmUnconfirmedFixture = {
+  id: string;
+  userId: string;
+  network?: string | null;
+  chainId: number;
+  productCategory: string;
+  venue: string;
+  direction: string;
+  tokenAddress: string;
+  txHash: string | null;
+  executionStatus: string;
+  confirmationStatus: string;
+  reconciliationStatus: string;
+  errorMessage: string | null;
+  confirmedAt: Date | null;
+  createdAt: Date;
+};
+
 const {
   mockSolanaVerifiedRows,
   mockEvmVerifiedRows,
@@ -21,41 +219,11 @@ const {
   mockEvmUnconfirmedRows,
   mockMarketAssetRows,
   mockActivityRows,
-  recordedWhereUserIds,
 } = vi.hoisted(() => ({
-  mockSolanaVerifiedRows: [] as Array<SolanaRowWithProduct & { userId: string }>,
-  mockEvmVerifiedRows: [] as Array<EvmRowWithProduct & { userId: string }>,
-  mockSolanaUnconfirmedRows: [] as Array<{
-    id: string;
-    userId: string;
-    productCategory: string;
-    venue: string;
-    direction: string;
-    tokenMint: string;
-    txSignature: string | null;
-    executionStatus: string;
-    confirmationStatus: string;
-    reconciliationStatus: string;
-    errorMessage: string | null;
-    confirmedAt: Date | null;
-    createdAt: Date;
-  }>,
-  mockEvmUnconfirmedRows: [] as Array<{
-    id: string;
-    userId: string;
-    chainId: number;
-    productCategory: string;
-    venue: string;
-    direction: string;
-    tokenAddress: string;
-    txHash: string | null;
-    executionStatus: string;
-    confirmationStatus: string;
-    reconciliationStatus: string;
-    errorMessage: string | null;
-    confirmedAt: Date | null;
-    createdAt: Date;
-  }>,
+  mockSolanaVerifiedRows: [] as SolanaVerifiedFixture[],
+  mockEvmVerifiedRows: [] as EvmVerifiedFixture[],
+  mockSolanaUnconfirmedRows: [] as SolanaUnconfirmedFixture[],
+  mockEvmUnconfirmedRows: [] as EvmUnconfirmedFixture[],
   mockMarketAssetRows: [] as Array<{
     network: string;
     address: string;
@@ -75,95 +243,192 @@ const {
     metadata: string | null;
     createdAt: Date;
   }>,
-  recordedWhereUserIds: [] as string[],
 }));
 
-function extractUserIdFromWhere(whereObj: unknown): string | null {
-  const seen = new WeakSet<object>();
-  const stack: unknown[] = [whereObj];
-  while (stack.length > 0) {
-    const curr = stack.pop();
-    if (typeof curr === "string") {
-      if (/^user_(alpha|beta)$/.test(curr)) return curr;
-      continue;
-    }
-    if (curr && typeof curr === "object") {
-      if (seen.has(curr)) continue;
-      seen.add(curr);
-      if (Array.isArray(curr)) {
-        for (const item of curr) stack.push(item);
-      } else {
-        for (const val of Object.values(curr)) stack.push(val);
-      }
-    }
+function buildTableRows(table: unknown): RowMap[] {
+  if (table === solanaTradeExecution) {
+    const verified: RowMap[] = mockSolanaVerifiedRows.map((r) => ({
+      id: r.id,
+      user_id: r.userId,
+      network: r.network === undefined ? "solana" : r.network,
+      product_category: r.productCategory,
+      venue: r.venue,
+      direction: r.direction,
+      token_mint: r.tokenMint,
+      tx_signature: r.txSignature,
+      execution_status: r.executionStatus,
+      confirmation_status: r.confirmationStatus,
+      reconciliation_status: r.reconciliationStatus,
+      on_chain_fee_delta: r.onChainFeeDelta,
+      usd_valuation_status: r.usdValuationStatus,
+      trade_usd_amount: r.tradeUsdAmount,
+      error_message: r.errorMessage,
+      confirmed_at: r.confirmedAt,
+      created_at: r.createdAt,
+    }));
+    const unconfirmed: RowMap[] = mockSolanaUnconfirmedRows.map((r) => ({
+      id: r.id,
+      user_id: r.userId,
+      network: r.network === undefined ? "solana" : r.network,
+      product_category: r.productCategory,
+      venue: r.venue,
+      direction: r.direction,
+      token_mint: r.tokenMint,
+      tx_signature: r.txSignature,
+      execution_status: r.executionStatus,
+      confirmation_status: r.confirmationStatus,
+      reconciliation_status: r.reconciliationStatus,
+      error_message: r.errorMessage,
+      confirmed_at: r.confirmedAt,
+      created_at: r.createdAt,
+    }));
+    return [...verified, ...unconfirmed];
   }
-  return null;
+  if (table === evmTradeExecution) {
+    const verified: RowMap[] = mockEvmVerifiedRows.map((r) => ({
+      id: r.id,
+      user_id: r.userId,
+      network: r.network === undefined ? "robinhood" : r.network,
+      chain_id: r.chainId,
+      product_category: r.productCategory,
+      venue: r.venue,
+      direction: r.direction,
+      token_address: r.tokenAddress,
+      tx_hash: r.txHash,
+      actual_input_amount: r.actualInputAmount,
+      actual_output_amount: r.actualOutputAmount,
+      on_chain_fee_eth: r.onChainFeeEth,
+      execution_status: r.executionStatus,
+      confirmation_status: r.confirmationStatus,
+      reconciliation_status: r.reconciliationStatus,
+      usd_valuation_status: r.usdValuationStatus,
+      trade_usd_amount: r.tradeUsdAmount,
+      error_message: r.errorMessage,
+      confirmed_at: r.confirmedAt,
+      created_at: r.createdAt,
+    }));
+    const unconfirmed: RowMap[] = mockEvmUnconfirmedRows.map((r) => ({
+      id: r.id,
+      user_id: r.userId,
+      network: r.network === undefined ? "robinhood" : r.network,
+      chain_id: r.chainId,
+      product_category: r.productCategory,
+      venue: r.venue,
+      direction: r.direction,
+      token_address: r.tokenAddress,
+      tx_hash: r.txHash,
+      execution_status: r.executionStatus,
+      confirmation_status: r.confirmationStatus,
+      reconciliation_status: r.reconciliationStatus,
+      error_message: r.errorMessage,
+      confirmed_at: r.confirmedAt,
+      created_at: r.createdAt,
+    }));
+    return [...verified, ...unconfirmed];
+  }
+  if (table === platformFeeLedger) {
+    const solLedgers: RowMap[] = mockSolanaVerifiedRows.map((r) => ({
+      id: `ledger_${r.id}`,
+      solana_execution_id: r.id,
+      evm_execution_id: null,
+      network: r.ledgerNetwork === undefined ? "solana" : r.ledgerNetwork,
+      reconciliation_status: r.ledgerReconciliationStatus,
+      fee_amount_raw: r.ledgerFeeAmountRaw,
+      fee_usd_amount: r.ledgerFeeUsdAmount,
+      usd_valuation_status: r.ledgerUsdValuationStatus,
+      audit_metadata: r.ledgerAuditMetadata,
+    }));
+    const evmLedgers: RowMap[] = mockEvmVerifiedRows.map((r) => ({
+      id: `ledger_${r.id}`,
+      solana_execution_id: null,
+      evm_execution_id: r.id,
+      network: r.ledgerNetwork === undefined ? "robinhood" : r.ledgerNetwork,
+      reconciliation_status: r.ledgerReconciliationStatus,
+      fee_amount_raw: r.ledgerFeeAmountRaw,
+      fee_usd_amount: r.ledgerFeeUsdAmount,
+      usd_valuation_status: r.ledgerUsdValuationStatus,
+    }));
+    return [...solLedgers, ...evmLedgers];
+  }
+  if (table === marketAsset) {
+    return mockMarketAssetRows.map((r) => ({
+      network: r.network,
+      address: r.address,
+      address_normalized: r.addressNormalized,
+      symbol: r.symbol,
+      name: r.name,
+      decimals: r.decimals,
+      logo_url: r.logoUrl,
+    }));
+  }
+  if (table === platformActivity) {
+    return mockActivityRows.map((r) => ({
+      id: r.id,
+      userId: r.userId,
+      user_id: r.userId,
+      category: r.category,
+      eventType: r.eventType,
+      event_type: r.eventType,
+      title: r.title,
+      detail: r.detail,
+      metadata: r.metadata,
+      createdAt: r.createdAt,
+      created_at: r.createdAt,
+    }));
+  }
+  return [];
+}
+
+function makeQueryResult(rows: unknown[]) {
+  const p = Promise.resolve(rows) as Promise<unknown[]> & {
+    orderBy: () => typeof p;
+    limit: (n: number) => typeof p;
+  };
+  p.orderBy = () => p;
+  p.limit = (n: number) => makeQueryResult(rows.slice(0, n));
+  return p;
 }
 
 vi.mock("@/lib/db", () => ({
   getDb: () => ({
-    select: (fields?: Record<string, unknown>) => ({
+    select: (fields?: Record<string, PgColumn>) => ({
       from: (table: unknown) => {
-        const makeResult = (rows: unknown[]) => {
-          const p = Promise.resolve(rows) as Promise<unknown[]> & {
-            orderBy: () => typeof p;
-            limit: (n: number) => typeof p;
-          };
-          p.orderBy = () => p;
-          p.limit = (n: number) => makeResult(rows.slice(0, n));
-          return p;
-        };
+        const baseName = getTableName(
+          table as Parameters<typeof getTableName>[0],
+        );
+        const baseRows = buildTableRows(table);
 
         return {
-          innerJoin: () => ({
-            where: (whereObj: unknown) => {
-              const uid = extractUserIdFromWhere(whereObj);
-              if (uid) recordedWhereUserIds.push(uid);
-              if (table === solanaTradeExecution) {
-                return makeResult(
-                  uid
-                    ? mockSolanaVerifiedRows.filter((r) => r.userId === uid)
-                    : mockSolanaVerifiedRows,
-                );
+          innerJoin: (joinTable: unknown, onExpr: SQL) => ({
+            where: (whereExpr: SQL) => {
+              const joinName = getTableName(
+                joinTable as Parameters<typeof getTableName>[0],
+              );
+              const joinRows = buildTableRows(joinTable);
+              const matched: RowMap[] = [];
+              for (const bRow of baseRows) {
+                for (const jRow of joinRows) {
+                  const ctx: JoinedRow = {
+                    [baseName]: bRow,
+                    [joinName]: jRow,
+                  };
+                  if (evalSqlExpr(onExpr, ctx) && evalSqlExpr(whereExpr, ctx)) {
+                    matched.push(projectRow(fields, ctx, baseName));
+                  }
+                }
               }
-              if (table === evmTradeExecution) {
-                return makeResult(
-                  uid
-                    ? mockEvmVerifiedRows.filter((r) => r.userId === uid)
-                    : mockEvmVerifiedRows,
-                );
-              }
-              return makeResult([]);
+              return makeQueryResult(matched);
             },
           }),
-          where: (whereObj: unknown) => {
-            const uid = extractUserIdFromWhere(whereObj);
-            if (uid) recordedWhereUserIds.push(uid);
-            if (table === solanaTradeExecution) {
-              return makeResult(
-                uid
-                  ? mockSolanaUnconfirmedRows.filter((r) => r.userId === uid)
-                  : mockSolanaUnconfirmedRows,
-              );
+          where: (whereExpr: SQL) => {
+            const matched: RowMap[] = [];
+            for (const bRow of baseRows) {
+              const ctx: JoinedRow = { [baseName]: bRow };
+              if (evalSqlExpr(whereExpr, ctx)) {
+                matched.push(projectRow(fields, ctx, baseName));
+              }
             }
-            if (table === evmTradeExecution) {
-              return makeResult(
-                uid
-                  ? mockEvmUnconfirmedRows.filter((r) => r.userId === uid)
-                  : mockEvmUnconfirmedRows,
-              );
-            }
-            if (table === marketAsset) {
-              return makeResult(mockMarketAssetRows);
-            }
-            if (table === platformActivity) {
-              return makeResult(
-                uid
-                  ? mockActivityRows.filter((r) => r.userId === uid)
-                  : mockActivityRows,
-              );
-            }
-            return makeResult(fields ? [] : []);
+            return makeQueryResult(matched);
           },
         };
       },
@@ -172,10 +437,12 @@ vi.mock("@/lib/db", () => ({
 }));
 
 function makeSolanaVerified(
-  overrides: Partial<SolanaRowWithProduct & { userId: string }> = {},
-): SolanaRowWithProduct & { userId: string } {
+  overrides: Partial<SolanaVerifiedFixture> = {},
+): SolanaVerifiedFixture {
   return {
     userId: "user_alpha",
+    network: "solana",
+    ledgerNetwork: "solana",
     id: "sol_1",
     productCategory: "spot",
     venue: "jupiter",
@@ -203,10 +470,12 @@ function makeSolanaVerified(
 }
 
 function makeEvmVerified(
-  overrides: Partial<EvmRowWithProduct & { userId: string }> = {},
-): EvmRowWithProduct & { userId: string } {
+  overrides: Partial<EvmVerifiedFixture> = {},
+): EvmVerifiedFixture {
   return {
     userId: "user_alpha",
+    network: "robinhood",
+    ledgerNetwork: "robinhood",
     id: "evm_1",
     chainId: 4663,
     productCategory: "trench",
@@ -241,7 +510,6 @@ describe("Phase 3.2: Trader Overview & History Service", () => {
     mockEvmUnconfirmedRows.length = 0;
     mockMarketAssetRows.length = 0;
     mockActivityRows.length = 0;
-    recordedWhereUserIds.length = 0;
   });
 
   it("excludes prepared, failed, unconfirmed, mismatch, and perp records", () => {
@@ -492,5 +760,346 @@ describe("Phase 3.2: Trader Overview & History Service", () => {
     const betaOverview = await getTraderOverviewForUser("user_beta");
     expect(betaOverview.totalConfirmedTradesCount).toBe(1);
     expect(betaOverview.totalQualifyingVolumeUsd).toBe("150.00000000");
+  });
+});
+
+describe("Phase 1B-A: Execution & Fee-Ledger Network Matching", () => {
+  beforeEach(() => {
+    mockSolanaVerifiedRows.length = 0;
+    mockEvmVerifiedRows.length = 0;
+    mockSolanaUnconfirmedRows.length = 0;
+    mockEvmUnconfirmedRows.length = 0;
+    mockMarketAssetRows.length = 0;
+    mockActivityRows.length = 0;
+  });
+
+  it("includes matched Solana records and excludes mismatched, missing, or unsupported execution/ledger networks", async () => {
+    mockSolanaVerifiedRows.push(
+      // Valid matched Mainnet record
+      makeSolanaVerified({
+        id: "sol_matched",
+        txSignature: "5sigMatchedSol",
+        network: "solana",
+        ledgerNetwork: "solana",
+        tradeUsdAmount: "200.00000000",
+        ledgerFeeAmountRaw: "20000000",
+        ledgerFeeUsdAmount: "2.00000000",
+      }),
+      // Mismatched execution networks paired with Mainnet fee-ledger rows
+      makeSolanaVerified({
+        id: "sol_exec_devnet",
+        txSignature: "5sigExecDevnet",
+        network: "solana-devnet",
+        ledgerNetwork: "solana",
+      }),
+      makeSolanaVerified({
+        id: "sol_exec_robinhood",
+        txSignature: "5sigExecRh",
+        network: "robinhood",
+        ledgerNetwork: "solana",
+      }),
+      // Mismatched fee-ledger networks paired with Mainnet execution rows
+      makeSolanaVerified({
+        id: "sol_ledger_devnet",
+        txSignature: "5sigLedgerDevnet",
+        network: "solana",
+        ledgerNetwork: "solana-devnet",
+      }),
+      makeSolanaVerified({
+        id: "sol_ledger_robinhood",
+        txSignature: "5sigLedgerRh",
+        network: "solana",
+        ledgerNetwork: "robinhood",
+      }),
+      // Missing, empty, and unsupported execution network values (fail closed)
+      makeSolanaVerified({
+        id: "sol_exec_null",
+        txSignature: "5sigExecNull",
+        network: null,
+        ledgerNetwork: "solana",
+      }),
+      makeSolanaVerified({
+        id: "sol_exec_empty",
+        txSignature: "5sigExecEmpty",
+        network: "",
+        ledgerNetwork: "solana",
+      }),
+      makeSolanaVerified({
+        id: "sol_exec_unknown",
+        txSignature: "5sigExecUnknown",
+        network: "solana-testnet",
+        ledgerNetwork: "solana",
+      }),
+      makeSolanaVerified({
+        id: "sol_ledger_null",
+        txSignature: "5sigLedgerNull",
+        network: "solana",
+        ledgerNetwork: null,
+      }),
+    );
+
+    const overview = await getTraderOverviewForUser("user_alpha");
+    expect(overview.totalConfirmedTradesCount).toBe(1);
+    expect(overview.totalQualifyingVolumeUsd).toBe("200.00000000");
+    expect(overview.byChain.solana.confirmedTradesCount).toBe(1);
+    expect(overview.byChain.robinhood.confirmedTradesCount).toBe(0);
+    expect(overview.fees.totalFeesPaidUsd).toBe("2.00000000");
+    expect(overview.fees.byChain.solana.feesPaidRaw).toBe("20000000");
+
+    const history = await getTraderHistoryForUser("user_alpha", {
+      page: 1,
+      limit: 20,
+      network: "solana",
+      product: "all",
+      side: "all",
+      status: "confirmed",
+      sort: "newest",
+    });
+    expect(history.items.map((item) => item.tradeId)).toEqual(["sol_matched"]);
+  });
+
+  it("includes matched Robinhood records and excludes mismatched, missing, or unsupported execution/ledger networks", async () => {
+    mockEvmVerifiedRows.push(
+      // Valid matched Mainnet record
+      makeEvmVerified({
+        id: "evm_matched",
+        txHash: "0xMatchedRh",
+        network: "robinhood",
+        ledgerNetwork: "robinhood",
+        chainId: 4663,
+        tradeUsdAmount: "350.00000000",
+        ledgerFeeAmountRaw: "3500000000000000",
+        ledgerFeeUsdAmount: "3.50000000",
+      }),
+      // Mismatched execution networks paired with Robinhood Mainnet fee-ledger rows
+      makeEvmVerified({
+        id: "evm_exec_testnet",
+        txHash: "0xExecTestnet",
+        network: "robinhood-testnet",
+        ledgerNetwork: "robinhood",
+        chainId: 46630,
+      }),
+      makeEvmVerified({
+        id: "evm_exec_ethereum",
+        txHash: "0xExecEth",
+        network: "ethereum",
+        ledgerNetwork: "robinhood",
+        chainId: 1,
+      }),
+      makeEvmVerified({
+        id: "evm_exec_solana",
+        txHash: "0xExecSol",
+        network: "solana",
+        ledgerNetwork: "robinhood",
+      }),
+      // Mismatched fee-ledger networks paired with Robinhood execution rows
+      makeEvmVerified({
+        id: "evm_ledger_testnet",
+        txHash: "0xLedgerTestnet",
+        network: "robinhood",
+        ledgerNetwork: "robinhood-testnet",
+      }),
+      makeEvmVerified({
+        id: "evm_ledger_solana",
+        txHash: "0xLedgerSol",
+        network: "robinhood",
+        ledgerNetwork: "solana",
+      }),
+      // Missing, empty, and unsupported execution network values (fail closed)
+      makeEvmVerified({
+        id: "evm_exec_null",
+        txHash: "0xExecNull",
+        network: null,
+        ledgerNetwork: "robinhood",
+      }),
+      makeEvmVerified({
+        id: "evm_exec_empty",
+        txHash: "0xExecEmpty",
+        network: "",
+        ledgerNetwork: "robinhood",
+      }),
+      makeEvmVerified({
+        id: "evm_exec_chain_id_str",
+        txHash: "0xExec4663",
+        network: "4663",
+        ledgerNetwork: "robinhood",
+      }),
+      makeEvmVerified({
+        id: "evm_ledger_null",
+        txHash: "0xLedgerNull",
+        network: "robinhood",
+        ledgerNetwork: null,
+      }),
+    );
+
+    const overview = await getTraderOverviewForUser("user_alpha");
+    expect(overview.totalConfirmedTradesCount).toBe(1);
+    expect(overview.totalQualifyingVolumeUsd).toBe("350.00000000");
+    expect(overview.byChain.robinhood.confirmedTradesCount).toBe(1);
+    expect(overview.byChain.solana.confirmedTradesCount).toBe(0);
+    expect(overview.fees.totalFeesPaidUsd).toBe("3.50000000");
+    expect(overview.fees.byChain.robinhood.feesPaidRaw).toBe(
+      "3500000000000000",
+    );
+
+    const history = await getTraderHistoryForUser("user_alpha", {
+      page: 1,
+      limit: 20,
+      network: "robinhood",
+      product: "all",
+      side: "all",
+      status: "confirmed",
+      sort: "newest",
+    });
+    expect(history.items.map((item) => item.tradeId)).toEqual(["evm_matched"]);
+  });
+
+  it("excludes mismatched, missing, and unsupported networks from unconfirmed history queries across both chains", async () => {
+    const baseTime = new Date("2026-12-03T10:00:00.000Z");
+    mockSolanaUnconfirmedRows.push(
+      {
+        id: "sol_unconf_ok",
+        userId: "user_alpha",
+        network: "solana",
+        productCategory: "spot",
+        venue: "jupiter",
+        direction: "buy",
+        tokenMint: "MintABC11111111111111111111111111111111111",
+        txSignature: null,
+        executionStatus: "failed",
+        confirmationStatus: "failed",
+        reconciliationStatus: "failed",
+        errorMessage: "Slippage exceeded",
+        confirmedAt: null,
+        createdAt: baseTime,
+      },
+      {
+        id: "sol_unconf_devnet",
+        userId: "user_alpha",
+        network: "solana-devnet",
+        productCategory: "spot",
+        venue: "meteora_dbc",
+        direction: "buy",
+        tokenMint: "MintDev11111111111111111111111111111111111",
+        txSignature: null,
+        executionStatus: "failed",
+        confirmationStatus: "failed",
+        reconciliationStatus: "failed",
+        errorMessage: "Devnet failure",
+        confirmedAt: null,
+        createdAt: baseTime,
+      },
+      {
+        id: "sol_unconf_null",
+        userId: "user_alpha",
+        network: null,
+        productCategory: "spot",
+        venue: "jupiter",
+        direction: "buy",
+        tokenMint: "MintNull1111111111111111111111111111111111",
+        txSignature: null,
+        executionStatus: "prepared",
+        confirmationStatus: "unconfirmed",
+        reconciliationStatus: "pending",
+        errorMessage: null,
+        confirmedAt: null,
+        createdAt: baseTime,
+      },
+    );
+    mockEvmUnconfirmedRows.push(
+      {
+        id: "evm_unconf_ok",
+        userId: "user_alpha",
+        network: "robinhood",
+        chainId: 4663,
+        productCategory: "spot",
+        venue: "uniswap_v3",
+        direction: "sell",
+        tokenAddress: "0xAbCdEf0000000000000000000000000000000001",
+        txHash: null,
+        executionStatus: "failed",
+        confirmationStatus: "failed",
+        reconciliationStatus: "failed",
+        errorMessage: "Reverted",
+        confirmedAt: null,
+        createdAt: baseTime,
+      },
+      {
+        id: "evm_unconf_testnet",
+        userId: "user_alpha",
+        network: "robinhood-testnet",
+        chainId: 46630,
+        productCategory: "spot",
+        venue: "uniswap_v3",
+        direction: "sell",
+        tokenAddress: "0xAbCdEf0000000000000000000000000000000002",
+        txHash: null,
+        executionStatus: "failed",
+        confirmationStatus: "failed",
+        reconciliationStatus: "failed",
+        errorMessage: "Testnet failure",
+        confirmedAt: null,
+        createdAt: baseTime,
+      },
+      {
+        id: "evm_unconf_empty",
+        userId: "user_alpha",
+        network: "",
+        chainId: 4663,
+        productCategory: "spot",
+        venue: "uniswap_v3",
+        direction: "buy",
+        tokenAddress: "0xAbCdEf0000000000000000000000000000000003",
+        txHash: null,
+        executionStatus: "prepared",
+        confirmationStatus: "unconfirmed",
+        reconciliationStatus: "pending",
+        errorMessage: null,
+        confirmedAt: null,
+        createdAt: baseTime,
+      },
+    );
+
+    const history = await getTraderHistoryForUser("user_alpha", {
+      page: 1,
+      limit: 20,
+      network: "all",
+      product: "all",
+      side: "all",
+      status: "all",
+      sort: "newest",
+    });
+
+    expect(history.items.map((i) => i.tradeId).sort()).toEqual([
+      "evm_unconf_ok",
+      "sol_unconf_ok",
+    ]);
+  });
+
+  it("fails closed when all records have mismatched or invalid networks, returning zero overview totals", async () => {
+    mockSolanaVerifiedRows.push(
+      makeSolanaVerified({
+        id: "sol_bad",
+        network: "solana-devnet",
+        ledgerNetwork: "solana",
+      }),
+    );
+    mockEvmVerifiedRows.push(
+      makeEvmVerified({
+        id: "evm_bad",
+        network: "robinhood-testnet",
+        ledgerNetwork: "robinhood",
+        chainId: 46630,
+      }),
+    );
+
+    const overview = await getTraderOverviewForUser("user_alpha");
+    expect(overview.totalConfirmedTradesCount).toBe(0);
+    expect(overview.totalQualifyingVolumeUsd).toBe("0.00000000");
+    expect(overview.totalVolumeValuationStatus).toBe("zero");
+    expect(overview.fees.totalFeesPaidUsd).toBe("0.00000000");
+    expect(overview.fees.valuationStatus).toBe("zero");
+    expect(overview.byChain.solana.confirmedTradesCount).toBe(0);
+    expect(overview.byChain.robinhood.confirmedTradesCount).toBe(0);
   });
 });

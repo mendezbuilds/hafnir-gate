@@ -30,11 +30,10 @@ import {
 import { useOptionalUnifiedWallet } from "@/features/wallet/components/UnifiedWalletContext";
 import { useOptionalWalletModal } from "@/features/wallet/components/WalletModalContext";
 import { getSolscanTxUrl } from "@/lib/explorer";
+import { requireBrowserRpcUrl } from "@/lib/networks/browser-rpc";
 import type { DevnetDbcSwapQuote } from "@/lib/services/launchpad/devnet-dbc-terminal";
 
-const DEVNET_RPC_ENDPOINT =
-  process.env.NEXT_PUBLIC_SOLANA_DEVNET_RPC_URL?.trim() ||
-  "https://api.devnet.solana.com";
+const DEVNET_RPC_ENDPOINT = requireBrowserRpcUrl("solana-devnet");
 
 export interface DevnetTokenOption {
   launchId: string;

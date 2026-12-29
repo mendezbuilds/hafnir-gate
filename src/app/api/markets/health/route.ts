@@ -1,5 +1,7 @@
 import { NextResponse } from "next/server";
+import { validateNetworkEnvironment } from "@/lib/env";
 import { MARKET_ECOSYSTEMS } from "@/lib/market-engine/registry";
+import type { NetworkId } from "@/lib/networks/registry";
 
 export interface ProviderHealthStatus {
   status: "live" | "unavailable";
@@ -7,12 +9,42 @@ export interface ProviderHealthStatus {
   reason: string | null;
 }
 
+export interface NetworkConfigDiagnostic {
+  enabled: boolean;
+  ok: boolean;
+  issueCount: number;
+}
+
 /**
  * Lightweight market provider health endpoint for GlobalNetworkProvider.
- * Reports ecosystem availability from the declarative registry without running
- * token discovery, pool fetching, trade-count aggregations, or catalog sync.
+ * Reports ecosystem availability from the declarative registry plus non-secret
+ * per-network env configuration diagnostics (never exposes URLs, values, or secrets).
  */
 export async function GET() {
+  const envCheck = validateNetworkEnvironment();
+  const networkConfig: Record<NetworkId, NetworkConfigDiagnostic> = {
+    solana: {
+      enabled: envCheck.networks.solana.enabled,
+      ok: envCheck.networks.solana.ok,
+      issueCount: envCheck.networks.solana.errors.length,
+    },
+    "solana-devnet": {
+      enabled: envCheck.networks["solana-devnet"].enabled,
+      ok: envCheck.networks["solana-devnet"].ok,
+      issueCount: envCheck.networks["solana-devnet"].errors.length,
+    },
+    robinhood: {
+      enabled: envCheck.networks.robinhood.enabled,
+      ok: envCheck.networks.robinhood.ok,
+      issueCount: envCheck.networks.robinhood.errors.length,
+    },
+    "robinhood-testnet": {
+      enabled: envCheck.networks["robinhood-testnet"].enabled,
+      ok: envCheck.networks["robinhood-testnet"].ok,
+      issueCount: envCheck.networks["robinhood-testnet"].errors.length,
+    },
+  };
+
   const robinhood: ProviderHealthStatus = MARKET_ECOSYSTEMS.robinhood.enabled
     ? { status: "live", providerName: "CoinGecko Onchain", reason: null }
     : {
@@ -40,7 +72,8 @@ export async function GET() {
   const allLive =
     robinhood.status === "live" &&
     solana.status === "live" &&
-    hyperliquid.status === "live";
+    hyperliquid.status === "live" &&
+    envCheck.ok;
 
   return NextResponse.json(
     {
@@ -48,6 +81,10 @@ export async function GET() {
         robinhood,
         solana,
         hyperliquid,
+      },
+      networkConfig: {
+        ok: envCheck.ok,
+        networks: networkConfig,
       },
       fetchedAt: Date.now(),
     },

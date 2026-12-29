@@ -2,12 +2,17 @@ import { Connection, PublicKey, clusterApiUrl } from "@solana/web3.js";
 import {
   createPublicClient,
   erc20Abi,
+  fallback,
   formatUnits,
   http,
   isAddress,
   parseAbi,
 } from "viem";
 import { robinhoodChain } from "@/lib/market-engine";
+import {
+  requireServerRpcUrl,
+  resolveServerFallbackRpcUrl,
+} from "@/lib/networks/rpc";
 import type { CatalogNetwork } from "@/lib/services/market-catalog";
 import type {
   AuthorityVerificationResult,
@@ -287,12 +292,17 @@ export async function verifyRobinhoodContract(
   }
 
   const address = rawAddress.trim() as `0x${string}`;
-  const rpcUrl =
-    process.env.ROBINHOOD_RPC_URL?.trim() ||
-    "https://rpc.mainnet.chain.robinhood.com";
+  const rpcUrl = requireServerRpcUrl("robinhood");
+  const fallbackUrl = resolveServerFallbackRpcUrl("robinhood");
+  const transport = fallbackUrl
+    ? fallback([
+        http(rpcUrl, { timeout: 6_000 }),
+        http(fallbackUrl, { timeout: 6_000 }),
+      ])
+    : http(rpcUrl, { timeout: 6_000 });
   const client = createPublicClient({
     chain: robinhoodChain,
-    transport: http(rpcUrl, { timeout: 6_000 }),
+    transport,
   });
 
   try {

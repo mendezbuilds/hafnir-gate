@@ -1,5 +1,5 @@
-import { clusterApiUrl } from "@solana/web3.js";
 import { afterEach, describe, expect, it } from "vitest";
+import { NETWORK_REGISTRY } from "@/lib/networks/registry";
 import { getSolanaBrowserRpcUrl } from "../lib/solana-rpc";
 
 describe("getSolanaBrowserRpcUrl", () => {
@@ -32,9 +32,11 @@ describe("getSolanaBrowserRpcUrl", () => {
     delete process.env.NEXT_PUBLIC_SOLANA_DEVNET_RPC_URL;
 
     expect(getSolanaBrowserRpcUrl("mainnet-beta")).toBe(
-      clusterApiUrl("mainnet-beta"),
+      NETWORK_REGISTRY.solana.defaultRpcUrl,
     );
-    expect(getSolanaBrowserRpcUrl("devnet")).toBe(clusterApiUrl("devnet"));
+    expect(getSolanaBrowserRpcUrl("devnet")).toBe(
+      NETWORK_REGISTRY["solana-devnet"].defaultRpcUrl,
+    );
   });
 
   it("uses NEXT_PUBLIC_SOLANA_RPC_URL for Mainnet and NEXT_PUBLIC_SOLANA_DEVNET_RPC_URL for Devnet independently", () => {
@@ -56,8 +58,10 @@ describe("getSolanaBrowserRpcUrl", () => {
     process.env.SOLANA_RPC_URL = "https://secret-server-key.example.test";
 
     expect(getSolanaBrowserRpcUrl("mainnet-beta")).toBe(
-      clusterApiUrl("mainnet-beta"),
+      NETWORK_REGISTRY.solana.defaultRpcUrl,
     );
-    expect(getSolanaBrowserRpcUrl("devnet")).toBe(clusterApiUrl("devnet"));
+    expect(getSolanaBrowserRpcUrl("devnet")).toBe(
+      NETWORK_REGISTRY["solana-devnet"].defaultRpcUrl,
+    );
   });
 });

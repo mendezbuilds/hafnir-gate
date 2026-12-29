@@ -15,12 +15,20 @@ const SAMPLE_MINT = "So11111111111111111111111111111111111111112";
 const SAMPLE_WALLET = "4G6WyKp3xPVKwyGsWwSxS7YPVCeqG5MLMn3g6GowSuSQ";
 
 describe("Solscan explorer URL builder", () => {
-  it("resolves cluster safely without leaking devnet to mainnet", () => {
+  it("resolves valid Solana clusters explicitly and fails closed on missing or unknown inputs", () => {
     expect(resolveSolanaCluster("solana")).toBe("mainnet-beta");
     expect(resolveSolanaCluster("mainnet-beta")).toBe("mainnet-beta");
-    expect(resolveSolanaCluster(undefined)).toBe("mainnet-beta");
     expect(resolveSolanaCluster("solana-devnet")).toBe("devnet");
     expect(resolveSolanaCluster("devnet")).toBe("devnet");
+
+    for (const invalid of [undefined, null, "", "mainnet", "testnet", "robinhood", "unknown"]) {
+      expect(() => resolveSolanaCluster(invalid)).toThrow(
+        /Unsupported or missing Solana cluster/i,
+      );
+      expect(() => getSolscanTxUrl(DEVNET_LAUNCH_SIG, invalid)).toThrow(
+        /Unsupported or missing Solana cluster/i,
+      );
+    }
   });
 
   it("builds Mainnet Solscan URLs without ?cluster=devnet", () => {
