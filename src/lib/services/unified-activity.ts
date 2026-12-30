@@ -30,7 +30,7 @@ import {
   awardXpIdempotent,
   evaluateAchievementsForUser,
 } from "@/lib/services/progression/service";
-import { accrueReferralForConfirmedTrade } from "@/lib/services/referrals";
+import { recordTradeRewardsSafely } from "@/lib/services/rewards/ledger";
 
 export type PostTradeStage = "referral" | "arena" | "xp" | "achievements";
 export type PostLaunchStage = "quest" | "xp" | "achievements";
@@ -690,18 +690,17 @@ export async function processConfirmedTradeEffects(
     }
   }
 
-  // 1. Referral earnings (0.05% up to $5.00 cap per referred user)
-  await runAtomicStage("referral", async (tx, locked) => {
-    await accrueReferralForConfirmedTrade(
-      {
-        referredUserId: locked.userId,
-        executionKey: locked.executionKey,
-        network: locked.network,
-        tradeUsdScaled: canonicalTradeUsdScaled,
-        confirmedAt: locked.confirmedAt,
-      },
-      tx,
-    );
+  // 1. Unified trade rewards (20% Trader / 25% Creator / 5% Referral of HAFNIR's actual trade fee).
+  // Non-fatal: a reward error never fails trade confirmation; recovery job reconciles any missing rows.
+  await runAtomicStage("referral", async (_tx, locked) => {
+    const chainFamily =
+      getChainFamilyForNetwork(locked.network) === "evm" ? "evm" : "solana";
+    const executionId =
+      chainFamily === "solana"
+        ? locked.solanaExecutionId
+        : locked.evmExecutionId;
+    if (!executionId) return;
+    await recordTradeRewardsSafely({ chainFamily, executionId });
   });
 
   // 2. Arena daily/weekly missions, mission points/XP, streak, and special quests

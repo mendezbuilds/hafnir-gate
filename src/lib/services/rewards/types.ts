@@ -3,13 +3,21 @@ import { isAddress } from "viem";
 import { z } from "zod";
 
 export const USD_SCALE = BigInt(100_000_000); // 1e8
-export const MINIMUM_PAYOUT_USD_SCALED = BigInt(25) * USD_SCALE; // $25.00 (general / non-referral)
-export const MINIMUM_PAYOUT_USD = "25.00";
-export const REFERRAL_MINIMUM_PAYOUT_USD_SCALED = BigInt(5) * USD_SCALE; // $5.00 (referral-specific)
-export const REFERRAL_MINIMUM_PAYOUT_USD = "5.00";
+export const MINIMUM_PAYOUT_USD_SCALED = BigInt(5) * USD_SCALE; // $5.00 combined available balance
+export const MINIMUM_PAYOUT_USD = "5.00";
+export const REFERRAL_MINIMUM_PAYOUT_USD_SCALED = MINIMUM_PAYOUT_USD_SCALED;
+export const REFERRAL_MINIMUM_PAYOUT_USD = MINIMUM_PAYOUT_USD;
 export const PLATFORM_PAYOUT_FEE_PCT = 0;
+export const PAYOUT_TARGET_HOURS = 8;
+export const SOLANA_USDC_MAINNET_MINT =
+  "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v";
 
-export const PAYOUT_SOURCES = ["referral", "campaign", "general"] as const;
+export const PAYOUT_SOURCES = [
+  "combined",
+  "referral",
+  "campaign",
+  "general",
+] as const;
 export type PayoutSource = (typeof PAYOUT_SOURCES)[number];
 
 export const PAYOUT_NETWORKS = ["solana", "robinhood"] as const;
@@ -20,15 +28,28 @@ export type PayoutDestinationType = (typeof PAYOUT_DESTINATION_TYPES)[number];
 
 export const PAYOUT_STATUSES = [
   "requested",
+  "approved",
   "processing",
   "paid",
+  "rejected",
   "failed",
 ] as const;
 export type PayoutStatus = (typeof PAYOUT_STATUSES)[number];
 
+export function isPayoutsEnabled(): boolean {
+  return process.env.PAYOUTS_ENABLED?.trim().toLowerCase() === "true";
+}
+
+export function maskWalletAddress(address: string | null | undefined): string {
+  const trimmed = address?.trim() ?? "";
+  if (!trimmed) return "••••";
+  if (trimmed.length <= 10) return `${trimmed.slice(0, 2)}•••${trimmed.slice(-2)}`;
+  return `${trimmed.slice(0, 4)}…${trimmed.slice(-4)}`;
+}
+
 export const createPayoutRequestSchema = z.object({
-  network: z.enum(PAYOUT_NETWORKS),
-  payoutSource: z.enum(PAYOUT_SOURCES).default("referral"),
+  network: z.literal("solana").default("solana"),
+  payoutSource: z.enum(PAYOUT_SOURCES).default("combined"),
   destinationType: z.enum(PAYOUT_DESTINATION_TYPES),
   destinationAddress: z.string().trim().min(10).max(128),
   amountUsd: z
@@ -42,13 +63,17 @@ export type CreatePayoutRequestInput = z.infer<typeof createPayoutRequestSchema>
 
 export interface RewardHistoryEntry {
   id: string;
-  source: "referral" | "competition" | "creator";
-  sourceLabel: string;
+  source: "cashback" | "creator" | "referrer" | "referral" | "competition";
+  sourceLabel: string; // Always prop-firm style: "Trader Rewards" | "Creator Rewards" | "Referral Rewards"
   status: string;
   economicsStatus: string;
   assetSymbol: string | null;
   amountUsd: string | null;
-  qualifyingVolumeUsd: string;
+  rewardAssetAmountRaw: string | null;
+  shareBps: number | null;
+  network: string | null;
+  tokenAddress: string | null;
+  holdReason: string | null;
   earnedAt: string;
   approvedAt: string | null;
 }
@@ -57,19 +82,25 @@ export interface PayoutHistoryEntry {
   id: string;
   referenceId: string;
   network: PayoutNetwork;
+  payoutAsset: string;
   destinationType: PayoutDestinationType;
   destinationAddress: string;
+  maskedDestinationAddress: string;
   amountUsd: string;
   platformFeeUsd: string;
   netAmountUsd: string;
+  rewardTypesSummary: string | null;
   networkFeeNote: string;
   status: PayoutStatus;
   txSignature: string | null;
   failureReason: string | null;
+  rejectionReason: string | null;
   certificateReferenceId: string | null;
   requestedAt: string;
+  approvedAt: string | null;
   processingAt: string | null;
   paidAt: string | null;
+  rejectedAt: string | null;
   failedAt: string | null;
 }
 
@@ -81,20 +112,35 @@ export interface ConnectedPayoutWallet {
   walletProvider: string;
 }
 
+export interface RewardsCategorySummary {
+  availableUsd: string;
+  pendingUsd: string;
+  heldUsd: string;
+  count: number;
+}
+
 export interface RewardsOverviewResponse {
   summary: {
     totalEarnedUsd: string;
     availableRewardsUsd: string;
     pendingRewardsUsd: string;
-    reservedRewardsUsd: string;
+    heldRewardsUsd: string;
+    reservedRewardsUsd: string; // requested + approved + processing
     totalPaidUsd: string;
     minimumPayoutUsd: string;
     platformFeePct: number;
+    targetPayoutHours: number;
     isEligibleForPayout: boolean;
     awaitingEconomicsCount: number;
+    byCategory: {
+      trader: RewardsCategorySummary;
+      creator: RewardsCategorySummary;
+      referral: RewardsCategorySummary;
+    };
   };
   settlementStatus: {
     operational: boolean;
+    payoutsEnabled: boolean;
     reason: string;
   };
   connectedWallets: ConnectedPayoutWallet[];
@@ -110,8 +156,9 @@ export interface PayoutCertificateRecord {
   platformFeeUsd: string;
   netAmountUsd: string;
   rewardCategory: string;
+  rewardTypesSummary: string;
   network: PayoutNetwork;
-  destinationAddress: string;
+  maskedDestinationAddress: string;
   txSignature: string;
   issuedAt: string;
   paidAt: string;
@@ -131,14 +178,13 @@ export function parseUsdToScaled(raw: string | null | undefined): bigint {
 }
 
 /**
- * Formats a 1e8-scaled BigInt USD value as a 2-decimal display string (or up to 8 if fractional).
+ * Formats a 1e8-scaled BigInt USD value as a 2-decimal display string (truncates fractions cleanly).
  */
 export function formatScaledUsd2(scaled: bigint): string {
   const negative = scaled < BigInt(0);
   const abs = negative ? -scaled : scaled;
   const whole = abs / USD_SCALE;
   const frac = abs % USD_SCALE;
-  // Round/truncate to 2 decimals for display, preserving exact cents
   const cents = (frac / BigInt(1_000_000)).toString().padStart(2, "0");
   return `${negative ? "-" : ""}${whole.toString()}.${cents}`;
 }
@@ -183,7 +229,7 @@ export function validatePayoutDestinationAddress(
     }
   }
 
-  // Robinhood Chain (EVM, Chain ID 4663)
+  // Robinhood Chain (EVM, Chain ID 4663) — legacy validation helper
   if (!trimmed.startsWith("0x")) {
     return {
       ok: false,

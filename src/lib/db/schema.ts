@@ -1012,8 +1012,99 @@ export const referralRewardLedger = pgTable(
 );
 
 /**
- * Auditable user reward payout requests (0% HAFNIR platform fee, $25 minimum).
- * Reserves requested USD balance while in `requested` or `processing` state.
+ * Unified trade rewards ledger (Phase 2).
+ * Records one immutable row per reconciled TRADE fee per reward type
+ * (`cashback` 20% = Trader Rewards, `creator` 25% = Creator Rewards, `referrer` 5% = Referral Rewards).
+ * Launch / setup fees NEVER create rows here.
+ */
+export const tradeRewardLedger = pgTable(
+  "trade_reward_ledger",
+  {
+    id: text("id").primaryKey(),
+    feeLedgerId: text("fee_ledger_id")
+      .notNull()
+      .references(() => platformFeeLedger.id, { onDelete: "restrict" }),
+    rewardType: text("reward_type").notNull(), // "cashback" | "creator" | "referrer"
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "restrict" }),
+    network: text("network").notNull(), // "solana" | "robinhood"
+    tokenAddress: text("token_address").notNull(),
+    feeAssetAddress: text("fee_asset_address").notNull(),
+    feeAssetSymbol: text("fee_asset_symbol").notNull(),
+    feeAssetDecimals: integer("fee_asset_decimals").notNull(),
+    sourceFeeAmountRaw: text("source_fee_amount_raw").notNull(),
+    shareBps: integer("share_bps").notNull(), // 2000 | 2500 | 500
+    rewardAssetAmountRaw: text("reward_asset_amount_raw").notNull(),
+    usdValuationStatus: text("usd_valuation_status")
+      .default("unavailable")
+      .notNull(), // "available" | "unavailable"
+    feeAssetPriceUsd: numeric("fee_asset_price_usd", {
+      precision: 24,
+      scale: 8,
+    }),
+    rewardUsdAmount: numeric("reward_usd_amount", {
+      precision: 24,
+      scale: 8,
+    }),
+    status: text("status").default("pending").notNull(), // "pending" | "available" | "held_review" | "rejected"
+    holdReason: text("hold_reason"),
+    confirmedAt: timestamp("confirmed_at").notNull(),
+    valuedAt: timestamp("valued_at"),
+    reviewedBy: text("reviewed_by").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    reviewedAt: timestamp("reviewed_at"),
+    createdAt: timestamp("created_at").defaultNow().notNull(),
+    updatedAt: timestamp("updated_at")
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("trade_reward_ledger_fee_type_uidx").on(
+      table.feeLedgerId,
+      table.rewardType,
+    ),
+    check(
+      "trade_reward_ledger_type_chk",
+      sql`${table.rewardType} IN ('cashback', 'creator', 'referrer')`,
+    ),
+    check(
+      "trade_reward_ledger_network_chk",
+      sql`${table.network} IN ('solana', 'robinhood')`,
+    ),
+    check(
+      "trade_reward_ledger_share_bps_chk",
+      sql`${table.shareBps} IN (500, 2000, 2500)`,
+    ),
+    check(
+      "trade_reward_ledger_status_chk",
+      sql`${table.status} IN ('pending', 'available', 'held_review', 'rejected')`,
+    ),
+    check(
+      "trade_reward_ledger_raw_chk",
+      sql`${table.sourceFeeAmountRaw} ~ '^[1-9][0-9]*$' AND ${table.rewardAssetAmountRaw} ~ '^[0-9]+$'`,
+    ),
+    check(
+      "trade_reward_ledger_valuation_chk",
+      sql`(${table.usdValuationStatus} = 'unavailable' AND ${table.feeAssetPriceUsd} IS NULL AND ${table.rewardUsdAmount} IS NULL AND ${table.valuedAt} IS NULL) OR (${table.usdValuationStatus} = 'available' AND ${table.feeAssetPriceUsd} IS NOT NULL AND ${table.rewardUsdAmount} IS NOT NULL AND ${table.valuedAt} IS NOT NULL)`,
+    ),
+    index("trade_reward_ledger_user_status_idx").on(
+      table.userId,
+      table.status,
+      table.confirmedAt,
+    ),
+    index("trade_reward_ledger_status_val_idx").on(
+      table.status,
+      table.usdValuationStatus,
+    ),
+  ],
+);
+
+/**
+ * Auditable user reward payout requests (0% HAFNIR platform fee, $5 combined minimum, Solana USDC).
+ * Reserves requested USD balance while in `requested`, `approved`, or `processing` state.
  */
 export const rewardPayoutRequest = pgTable(
   "reward_payout_request",
@@ -1024,8 +1115,12 @@ export const rewardPayoutRequest = pgTable(
     userId: text("user_id")
       .notNull()
       .references(() => user.id, { onDelete: "restrict" }),
-    network: text("network").notNull(), // "solana" | "robinhood"
-    payoutSource: text("payout_source").default("general").notNull(), // "referral" | "campaign" | "general"
+    network: text("network").notNull(), // "solana" | "robinhood" (legacy rows)
+    payoutSource: text("payout_source").default("combined").notNull(), // "combined" | "referral" | "campaign" | "general"
+    payoutAsset: text("payout_asset").default("USDC").notNull(),
+    payoutAssetMint: text("payout_asset_mint"),
+    payoutAmountRaw: text("payout_amount_raw"),
+    rewardTypesSummary: text("reward_types_summary"),
     destinationType: text("destination_type").notNull(), // "connected" | "external"
     destinationAddress: text("destination_address").notNull(),
     destinationAddressNormalized: text("destination_address_normalized").notNull(),
@@ -1039,9 +1134,18 @@ export const rewardPayoutRequest = pgTable(
       .notNull(),
     netAmountUsd: numeric("net_amount_usd", { precision: 24, scale: 8 }).notNull(),
     networkFeeNote: text("network_fee_note").notNull(),
-    status: text("status").default("requested").notNull(), // "requested" | "processing" | "paid" | "failed"
+    status: text("status").default("requested").notNull(), // "requested" | "approved" | "processing" | "paid" | "rejected" | "failed"
     txSignature: text("tx_signature"),
     failureReason: text("failure_reason"),
+    rejectionReason: text("rejection_reason"),
+    approvedAt: timestamp("approved_at"),
+    approvedBy: text("approved_by").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    rejectedAt: timestamp("rejected_at"),
+    rejectedBy: text("rejected_by").references(() => user.id, {
+      onDelete: "set null",
+    }),
     requestedAt: timestamp("requested_at").defaultNow().notNull(),
     processingAt: timestamp("processing_at"),
     paidAt: timestamp("paid_at"),
@@ -1063,20 +1167,23 @@ export const rewardPayoutRequest = pgTable(
     ),
     check(
       "reward_payout_request_status_chk",
-      sql`${table.status} IN ('requested', 'processing', 'paid', 'failed')`,
+      sql`${table.status} IN ('requested', 'approved', 'processing', 'paid', 'rejected', 'failed')`,
     ),
     check(
       "reward_payout_request_payout_source_chk",
-      sql`${table.payoutSource} IN ('referral', 'campaign', 'general')`,
+      sql`${table.payoutSource} IN ('combined', 'referral', 'campaign', 'general')`,
     ),
     check(
       "reward_payout_request_min_amount_chk",
-      sql`((${table.payoutSource} = 'referral' AND ${table.amountUsd} >= 5.00000000) OR (${table.payoutSource} <> 'referral' AND ${table.amountUsd} >= 25.00000000)) AND ${table.platformFeeUsd} = 0.00000000 AND ${table.netAmountUsd} = ${table.amountUsd}`,
+      sql`${table.amountUsd} >= 5.00000000 AND ${table.platformFeeUsd} = 0.00000000 AND ${table.netAmountUsd} = ${table.amountUsd}`,
     ),
     check(
       "reward_payout_request_paid_tx_chk",
       sql`${table.status} <> 'paid' OR (${table.txSignature} IS NOT NULL AND ${table.paidAt} IS NOT NULL)`,
     ),
+    uniqueIndex("reward_payout_request_tx_sig_uidx")
+      .on(table.txSignature)
+      .where(sql`${table.txSignature} IS NOT NULL`),
     index("reward_payout_request_user_status_idx").on(
       table.userId,
       table.status,
@@ -1130,6 +1237,7 @@ export const rewardPayoutCertificate = pgTable(
     recipientDisplayName: text("recipient_display_name").notNull(),
     amountUsd: numeric("amount_usd", { precision: 24, scale: 8 }).notNull(),
     rewardCategory: text("reward_category").notNull(),
+    rewardTypesSummary: text("reward_types_summary"),
     network: text("network").notNull(),
     destinationAddress: text("destination_address").notNull(),
     txSignature: text("tx_signature").notNull(),
@@ -1142,7 +1250,7 @@ export const rewardPayoutCertificate = pgTable(
 
 /**
  * Tracks payout-eligibility email notification cycles per user so users are not
- * spammed on every subsequent reward credit while already >= $25 eligible.
+ * spammed on every subsequent reward credit while already >= $5 eligible.
  */
 export const rewardNotificationCycle = pgTable("reward_notification_cycle", {
   userId: text("user_id")

@@ -210,6 +210,7 @@ describe("Rewards & Payouts service safeguards", () => {
   });
 
   it("serializes concurrent createPayoutRequest calls per user so total reserved never exceeds available balance", async () => {
+    process.env.PAYOUTS_ENABLED = "true";
     const payouts: Array<{
       id: string;
       status: string;
@@ -260,9 +261,10 @@ describe("Rewards & Payouts service safeguards", () => {
                     }
                     return Promise.resolve([
                       {
-                        economicsStatus: "configured",
-                        rewardStatus: "approved",
-                        rewardAmount: "60.00000000",
+                        rewardType: "cashback",
+                        status: "available",
+                        usdValuationStatus: "available",
+                        rewardUsdAmount: "60.00000000",
                       },
                     ]);
                   },
@@ -343,10 +345,11 @@ describe("Rewards & Payouts service safeguards", () => {
     expect(r2.ok).toBe(false);
     if (!r2.ok) {
       expect(r2.status).toBe(400);
-      expect(r2.error).toContain("exceeds confirmed available rewards");
+      expect(r2.error).toContain("exceeds available rewards");
     }
     expect(payouts).toHaveLength(1);
     expect(payouts[0]?.amountUsd).toBe("40.00000000");
+    delete process.env.PAYOUTS_ENABLED;
   });
 
   it("claims eligibility notification cycle atomically and handles delivery failures without duplicate sends", async () => {

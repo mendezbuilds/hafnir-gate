@@ -10,6 +10,7 @@ import {
 } from "@/lib/services/activity";
 import { getDb } from "@/lib/db";
 import { processConfirmedTradeEffects } from "@/lib/services/unified-activity";
+import { recordTradeRewardsSafely } from "@/lib/services/rewards/ledger";
 import {
   isProductionRewardsEligibleNetwork,
   ROBINHOOD_MAINNET_CHAIN_ID,
@@ -342,6 +343,11 @@ export async function confirmAndReconcileEvmTrade(
         }
       }
     }
+
+    await recordTradeRewardsSafely({
+      chainFamily: "evm",
+      executionId: trade.id,
+    });
 
     return { ok: true, data: serializeEvmTradeRecord(trade) };
   }

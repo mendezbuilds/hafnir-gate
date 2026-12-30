@@ -17,6 +17,7 @@ import {
 } from "@/lib/services/activity";
 import { getDb } from "@/lib/db";
 import { processConfirmedTradeEffects } from "@/lib/services/unified-activity";
+import { recordTradeRewardsSafely } from "@/lib/services/rewards/ledger";
 import {
   isProductionFeeLedgerEligibleNetwork,
   isProductionRewardsEligibleNetwork,
@@ -3147,6 +3148,11 @@ export async function confirmAndReconcileSolanaTrade(
         }
       }
     }
+
+    await recordTradeRewardsSafely({
+      chainFamily: "solana",
+      executionId: trade.id,
+    });
 
     return { ok: true, data: serializeTradeRecord(trade) };
   }

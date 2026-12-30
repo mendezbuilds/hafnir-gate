@@ -3,7 +3,10 @@ import { NextResponse } from "next/server";
 import { requireNotSuspended } from "@/lib/auth/authorization";
 import { getServerSession } from "@/lib/auth/session";
 import { checkDistributedRateLimit } from "@/lib/services/rate-limit/distributed";
-import { createPayoutRequest } from "@/lib/services/rewards";
+import {
+  createPayoutRequest,
+  isPayoutsEnabled,
+} from "@/lib/services/rewards";
 
 export async function POST(request: NextRequest) {
   const session = await getServerSession();
@@ -14,6 +17,16 @@ export async function POST(request: NextRequest) {
   const authz = await requireNotSuspended(session.user.id);
   if (!authz.ok) {
     return NextResponse.json({ error: authz.error }, { status: authz.status });
+  }
+
+  if (!isPayoutsEnabled()) {
+    return NextResponse.json(
+      {
+        error:
+          "Payout requests are currently disabled (PAYOUTS_ENABLED is off).",
+      },
+      { status: 403 },
+    );
   }
 
   const rl = await checkDistributedRateLimit({

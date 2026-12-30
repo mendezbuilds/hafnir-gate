@@ -7,32 +7,23 @@ import {
   Award,
   CheckCircle2,
   Clock,
-  DollarSign,
   FileCheck2,
   Flame,
   Gift,
   Layers,
   ShieldCheck,
-  Sparkles,
-  Trophy,
   Users,
   Wallet,
 } from "lucide-react";
 import Link from "next/link";
 import { useMemo, useState } from "react";
 import { PageContainer } from "@/components/layout/PageContainer";
-import {
-  Badge,
-  Button,
-  EmptyState,
-  GlassPanel,
-  Input,
-} from "@/components/ui";
+import { Badge, Button, EmptyState, GlassPanel, Input } from "@/components/ui";
 import {
   MINIMUM_PAYOUT_USD,
+  PAYOUT_TARGET_HOURS,
   validatePayoutDestinationAddress,
   type PayoutDestinationType,
-  type PayoutNetwork,
   type PayoutStatus,
   type RewardsOverviewResponse,
 } from "@/lib/services/rewards/types";
@@ -42,33 +33,34 @@ interface RewardsClientProps {
   openPayoutInitially?: boolean;
 }
 
-type CategoryFilter =
-  | "all"
-  | "referral"
-  | "creator"
-  | "competition"
-  | "campaign";
+type CategoryFilter = "all" | "cashback" | "creator" | "referrer";
 
 function payoutStatusBadge(status: PayoutStatus) {
   if (status === "paid") return { variant: "positive" as const, label: "Paid" };
-  if (status === "processing")
-    return { variant: "emerald" as const, label: "Processing" };
-  if (status === "failed")
-    return { variant: "negative" as const, label: "Failed" };
+  if (status === "approved" || status === "processing")
+    return {
+      variant: "emerald" as const,
+      label: status === "approved" ? "Approved" : "Processing",
+    };
+  if (status === "rejected" || status === "failed")
+    return {
+      variant: "negative" as const,
+      label: status === "rejected" ? "Rejected" : "Failed",
+    };
   return { variant: "warning" as const, label: "Requested" };
 }
 
 function rewardStatusBadge(status: string) {
-  if (status === "approved" || status === "paid") return "positive" as const;
+  if (status === "available" || status === "approved" || status === "paid")
+    return "positive" as const;
   if (status === "rejected") return "negative" as const;
-  if (status === "earned" || status === "pending_review")
-    return "warning" as const;
+  if (status === "held_review" || status === "pending") return "warning" as const;
   return "neutral" as const;
 }
 
-function shortenAddress(address: string): string {
-  if (address.length <= 14) return address;
-  return `${address.slice(0, 6)}…${address.slice(-6)}`;
+function rewardStatusLabel(status: string) {
+  if (status === "held_review") return "Held for Review";
+  return status.replaceAll("_", " ");
 }
 
 export function RewardsClient({
@@ -90,148 +82,30 @@ export function RewardsClient({
       refetchOnWindowFocus: false,
     });
 
-  // Referral Rewards balances come directly from authoritative server ledger summaries.
-  // Trader Cashback is marked "Coming Soon" and payout requests stay disabled until Phase 2.
-  const referralMetrics = useMemo(() => {
-    const referralActivity = overview.rewardHistory.filter(
-      (r) => r.source === "referral",
-    );
-
-    const availableUsd = overview.summary.availableRewardsUsd;
-    const availableNum = Number(availableUsd) || 0;
-    const totalEarnedUsd = overview.summary.totalEarnedUsd;
-    const pendingUsd = overview.summary.pendingRewardsUsd;
-    const totalPaidUsd = overview.summary.totalPaidUsd;
-    const minUsd = overview.summary.minimumPayoutUsd || MINIMUM_PAYOUT_USD;
-    const minNum = Number(minUsd) || Number(MINIMUM_PAYOUT_USD);
-    const isEligible =
-      availableNum >= minNum && overview.summary.isEligibleForPayout;
-    const progressPct = Math.min(
-      100,
-      Math.max(0, Math.round((availableNum / minNum) * 100)),
-    );
-    const remainingUsd = Math.max(0, minNum - availableNum).toFixed(2);
-    const hasConfigured =
-      referralActivity.some((item) => item.economicsStatus === "configured") ||
-      availableNum > 0 ||
-      Number(totalEarnedUsd) > 0;
-    const hasAwaitingEconomics =
-      overview.summary.awaitingEconomicsCount > 0 ||
-      referralActivity.some((item) => item.status === "awaiting_economics");
-
-    const status = hasConfigured
-      ? isEligible
-        ? "Eligible"
-        : "Active"
-      : hasAwaitingEconomics
-        ? "Awaiting Economics"
-        : "No Rewards Yet";
-
-    return {
-      referralActivity,
-      availableUsd,
-      availableNum,
-      totalEarnedUsd,
-      pendingUsd,
-      totalPaidUsd,
-      minUsd,
-      activityCount: referralActivity.length,
-      status,
-      isEligible,
-      progressPct,
-      remainingUsd,
-    };
-  }, [overview.rewardHistory, overview.summary]);
-
-  // Real per-category summaries for additional HAFNIR reward programmes (never fabricated)
-  const additionalCategories = useMemo(() => {
-    const summarize = (source: "creator" | "competition") => {
-      const items = overview.rewardHistory.filter((r) => r.source === source);
-      let balance = 0;
-      let earned = 0;
-      let hasConfigured = false;
-      let hasAwaitingEconomics = false;
-
-      for (const item of items) {
-        if (item.economicsStatus === "configured") {
-          hasConfigured = true;
-          const amt = Number(item.amountUsd ?? "0") || 0;
-          earned += amt;
-          if (item.status === "approved") {
-            balance += amt;
-          }
-        } else if (item.status === "awaiting_economics") {
-          hasAwaitingEconomics = true;
-        }
-      }
-
-      const status = hasConfigured
-        ? "Active"
-        : hasAwaitingEconomics
-          ? "Awaiting Economics"
-          : "Not Yet Configured";
-
-      return {
-        balanceUsd: balance.toFixed(2),
-        earnedUsd: earned.toFixed(2),
-        status,
-        hasActivity: items.length > 0,
-      };
-    };
-
-    const creator = summarize("creator");
-    const competition = summarize("competition");
-
-    return [
-      {
-        id: "cashback",
-        label: "Trader Cashback",
-        balanceUsd: "0.00",
-        earnedUsd: "0.00",
-        status: "Coming Soon",
-        icon: Flame,
-        active: false,
-      },
-      {
-        id: "creator",
-        label: "Creator Rewards",
-        balanceUsd: creator.balanceUsd,
-        earnedUsd: creator.earnedUsd,
-        status: creator.status,
-        icon: Layers,
-        active: creator.hasActivity,
-      },
-      {
-        id: "competition",
-        label: "Competition Rewards",
-        balanceUsd: competition.balanceUsd,
-        earnedUsd: competition.earnedUsd,
-        status: competition.status,
-        icon: Trophy,
-        active: competition.hasActivity,
-      },
-      {
-        id: "campaign",
-        label: "Special / Campaign Rewards",
-        balanceUsd: "0.00",
-        earnedUsd: "0.00",
-        status: "Not Yet Configured",
-        icon: Sparkles,
-        active: false,
-      },
-    ];
-  }, [overview.rewardHistory]);
-
-  const payoutsEnabled = false;
-  const [showPayoutForm, setShowPayoutForm] = useState(
-    Boolean(openPayoutInitially && payoutsEnabled),
+  const payoutsEnabled = overview.settlementStatus.payoutsEnabled;
+  const minUsd = overview.summary.minimumPayoutUsd || MINIMUM_PAYOUT_USD;
+  const minNum = Number(minUsd) || Number(MINIMUM_PAYOUT_USD);
+  const availableNum = Number(overview.summary.availableRewardsUsd) || 0;
+  const canRequestPayout =
+    payoutsEnabled &&
+    overview.summary.isEligibleForPayout &&
+    availableNum >= minNum;
+  const progressPct = Math.min(
+    100,
+    Math.max(0, Math.round((availableNum / minNum) * 100)),
   );
-  const [network, setNetwork] = useState<PayoutNetwork>("solana");
+  const remainingUsd = Math.max(0, minNum - availableNum).toFixed(2);
+
+  const [showPayoutForm, setShowPayoutForm] = useState(
+    Boolean(openPayoutInitially && canRequestPayout),
+  );
   const [destinationType, setDestinationType] =
     useState<PayoutDestinationType>("connected");
   const [externalAddress, setExternalAddress] = useState("");
   const [selectedWalletId, setSelectedWalletId] = useState<string>("");
-  const [amountInput, setAmountInput] = useState(referralMetrics.availableUsd);
+  const [amountInput, setAmountInput] = useState(
+    overview.summary.availableRewardsUsd,
+  );
   const [reviewStep, setReviewStep] = useState(false);
   const [formError, setFormError] = useState<string | null>(null);
   const [successNote, setSuccessNote] = useState<string | null>(null);
@@ -239,18 +113,22 @@ export function RewardsClient({
 
   const filteredRewardHistory = useMemo(() => {
     if (categoryFilter === "all") return overview.rewardHistory;
-    if (categoryFilter === "campaign") return [];
+    if (categoryFilter === "referrer") {
+      return overview.rewardHistory.filter(
+        (r) => r.source === "referrer" || r.source === "referral",
+      );
+    }
     return overview.rewardHistory.filter((r) => r.source === categoryFilter);
   }, [categoryFilter, overview.rewardHistory]);
 
-  const matchingWallets = useMemo(() => {
-    const family = network === "solana" ? "solana" : "evm";
-    return overview.connectedWallets.filter((w) => w.chainFamily === family);
-  }, [network, overview.connectedWallets]);
+  const solanaWallets = useMemo(
+    () => overview.connectedWallets.filter((w) => w.chainFamily === "solana"),
+    [overview.connectedWallets],
+  );
 
   const activeConnectedWallet =
-    matchingWallets.find((w) => w.id === selectedWalletId) ??
-    matchingWallets[0] ??
+    solanaWallets.find((w) => w.id === selectedWalletId) ??
+    solanaWallets[0] ??
     null;
 
   const effectiveDestination =
@@ -260,15 +138,14 @@ export function RewardsClient({
 
   const addressValidation = useMemo(() => {
     if (!effectiveDestination) return null;
-    return validatePayoutDestinationAddress(network, effectiveDestination);
-  }, [network, effectiveDestination]);
+    return validatePayoutDestinationAddress("solana", effectiveDestination);
+  }, [effectiveDestination]);
 
-  const minNum = Number(referralMetrics.minUsd || MINIMUM_PAYOUT_USD);
   const requestedNum = Number(amountInput);
   const amountValid =
     Number.isFinite(requestedNum) &&
     requestedNum >= minNum &&
-    requestedNum <= referralMetrics.availableNum;
+    requestedNum <= availableNum;
 
   const payoutMutation = useMutation({
     mutationFn: async () => {
@@ -276,8 +153,8 @@ export function RewardsClient({
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify({
-          network,
-          payoutSource: "referral",
+          network: "solana",
+          payoutSource: "combined",
           destinationType,
           destinationAddress: effectiveDestination,
           amountUsd: amountInput.trim(),
@@ -297,7 +174,7 @@ export function RewardsClient({
       setReviewStep(false);
       setShowPayoutForm(false);
       setSuccessNote(
-        `Referral Rewards payout request ${data.payout?.referenceId ?? ""} for $${data.payout?.amountUsd ?? amountInput} recorded with 0% HAFNIR fee.`,
+        `Payout request ${data.payout?.referenceId ?? ""} for $${data.payout?.amountUsd ?? amountInput} USDC on Solana submitted. Target settlement: within ${PAYOUT_TARGET_HOURS} hours.`,
       );
       void queryClient.invalidateQueries({ queryKey: ["rewards-overview"] });
     },
@@ -311,26 +188,26 @@ export function RewardsClient({
   const handleOpenReview = () => {
     setFormError(null);
     if (!payoutsEnabled) {
-      setFormError("Payout requests are disabled until Phase 2.");
+      setFormError("Payout requests are currently paused.");
       return;
     }
-    if (!referralMetrics.isEligible) {
+    if (!overview.summary.isEligibleForPayout) {
       setFormError(
-        `Minimum payout eligibility is $${referralMetrics.minUsd} in confirmed available Referral Rewards.`,
+        `Minimum payout is $${minUsd} across your combined available balance.`,
       );
       return;
     }
     if (!amountValid) {
       setFormError(
-        `Enter an amount between $${referralMetrics.minUsd} and $${referralMetrics.availableUsd}.`,
+        `Enter an amount between $${minUsd} and $${overview.summary.availableRewardsUsd}.`,
       );
       return;
     }
     if (!effectiveDestination) {
       setFormError(
         destinationType === "connected"
-          ? `No connected ${network === "solana" ? "Solana" : "EVM"} wallet found. Link one in Settings or choose External Wallet.`
-          : "Enter a destination wallet address.",
+          ? "No connected Solana wallet found. Link one in Settings or choose External Wallet."
+          : "Enter a Solana destination wallet address.",
       );
       return;
     }
@@ -341,29 +218,58 @@ export function RewardsClient({
     setReviewStep(true);
   };
 
+  const categoryCards = [
+    {
+      id: "trader",
+      label: "Trader Rewards",
+      share: "20% of HAFNIR trade fee",
+      availableUsd: overview.summary.byCategory.trader.availableUsd,
+      pendingUsd: overview.summary.byCategory.trader.pendingUsd,
+      heldUsd: overview.summary.byCategory.trader.heldUsd,
+      icon: Flame,
+    },
+    {
+      id: "creator",
+      label: "Creator Rewards",
+      share: "25% on HAFNIR-launched tokens",
+      availableUsd: overview.summary.byCategory.creator.availableUsd,
+      pendingUsd: overview.summary.byCategory.creator.pendingUsd,
+      heldUsd: overview.summary.byCategory.creator.heldUsd,
+      icon: Layers,
+    },
+    {
+      id: "referral",
+      label: "Referral Rewards",
+      share: "5% from first trade · no cap",
+      availableUsd: overview.summary.byCategory.referral.availableUsd,
+      pendingUsd: overview.summary.byCategory.referral.pendingUsd,
+      heldUsd: overview.summary.byCategory.referral.heldUsd,
+      icon: Users,
+    },
+  ];
+
   return (
     <PageContainer className="gap-5">
-      {/* Page Intro Strip */}
+      {/* Header */}
       <div className="flex flex-col gap-2">
         <p className="font-mono text-[10px] font-semibold uppercase tracking-[0.24em] text-[#3ef58a]">
-          HAFNIR REWARDS ARCHITECTURE
+          HAFNIR REWARD PAYOUTS
         </p>
         <h2 className="hafnir-display text-2xl font-bold tracking-tight text-[#f4f8fa] sm:text-3xl">
           REWARDS &amp;{" "}
           <span className="font-editorial-serif font-normal italic text-[#84fbe0]">
-            Settlement.
+            Payouts.
           </span>
         </h2>
         <p className="max-w-2xl text-xs leading-relaxed text-[#96aab6] sm:text-sm">
-          Unified view of HAFNIR reward programmes showing authoritative
-          Referral Rewards balances. Trader Cashback is Coming Soon and payout
-          requests are disabled until Phase 2.
+          Earn Trader Rewards, Creator Rewards, and Referral Rewards from
+          reconciled production trade fees. Payouts are sent in USDC on Solana
+          with 0% HAFNIR fee (target: within {PAYOUT_TARGET_HOURS} hours).
         </p>
       </div>
 
-      {/* Primary Centerpiece: Referral Rewards + Payout Status */}
+      {/* Main Balance & Request Payout Split */}
       <section className="grid grid-cols-1 gap-4 lg:grid-cols-12">
-        {/* Featured Referral Rewards Card */}
         <GlassPanel
           variant="emerald"
           padding="lg"
@@ -373,61 +279,58 @@ export function RewardsClient({
             <div>
               <div className="flex flex-wrap items-center gap-2">
                 <Badge variant="emerald" dot>
-                  Referral Rewards
+                  Available Balance
                 </Badge>
-                <Badge
-                  variant={referralMetrics.isEligible ? "positive" : "neutral"}
-                >
-                  {referralMetrics.status}
-                </Badge>
+                <Badge variant="silver">Paid in USDC · Solana</Badge>
               </div>
               <p className="mt-4 font-mono text-[10px] uppercase tracking-[0.2em] text-[#8fa3ae]">
-                Available Referral Rewards
+                Combined Available Rewards
               </p>
               <p className="mt-1 font-mono text-4xl font-bold tracking-tight text-[#f4f8fa] tabular-nums sm:text-5xl">
-                ${referralMetrics.availableUsd}
+                ${overview.summary.availableRewardsUsd}
               </p>
             </div>
             <span className="flex h-11 w-11 shrink-0 items-center justify-center rounded-2xl border border-[#19e6a2]/35 bg-[#19e6a2]/14 text-[#84fbe0]">
-              <Users className="h-5 w-5" />
+              <Gift className="h-5 w-5" />
             </span>
           </div>
 
-          <div className="grid grid-cols-1 gap-3 border-t border-white/[0.08] pt-4 sm:grid-cols-3">
+          <div className="grid grid-cols-2 gap-3 border-t border-white/[0.08] pt-4 sm:grid-cols-4">
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
               <p className="font-mono text-[10px] uppercase tracking-wider text-[#6d828e]">
-                Total Referral Earned
+                Pending
               </p>
-              <p className="mt-1 font-mono text-lg font-semibold text-[#f4f8fa] tabular-nums">
-                ${referralMetrics.totalEarnedUsd}
+              <p className="mt-1 font-mono text-base font-semibold text-[#cfdce3] tabular-nums">
+                ${overview.summary.pendingRewardsUsd}
               </p>
             </div>
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
               <p className="font-mono text-[10px] uppercase tracking-wider text-[#6d828e]">
-                Pending Referral
+                Held Review
               </p>
-              <p className="mt-1 font-mono text-lg font-semibold text-[#cfdce3] tabular-nums">
-                ${referralMetrics.pendingUsd}
+              <p className="mt-1 font-mono text-base font-semibold text-[#f6cb78] tabular-nums">
+                ${overview.summary.heldRewardsUsd}
               </p>
             </div>
             <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
               <p className="font-mono text-[10px] uppercase tracking-wider text-[#6d828e]">
-                Referral Activity
+                Requested
               </p>
-              <p className="mt-1 font-mono text-lg font-semibold text-[#84fbe0] tabular-nums">
-                {referralMetrics.activityCount}{" "}
-                {referralMetrics.activityCount === 1 ? "event" : "events"}
+              <p className="mt-1 font-mono text-base font-semibold text-[#84fbe0] tabular-nums">
+                ${overview.summary.reservedRewardsUsd}
+              </p>
+            </div>
+            <div className="rounded-xl border border-white/[0.07] bg-white/[0.025] p-3">
+              <p className="font-mono text-[10px] uppercase tracking-wider text-[#6d828e]">
+                Total Paid
+              </p>
+              <p className="mt-1 font-mono text-base font-semibold text-[#19e6a2] tabular-nums">
+                ${overview.summary.totalPaidUsd}
               </p>
             </div>
           </div>
-
-          <p className="text-xs leading-relaxed text-[#8fa3ae]">
-            Balances reflect confirmed Referral Rewards from HAFNIR&apos;s server
-            ledger. Trader Cashback is Coming Soon.
-          </p>
         </GlassPanel>
 
-        {/* Payout Eligibility Card (Disabled until Phase 2) */}
         <GlassPanel
           padding="lg"
           className="flex flex-col justify-between gap-4 border border-white/[0.1] lg:col-span-5"
@@ -435,99 +338,115 @@ export function RewardsClient({
           <div className="space-y-3.5">
             <div className="flex flex-wrap items-center justify-between gap-2">
               <span className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#84fbe0]">
-                PAYOUT STATUS
+                PAYOUT ELIGIBILITY
               </span>
-              <Badge variant="neutral" dot>
-                Disabled until Phase 2
-              </Badge>
+              {!payoutsEnabled ? (
+                <Badge variant="neutral" dot>
+                  Paused
+                </Badge>
+              ) : overview.summary.isEligibleForPayout ? (
+                <Badge variant="positive" dot>
+                  Eligible
+                </Badge>
+              ) : (
+                <Badge variant="warning" dot>
+                  In Progress
+                </Badge>
+              )}
             </div>
 
             <div className="flex items-baseline justify-between gap-2">
               <div>
-                <p className="text-xs text-[#8fa3ae]">
-                  Available Referral Rewards
-                </p>
-                <p className="mt-0.5 font-mono text-3xl font-bold text-[#f4f8fa] tabular-nums">
-                  ${referralMetrics.availableUsd}
+                <p className="text-xs text-[#8fa3ae]">Minimum Payout</p>
+                <p className="mt-0.5 font-mono text-2xl font-bold text-[#f4f8fa] tabular-nums">
+                  ${minUsd}
                 </p>
               </div>
               <div className="text-right">
-                <p className="text-xs text-[#8fa3ae]">Minimum Payout</p>
-                <p className="mt-0.5 font-mono text-sm font-semibold text-[#84fbe0] tabular-nums">
-                  ${referralMetrics.minUsd}
+                <p className="text-xs text-[#8fa3ae]">Target Time</p>
+                <p className="mt-0.5 font-mono text-sm font-semibold text-[#84fbe0]">
+                  Within {PAYOUT_TARGET_HOURS} hours
                 </p>
               </div>
             </div>
 
-            {/* Progress Bar */}
             <div className="space-y-1.5">
               <div className="h-2.5 w-full overflow-hidden rounded-full border border-white/[0.08] bg-[#04070a]">
                 <div
                   className={`h-full rounded-full transition-all duration-300 ${
-                    referralMetrics.isEligible
+                    overview.summary.isEligibleForPayout
                       ? "bg-gradient-to-r from-[#19e6a2] to-[#84fbe0]"
                       : "bg-[#19e6a2]/75"
                   }`}
-                  style={{ width: `${referralMetrics.progressPct}%` }}
+                  style={{ width: `${progressPct}%` }}
                   role="progressbar"
-                  aria-valuenow={referralMetrics.progressPct}
+                  aria-valuenow={progressPct}
                   aria-valuemin={0}
                   aria-valuemax={100}
-                  aria-label="Referral Rewards payout eligibility progress"
+                  aria-label="Combined payout eligibility progress"
                 />
               </div>
               <div className="flex items-center justify-between font-mono text-[11px]">
                 <span className="text-[#96aab6]">
-                  {referralMetrics.progressPct}% of ${referralMetrics.minUsd}
+                  {progressPct}% of ${minUsd}
                 </span>
                 <span className="text-[#84fbe0]">
-                  HAFNIR Payout Fee: {overview.summary.platformFeePct}%
+                  HAFNIR Fee: {overview.summary.platformFeePct}%
                 </span>
               </div>
             </div>
 
-            <div className="flex items-start gap-2 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 text-xs text-[#96aab6]">
-              <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#f0b44c]" />
-              <span>
-                Payout requests are disabled until Phase 2 settlement
-                activation. Your confirmed Referral Rewards balance continues to
-                track accurately.
-              </span>
-            </div>
+            {!payoutsEnabled ? (
+              <div className="flex items-start gap-2 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 text-xs text-[#96aab6]">
+                <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#f0b44c]" />
+                <span>
+                  Payout requests are currently paused. Once enabled, payouts
+                  are paid in USDC on Solana within {PAYOUT_TARGET_HOURS} hours.
+                </span>
+              </div>
+            ) : overview.summary.isEligibleForPayout ? (
+              <div className="flex items-start gap-2 rounded-xl border border-[#19e6a2]/30 bg-[#19e6a2]/10 p-3 text-xs text-[#84fbe0]">
+                <CheckCircle2 className="mt-0.5 h-4 w-4 shrink-0 text-[#19e6a2]" />
+                <span>
+                  Your combined balance meets the ${minUsd} minimum. Request a
+                  USDC payout on Solana (target: within {PAYOUT_TARGET_HOURS}{" "}
+                  hours).
+                </span>
+              </div>
+            ) : (
+              <div className="flex items-start gap-2 rounded-xl border border-white/[0.08] bg-white/[0.025] p-3 text-xs text-[#96aab6]">
+                <Clock className="mt-0.5 h-4 w-4 shrink-0 text-[#f0b44c]" />
+                <span>
+                  <strong className="text-[#f4f8fa]">${remainingUsd}</strong>{" "}
+                  more in available rewards required to unlock Request Payout.
+                </span>
+              </div>
+            )}
           </div>
 
-          <div className="space-y-3 border-t border-white/[0.07] pt-3">
-            <Button
-              type="button"
-              variant="primary"
-              size="lg"
-              className="w-full"
-              disabled
-              leftIcon={<ArrowUpRight className="h-4 w-4" />}
-              onClick={() => {
-                setSuccessNote(null);
-                setFormError(null);
-                setReviewStep(false);
-                setAmountInput(referralMetrics.availableUsd);
-                setShowPayoutForm(false);
-              }}
-            >
-              Payouts Coming in Phase 2
-            </Button>
-
-            <div className="flex items-center justify-between font-mono text-[11px] text-[#6d828e]">
-              <span>Total Paid</span>
-              <span className="font-semibold text-[#19e6a2] tabular-nums">
-                ${referralMetrics.totalPaidUsd}
-              </span>
-            </div>
-          </div>
+          <Button
+            type="button"
+            variant="primary"
+            size="lg"
+            className="w-full"
+            disabled={!canRequestPayout}
+            leftIcon={<ArrowUpRight className="h-4 w-4" />}
+            onClick={() => {
+              setSuccessNote(null);
+              setFormError(null);
+              setReviewStep(false);
+              setAmountInput(overview.summary.availableRewardsUsd);
+              setShowPayoutForm((v) => !v);
+            }}
+          >
+            Request Payout
+          </Button>
         </GlassPanel>
       </section>
 
-      {/* Additional Reward Categories Breakdown */}
-      <section className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
-        {additionalCategories.map((cat) => {
+      {/* Reward Category Cards */}
+      <section className="grid grid-cols-1 gap-3 md:grid-cols-3">
+        {categoryCards.map((cat) => {
           const Icon = cat.icon;
           return (
             <GlassPanel
@@ -535,34 +454,34 @@ export function RewardsClient({
               padding="md"
               className="flex flex-col justify-between gap-3"
             >
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-semibold text-[#d2e2eb]">
-                  {cat.label}
-                </span>
+              <div className="flex items-start justify-between gap-2">
+                <div>
+                  <span className="text-xs font-semibold text-[#f4f8fa]">
+                    {cat.label}
+                  </span>
+                  <p className="mt-0.5 font-mono text-[10px] text-[#84fbe0]">
+                    {cat.share}
+                  </p>
+                </div>
                 <span className="flex h-8 w-8 items-center justify-center rounded-xl border border-white/[0.08] bg-white/[0.03] text-[#84fbe0]">
                   <Icon className="h-4 w-4" />
                 </span>
               </div>
-
               <div className="flex items-baseline justify-between gap-2">
-                <div>
-                  <span className="font-mono text-xl font-bold text-[#f4f8fa] tabular-nums">
-                    ${cat.balanceUsd}
-                  </span>
-                  <p className="mt-0.5 font-mono text-[10px] text-[#6d828e]">
-                    Earned ${cat.earnedUsd}
-                  </p>
-                </div>
-                <Badge variant={cat.active ? "emerald" : "neutral"}>
-                  {cat.status}
-                </Badge>
+                <span className="font-mono text-2xl font-bold text-[#f4f8fa] tabular-nums">
+                  ${cat.availableUsd}
+                </span>
+                <span className="font-mono text-[10px] text-[#6d828e]">
+                  Pending ${cat.pendingUsd}
+                  {Number(cat.heldUsd) > 0 ? ` · Held $${cat.heldUsd}` : ""}
+                </span>
               </div>
             </GlassPanel>
           );
         })}
       </section>
 
-      {/* Settlement Status Disclosure */}
+      {/* Status Banner */}
       <GlassPanel
         variant="nested"
         padding="sm"
@@ -583,8 +502,8 @@ export function RewardsClient({
         </GlassPanel>
       ) : null}
 
-      {/* Payout Request Flow */}
-      {showPayoutForm ? (
+      {/* Request Payout Form (Solana USDC only) */}
+      {showPayoutForm && canRequestPayout ? (
         <GlassPanel
           padding="lg"
           className="flex flex-col gap-5 border border-[#19e6a2]/25"
@@ -592,15 +511,15 @@ export function RewardsClient({
           <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.07] pb-3">
             <div>
               <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#84fbe0]">
-                REFERRAL REWARDS PAYOUT REQUEST
+                REQUEST PAYOUT · SOLANA USDC
               </p>
               <h3 className="mt-1 text-base font-semibold text-[#f4f8fa]">
                 {reviewStep
-                  ? "Confirm Payout Details"
-                  : "Select Network, Destination & Amount"}
+                  ? "Confirm Payout Request"
+                  : "Destination Wallet & Amount"}
               </h3>
             </div>
-            <Badge variant="emerald">0% Platform Fee</Badge>
+            <Badge variant="emerald">Target: within {PAYOUT_TARGET_HOURS}h</Badge>
           </div>
 
           {formError ? (
@@ -618,38 +537,7 @@ export function RewardsClient({
               <div className="flex flex-col gap-4">
                 <div>
                   <p className="mb-2 font-mono text-[10px] uppercase tracking-wider text-[#8fa3ae]">
-                    1. Payout Network
-                  </p>
-                  <div className="grid grid-cols-2 gap-2">
-                    {(
-                      [
-                        { id: "solana", label: "Solana" },
-                        { id: "robinhood", label: "Robinhood Chain" },
-                      ] as const
-                    ).map((net) => (
-                      <button
-                        key={net.id}
-                        type="button"
-                        onClick={() => {
-                          setNetwork(net.id);
-                          setSelectedWalletId("");
-                          setFormError(null);
-                        }}
-                        className={`rounded-xl border px-3.5 py-2.5 text-xs font-semibold transition-all cursor-pointer ${
-                          network === net.id
-                            ? "border-[#19e6a2]/45 bg-[#19e6a2]/16 text-[#84fbe0]"
-                            : "border-white/[0.08] bg-white/[0.03] text-[#96aab6] hover:text-[#f4f8fa]"
-                        }`}
-                      >
-                        {net.label}
-                      </button>
-                    ))}
-                  </div>
-                </div>
-
-                <div>
-                  <p className="mb-2 font-mono text-[10px] uppercase tracking-wider text-[#8fa3ae]">
-                    2. Destination Type
+                    Destination Type (Solana USDC)
                   </p>
                   <div className="grid grid-cols-2 gap-2">
                     <button
@@ -684,53 +572,37 @@ export function RewardsClient({
                 </div>
 
                 {destinationType === "connected" ? (
-                  <div>
-                    <p className="mb-2 font-mono text-[10px] uppercase tracking-wider text-[#8fa3ae]">
-                      Connected{" "}
-                      {network === "solana" ? "Solana" : "Robinhood Chain"}{" "}
-                      Wallet
-                    </p>
-                    {matchingWallets.length > 0 ? (
-                      <select
-                        aria-label="Select connected payout wallet"
-                        value={activeConnectedWallet?.id ?? ""}
-                        onChange={(e) => setSelectedWalletId(e.target.value)}
-                        className="w-full rounded-xl border border-white/[0.12] bg-[#0a1318] px-3 py-2.5 font-mono text-xs text-[#f4f8fa] outline-none"
-                      >
-                        {matchingWallets.map((w) => (
-                          <option key={w.id} value={w.id}>
-                            {shortenAddress(w.address)} ({w.walletProvider})
-                          </option>
-                        ))}
-                      </select>
-                    ) : (
-                      <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-3 text-xs text-[#96aab6]">
-                        No connected {network === "solana" ? "Solana" : "EVM"}{" "}
-                        wallet on file. Switch to{" "}
-                        <strong className="text-[#f4f8fa]">
-                          External Wallet
-                        </strong>{" "}
-                        or link one in{" "}
-                        <Link
-                          href="/settings"
-                          className="text-[#84fbe0] underline"
-                        >
-                          Settings
-                        </Link>
-                        .
-                      </div>
-                    )}
-                  </div>
+                  solanaWallets.length > 0 ? (
+                    <select
+                      aria-label="Select connected Solana wallet"
+                      value={activeConnectedWallet?.id ?? ""}
+                      onChange={(e) => setSelectedWalletId(e.target.value)}
+                      className="w-full rounded-xl border border-white/[0.12] bg-[#0a1318] px-3 py-2.5 font-mono text-xs text-[#f4f8fa] outline-none"
+                    >
+                      {solanaWallets.map((w) => (
+                        <option key={w.id} value={w.id}>
+                          {w.address.slice(0, 6)}…{w.address.slice(-4)} (
+                          {w.walletProvider})
+                        </option>
+                      ))}
+                    </select>
+                  ) : (
+                    <div className="rounded-xl border border-white/[0.08] bg-white/[0.02] p-3 text-xs text-[#96aab6]">
+                      No connected Solana wallet found. Switch to{" "}
+                      <strong className="text-[#f4f8fa]">External Wallet</strong>{" "}
+                      or link one in{" "}
+                      <Link href="/settings" className="text-[#84fbe0] underline">
+                        Settings
+                      </Link>
+                      .
+                    </div>
+                  )
                 ) : (
                   <Input
-                    label={`External ${network === "solana" ? "Solana" : "Robinhood Chain (0x...)"} Address`}
+                    label="External Solana Wallet Address"
                     value={externalAddress}
                     onChange={(e) => setExternalAddress(e.target.value)}
-                    placeholder={
-                      network === "solana"
-                        ? "Enter Solana base58 address..."
-                        : "0x..."
-                    }
+                    placeholder="Enter Solana base58 address..."
                     className="font-mono text-xs"
                     error={
                       addressValidation && !addressValidation.ok
@@ -745,49 +617,30 @@ export function RewardsClient({
                 <div>
                   <div className="flex items-center justify-between">
                     <span className="font-mono text-[10px] uppercase tracking-wider text-[#8fa3ae]">
-                      3. Payout Amount (USD)
+                      Payout Amount (USD → USDC)
                     </span>
                     <button
                       type="button"
-                      onClick={() => setAmountInput(referralMetrics.availableUsd)}
+                      onClick={() =>
+                        setAmountInput(overview.summary.availableRewardsUsd)
+                      }
                       className="font-mono text-[11px] text-[#84fbe0] hover:underline cursor-pointer"
                     >
-                      Max: ${referralMetrics.availableUsd}
+                      Max: ${overview.summary.availableRewardsUsd}
                     </button>
                   </div>
                   <Input
                     value={amountInput}
                     onChange={(e) => setAmountInput(e.target.value)}
-                    placeholder={MINIMUM_PAYOUT_USD}
+                    placeholder={minUsd}
                     className="mt-2 font-mono text-sm"
                     aria-label="Payout amount USD"
                   />
                   <p className="mt-1.5 text-[11px] text-[#8fa3ae]">
-                    Partial payouts allowed. Minimum ${referralMetrics.minUsd} in
-                    confirmed available Referral Rewards.
+                    Minimum ${minUsd} across combined available rewards. 0%
+                    HAFNIR fee.
                   </p>
                 </div>
-
-                <GlassPanel
-                  variant="nested"
-                  padding="sm"
-                  className="space-y-1.5 text-xs"
-                >
-                  <div className="flex justify-between">
-                    <span className="text-[#8fa3ae]">HAFNIR Platform Fee</span>
-                    <span className="font-mono font-semibold text-[#19e6a2]">
-                      0% ($0.00)
-                    </span>
-                  </div>
-                  <div className="flex justify-between">
-                    <span className="text-[#8fa3ae]">
-                      Blockchain Network Fee
-                    </span>
-                    <span className="font-mono text-[#cfdce3]">
-                      Separate (not deducted by HAFNIR)
-                    </span>
-                  </div>
-                </GlassPanel>
 
                 <div className="flex flex-wrap justify-end gap-2">
                   <Button
@@ -814,42 +667,37 @@ export function RewardsClient({
               <div className="grid grid-cols-1 gap-3 rounded-2xl border border-white/[0.08] bg-white/[0.025] p-4 sm:grid-cols-2">
                 <div>
                   <p className="font-mono text-[10px] uppercase text-[#5e727e]">
-                    Selected Network
+                    Payout Method
                   </p>
                   <p className="mt-1 text-sm font-semibold text-[#84fbe0]">
-                    {network === "solana" ? "Solana" : "Robinhood Chain (4663)"}
+                    USDC on Solana
                   </p>
                 </div>
                 <div>
                   <p className="font-mono text-[10px] uppercase text-[#5e727e]">
-                    Destination ({destinationType})
+                    Target Time
                   </p>
-                  <p className="mt-1 break-all font-mono text-xs text-[#f4f8fa]">
-                    {effectiveDestination}
+                  <p className="mt-1 text-sm font-semibold text-[#f4f8fa]">
+                    Within {PAYOUT_TARGET_HOURS} hours
                   </p>
                 </div>
                 <div>
                   <p className="font-mono text-[10px] uppercase text-[#5e727e]">
-                    Payout Amount
+                    Amount
                   </p>
                   <p className="mt-1 font-mono text-base font-bold text-[#f4f8fa]">
-                    ${Number(amountInput).toFixed(2)}
+                    ${Number(amountInput).toFixed(2)} USDC
                   </p>
                 </div>
                 <div>
                   <p className="font-mono text-[10px] uppercase text-[#5e727e]">
-                    HAFNIR Platform Fee (0%)
+                    HAFNIR Fee
                   </p>
                   <p className="mt-1 font-mono text-base font-bold text-[#19e6a2]">
-                    $0.00 — You receive 100%
+                    $0.00 (0%)
                   </p>
                 </div>
               </div>
-
-              <p className="text-xs text-[#96aab6]">
-                Blockchain network gas fees are separate from HAFNIR platform
-                fees and are not silently deducted from your Referral Rewards.
-              </p>
 
               <div className="flex flex-wrap justify-end gap-2">
                 <Button
@@ -875,7 +723,7 @@ export function RewardsClient({
         </GlassPanel>
       ) : null}
 
-      {/* Payout History & Certificates */}
+      {/* Payout History & Shareable Certificates */}
       <GlassPanel padding="lg" className="flex flex-col gap-4">
         <div className="flex flex-wrap items-center justify-between gap-2">
           <div className="flex items-center gap-2">
@@ -894,7 +742,7 @@ export function RewardsClient({
           <EmptyState
             icon={<Gift className="h-5 w-5" />}
             title="No Payout Requests Yet"
-            description={`Once payouts are enabled in Phase 2 and your confirmed Referral Rewards reach $${referralMetrics.minUsd}, you can request a full or partial payout here with 0% HAFNIR platform fee.`}
+            description={`Once your combined available rewards reach $${minUsd}, you can request a USDC payout on Solana here (target: within ${PAYOUT_TARGET_HOURS} hours).`}
           />
         ) : (
           <div className="space-y-2.5">
@@ -911,18 +759,18 @@ export function RewardsClient({
                         {p.referenceId}
                       </span>
                       <Badge variant={badge.variant}>{badge.label}</Badge>
-                      <Badge variant="neutral">
-                        {p.network === "solana" ? "Solana" : "Robinhood Chain"}
-                      </Badge>
-                      <Badge variant="emerald">Referral Rewards</Badge>
+                      <Badge variant="neutral">Solana USDC</Badge>
+                      {p.rewardTypesSummary ? (
+                        <Badge variant="silver">{p.rewardTypesSummary}</Badge>
+                      ) : null}
                     </div>
-                    <p className="truncate font-mono text-[11px] text-[#8fa3ae]">
-                      To {shortenAddress(p.destinationAddress)} ·{" "}
+                    <p className="font-mono text-[11px] text-[#8fa3ae]">
+                      To {p.maskedDestinationAddress} ·{" "}
                       {new Date(p.requestedAt).toLocaleString()}
                     </p>
-                    {p.txSignature ? (
-                      <p className="truncate font-mono text-[11px] text-[#84fbe0]">
-                        Tx: {shortenAddress(p.txSignature)}
+                    {p.rejectionReason ? (
+                      <p className="text-xs text-[#ff9fa7]">
+                        {p.rejectionReason}
                       </p>
                     ) : null}
                     {p.failureReason ? (
@@ -935,9 +783,7 @@ export function RewardsClient({
                       <p className="text-sm font-bold text-[#f4f8fa] tabular-nums">
                         ${p.netAmountUsd}
                       </p>
-                      <p className="text-[10px] text-[#19e6a2]">
-                        Fee ${p.platformFeeUsd} (0%)
-                      </p>
+                      <p className="text-[10px] text-[#19e6a2]">0% fee</p>
                     </div>
                     {p.status === "paid" && p.certificateReferenceId ? (
                       <Link
@@ -956,28 +802,27 @@ export function RewardsClient({
         )}
       </GlassPanel>
 
-      {/* Unified Reward Activity with Category Filters */}
+      {/* Reward History */}
       <GlassPanel padding="lg" className="flex flex-col gap-4">
         <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
           <div className="flex items-center gap-2">
             <Award className="h-4 w-4 text-[#84fbe0]" />
             <h3 className="text-sm font-semibold text-[#f4f8fa]">
-              Reward Activity
+              Reward History
             </h3>
           </div>
 
           <div
             className="flex flex-wrap items-center gap-1.5"
             role="tablist"
-            aria-label="Filter reward activity by category"
+            aria-label="Filter reward history by type"
           >
             {(
               [
                 { id: "all", label: "All" },
-                { id: "referral", label: "Referral" },
-                { id: "creator", label: "Creator" },
-                { id: "competition", label: "Competition" },
-                { id: "campaign", label: "Campaign" },
+                { id: "cashback", label: "Trader Rewards" },
+                { id: "creator", label: "Creator Rewards" },
+                { id: "referrer", label: "Referral Rewards" },
               ] as const
             ).map((tab) => (
               <button
@@ -1000,13 +845,9 @@ export function RewardsClient({
 
         {filteredRewardHistory.length === 0 ? (
           <EmptyState
-            icon={<DollarSign className="h-5 w-5" />}
-            title={
-              categoryFilter === "all"
-                ? "No Reward Records Yet"
-                : `No ${categoryFilter.charAt(0).toUpperCase() + categoryFilter.slice(1)} Rewards Yet`
-            }
-            description="Confirmed reward credits will appear here with category labels, qualifying details, and timestamps."
+            icon={<Award className="h-5 w-5" />}
+            title="No Reward Entries Yet"
+            description="Trader Rewards, Creator Rewards, and Referral Rewards from reconciled production trades appear here."
           />
         ) : (
           <div className="divide-y divide-white/[0.06]">
@@ -1021,16 +862,19 @@ export function RewardsClient({
                       {item.sourceLabel}
                     </span>
                     <Badge variant={rewardStatusBadge(item.status)}>
-                      {item.status.replaceAll("_", " ")}
+                      {rewardStatusLabel(item.status)}
                     </Badge>
+                    {item.network ? (
+                      <Badge variant="neutral">{item.network}</Badge>
+                    ) : null}
                   </div>
                   <p className="mt-0.5 font-mono text-[11px] text-[#8fa3ae]">
-                    Qualifying Vol ${item.qualifyingVolumeUsd} ·{" "}
+                    {item.assetSymbol ? `${item.assetSymbol} · ` : ""}
                     {new Date(item.earnedAt).toLocaleString()}
                   </p>
                 </div>
                 <div className="font-mono text-sm font-semibold text-[#f4f8fa] tabular-nums">
-                  {item.amountUsd ? `$${item.amountUsd}` : "Awaiting Economics"}
+                  {item.amountUsd ? `$${item.amountUsd}` : "Pending Valuation"}
                 </div>
               </div>
             ))}

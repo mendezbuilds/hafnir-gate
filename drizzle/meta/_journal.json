@@ -204,6 +204,13 @@
       "when": 1798266750533,
       "tag": "0028_lowly_randall_flagg",
       "breakpoints": true
+    },
+    {
+      "idx": 29,
+      "version": "7",
+      "when": 1798617071730,
+      "tag": "0029_phase2_trade_rewards_and_payouts",
+      "breakpoints": true
     }
   ]
 }

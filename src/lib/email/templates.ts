@@ -317,7 +317,7 @@ function getAppBaseUrl(): string {
 }
 
 /**
- * Sent once per eligibility cycle when a user's confirmed available rewards reach >= $25.00.
+ * Sent once per eligibility cycle when a user's confirmed available rewards reach >= $5.00.
  * Offers two clear choices: request a payout or continue accumulating rewards.
  */
 export function buildPayoutEligibilityEmail(params: {
@@ -333,21 +333,21 @@ export function buildPayoutEligibilityEmail(params: {
     eyebrow: "Rewards Eligible",
     heading: "You are eligible for a HAFNIR reward payout",
     greeting: `Hello ${params.name},`,
-    body: `Your confirmed available rewards balance has reached $${params.availableBalanceUsd} (minimum $25.00). HAFNIR charges 0% platform payout fees—you receive 100% of any approved amount. You can request a full or partial payout now, or continue accumulating rewards at ${accumulateUrl}.`,
-    ctaLabel: "Request a Payout",
+    body: `Your confirmed available rewards balance has reached $${params.availableBalanceUsd} (minimum $5.00 combined across Trader Rewards, Creator Rewards, and Referral Rewards). Payouts are settled in USDC on Solana within 8 hours of approval with 0% HAFNIR platform fees. You can request a payout now or continue accumulating rewards at ${accumulateUrl}.`,
+    ctaLabel: "Request Payout",
     ctaUrl: requestUrl,
     securityNote:
-      "You will not receive repeated eligibility alerts for subsequent reward credits while your balance remains above $25.00. Only confirmed rewards count toward payout eligibility.",
+      "You will not receive repeated eligibility alerts for subsequent reward credits while your balance remains above $5.00. Only confirmed rewards count toward payout eligibility.",
   });
 
   const text = [
     `HAFNIR — Rewards Eligible for Payout`,
     ``,
     `Hello ${params.name},`,
-    `Your confirmed available rewards balance has reached $${params.availableBalanceUsd} (minimum $25.00).`,
-    `HAFNIR charges 0% platform payout fees.`,
+    `Your confirmed available rewards balance has reached $${params.availableBalanceUsd} (minimum $5.00 combined across Trader Rewards, Creator Rewards, and Referral Rewards).`,
+    `Payouts are settled in USDC on Solana within 8 hours of approval (0% HAFNIR platform fees).`,
     ``,
-    `Option 1 — Request a Payout: ${requestUrl}`,
+    `Option 1 — Request Payout: ${requestUrl}`,
     `Option 2 — Continue Accumulating: ${accumulateUrl}`,
   ].join("\n");
 
@@ -370,7 +370,7 @@ export function buildPayoutRequestedEmail(params: {
     eyebrow: "Payout Requested",
     heading: "Your HAFNIR payout request has been recorded",
     greeting: `Hello ${params.name},`,
-    body: `We have received your payout request ${params.referenceId} for $${params.amountUsd} on ${networkLabel} to ${params.destinationAddress}. HAFNIR platform fee: $0.00 (0%). Standard blockchain network fees remain separate from HAFNIR platform fees.`,
+    body: `We have received your payout request ${params.referenceId} for $${params.amountUsd} on ${networkLabel} to ${params.destinationAddress}. Target settlement time: within 8 hours. HAFNIR platform fee: $0.00 (0%). Standard blockchain network fees remain separate from HAFNIR platform fees.`,
     ctaLabel: "Track Payout Status",
     ctaUrl: rewardsUrl,
     securityNote:

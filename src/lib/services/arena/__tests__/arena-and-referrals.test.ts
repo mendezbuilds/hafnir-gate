@@ -10,10 +10,11 @@ import {
   WEEKLY_MISSIONS,
 } from "@/lib/services/arena/config";
 import {
-  computeReferralRewardScaled,
-  REFERRAL_MAX_REWARD_USD_SCALED,
+  REFERRAL_FEE_SHARE_BPS,
+  REFERRAL_RATE_PCT,
   REFERRAL_WITHDRAWAL_THRESHOLD_USD,
 } from "@/lib/services/referrals";
+import { computeTradeRewardAllocations } from "@/lib/services/rewards/ledger";
 import {
   MINIMUM_PAYOUT_USD_SCALED,
   REFERRAL_MINIMUM_PAYOUT_USD_SCALED,
@@ -44,25 +45,46 @@ describe("Arena Configuration & Progression", () => {
   });
 });
 
-describe("Approved Referral Economics (0.05% / $5 cap / $5 withdrawal)", () => {
-  it("accrues 0.05% up to $5.00 max per referred user", () => {
-    // $2,000 * 0.05% = $1.00
-    expect(computeReferralRewardScaled(BigInt(2_000) * USD_SCALE)).toBe(
-      BigInt(1) * USD_SCALE,
+describe("Phase 2 Referral & Payout Economics (5% of HAFNIR trade fee, $5 combined minimum)", () => {
+  it("allocates 5% of HAFNIR's actual received trade fee from the very first trade with no cap", () => {
+    expect(REFERRAL_FEE_SHARE_BPS).toBe(BigInt(500));
+    expect(REFERRAL_RATE_PCT).toBe("5%");
+
+    const allocations = computeTradeRewardAllocations(
+      {
+        id: "fee_1",
+        network: "solana",
+        solanaExecutionId: "exec_1",
+        evmExecutionId: null,
+        launchId: null,
+        direction: "buy",
+        tokenAddress: "Mint111111111111111111111111111111111111111",
+        feeAssetAddress: "So11111111111111111111111111111111111111112",
+        feeAssetSymbol: "SOL",
+        feeAssetDecimals: 9,
+        feeAmountRaw: "1000000000", // 1 SOL fee received by HAFNIR
+        reconciliationStatus: "reconciled",
+        usdValuationStatus: "available",
+        feeAssetPriceUsd: "200.00000000",
+        feeUsdAmount: "200.00000000",
+        traderUserId: "u_trader",
+        creatorUserId: null,
+        referrerUserId: "u_ref",
+        confirmedAt: new Date("2026-12-20T12:00:00.000Z"),
+        valuedAt: new Date("2026-12-20T12:00:00.000Z"),
+      },
+      { hasActiveReferrer: true, activeReferrerUserId: "u_ref" },
     );
-    // $10,000 * 0.05% = $5.00
-    expect(computeReferralRewardScaled(BigInt(10_000) * USD_SCALE)).toBe(
-      REFERRAL_MAX_REWARD_USD_SCALED,
-    );
-    // $50,000 capped at $5.00
-    expect(computeReferralRewardScaled(BigInt(50_000) * USD_SCALE)).toBe(
-      BigInt(5) * USD_SCALE,
-    );
+
+    const ref = allocations.find((a) => a.rewardType === "referrer");
+    expect(ref).toBeDefined();
+    expect(ref?.rewardAssetAmountRaw).toBe("50000000"); // 5% of 1 SOL
+    expect(ref?.rewardUsdAmount).toBe("10.00000000"); // exceeds old $5 cap!
   });
 
-  it("applies $5.00 withdrawal minimum specifically to referrals while keeping $25.00 general minimum", () => {
+  it("applies $5.00 minimum across the combined available balance", () => {
     expect(REFERRAL_WITHDRAWAL_THRESHOLD_USD).toBe("5.00");
     expect(REFERRAL_MINIMUM_PAYOUT_USD_SCALED).toBe(BigInt(5) * USD_SCALE);
-    expect(MINIMUM_PAYOUT_USD_SCALED).toBe(BigInt(25) * USD_SCALE);
+    expect(MINIMUM_PAYOUT_USD_SCALED).toBe(BigInt(5) * USD_SCALE);
   });
 });

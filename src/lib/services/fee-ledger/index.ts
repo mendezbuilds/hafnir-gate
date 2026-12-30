@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, eq, sql } from "drizzle-orm";
+import { and, eq, inArray, sql } from "drizzle-orm";
 import { getDb } from "@/lib/db";
 import {
   nativeTokenLaunch,
@@ -350,7 +350,8 @@ export async function resolveTrustedFeeAttribution(params: {
       where: and(
         eq(nativeTokenLaunch.network, params.network),
         tokenPredicate,
-        eq(nativeTokenLaunch.launchStatus, "confirmed"),
+        eq(nativeTokenLaunch.launchPlatform, "hafnir"),
+        inArray(nativeTokenLaunch.launchStatus, ["confirmed", "graduated"]),
       ),
     });
 

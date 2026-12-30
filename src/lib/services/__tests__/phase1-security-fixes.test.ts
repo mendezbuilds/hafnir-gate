@@ -232,24 +232,38 @@ describe("Phase 1 Security & Money Fixes (A1–A7 + B4)", () => {
     });
   });
 
-  describe("A2: Referral accrual eligibility, concurrency locking & attribute rate limit", () => {
-    it("requires executionKey and skips suspended or wash-trade flagged users", async () => {
-      const { accrueReferralForConfirmedTrade } = await import(
-        "@/lib/services/referrals"
-      );
+  describe("A2: Unified trade rewards hold/dedupe & referral attribute rate limit", () => {
+    it("holds rewards for suspended or wash-trade flagged users and excludes non-trade/devnet fees", async () => {
+      const { computeTradeRewardAllocations, inspectUserRewardHoldStatus } =
+        await import("@/lib/services/rewards/ledger");
 
-      await expect(
-        accrueReferralForConfirmedTrade({
-          referredUserId: "u_refd",
-          executionKey: "   ",
-          network: "solana",
-          tradeUsdScaled: BigInt(1000) * BigInt(100_000_000),
+      // Devnet & creation fees yield zero rewards
+      expect(
+        computeTradeRewardAllocations({
+          id: "fee_devnet",
+          network: "solana-devnet",
+          solanaExecutionId: "exec_1",
+          evmExecutionId: null,
+          launchId: null,
+          direction: "buy",
+          tokenAddress: "Mint111111111111111111111111111111111111111",
+          feeAssetAddress: "So11111111111111111111111111111111111111112",
+          feeAssetSymbol: "SOL",
+          feeAssetDecimals: 9,
+          feeAmountRaw: "10000000",
+          reconciliationStatus: "reconciled",
+          usdValuationStatus: "available",
+          feeAssetPriceUsd: "100.00000000",
+          feeUsdAmount: "1.00000000",
+          traderUserId: "u_refd",
+          creatorUserId: null,
+          referrerUserId: "u_referrer",
           confirmedAt: new Date("2026-12-20T12:00:00.000Z"),
+          valuedAt: new Date("2026-12-20T12:00:00.000Z"),
         }),
-      ).rejects.toThrow(/executionKey/i);
+      ).toEqual([]);
 
-      const insertSpy = vi.fn();
-      const makeTx = (opts: {
+      const makeHoldDb = (opts: {
         accountStatus: string;
         canTrade: boolean;
         solanaTrades?: Array<Record<string, unknown>>;
@@ -258,263 +272,170 @@ describe("Phase 1 Security & Money Fixes (A1–A7 + B4)", () => {
           [
             {
               id: "u_refd",
-              name: "Trader",
-              username: "trader",
-              image: null,
-              isPublicProfile: true,
               accountStatus: opts.accountStatus,
               canTrade: opts.canTrade,
             },
           ],
           opts.solanaTrades ?? [],
           [],
-          [],
         ];
         let selectIdx = 0;
-        const nextRows = () => selectResults[selectIdx++] ?? [];
         const makeBuilder = () => {
-          const rows = nextRows();
+          const rows = selectResults[selectIdx++] ?? [];
           const b = {
             from: () => b,
             leftJoin: () => b,
             where: () => b,
-            for: async () => rows,
+            limit: async () => rows,
             then: (onFulfilled: (v: unknown) => unknown) =>
               Promise.resolve(rows).then(onFulfilled),
           };
           return b;
         };
-        return {
-          query: {
-            referralAttribution: {
-              findFirst: async () => ({
-                id: "attr_1",
-                referrerUserId: "u_referrer",
-                referredUserId: "u_refd",
-                status: "active",
-                attributedAt: new Date("2026-12-01T00:00:00.000Z"),
-              }),
-            },
-          },
-          select: () => makeBuilder(),
-          insert: () => ({
-            values: () => ({
-              onConflictDoNothing: () => ({
-                returning: insertSpy,
-              }),
-            }),
-          }),
-          update: () => ({ set: () => ({ where: insertSpy }) }),
-        };
+        return { select: () => makeBuilder() };
       };
 
-      // Suspended user skipped
-      await accrueReferralForConfirmedTrade(
-        {
-          referredUserId: "u_refd",
-          executionKey: "solana:exec_susp",
-          network: "solana",
-          tradeUsdScaled: BigInt(1000) * BigInt(100_000_000),
-          confirmedAt: new Date("2026-12-20T12:00:00.000Z"),
-        },
-        makeTx({ accountStatus: "suspended", canTrade: true }) as never,
+      const suspendedStatus = await inspectUserRewardHoldStatus(
+        "u_refd",
+        makeHoldDb({ accountStatus: "suspended", canTrade: true }) as never,
       );
-      expect(insertSpy).not.toHaveBeenCalled();
+      expect(suspendedStatus.held).toBe(true);
 
-      // Rapid round-trip wash-trade user skipped
-      const washTx = makeTx({
-        accountStatus: "active",
-        canTrade: true,
-        solanaTrades: [
-          {
-            id: "s1",
-            userId: "u_refd",
-            idempotencyKey: "k1",
-            productCategory: "spot",
-            direction: "buy",
-            tokenMint: "MintWash11111111111111111111111111111111111",
-            txSignature: "sig1",
-            executionStatus: "confirmed",
-            confirmationStatus: "confirmed",
-            reconciliationStatus: "reconciled",
-            onChainFeeDelta: "10000000",
-            usdValuationStatus: "available",
-            tradeUsdAmount: "5000.00000000",
-            confirmedAt: new Date("2026-12-20T12:00:00.000Z"),
-            createdAt: new Date("2026-12-20T12:00:00.000Z"),
-            ledgerReconciliationStatus: "reconciled",
-            ledgerFeeAmountRaw: "10000000",
-            ledgerFeeUsdAmount: "50.00000000",
-            ledgerUsdValuationStatus: "available",
-            ledgerAuditMetadata: null,
-            ledgerCreatorUserId: null,
-          },
-          {
-            id: "s2",
-            userId: "u_refd",
-            idempotencyKey: "k2",
-            productCategory: "spot",
-            direction: "sell",
-            tokenMint: "MintWash11111111111111111111111111111111111",
-            txSignature: "sig2",
-            executionStatus: "confirmed",
-            confirmationStatus: "confirmed",
-            reconciliationStatus: "reconciled",
-            onChainFeeDelta: "10000000",
-            usdValuationStatus: "available",
-            tradeUsdAmount: "5000.00000000",
-            confirmedAt: new Date("2026-12-20T12:01:00.000Z"),
-            createdAt: new Date("2026-12-20T12:01:00.000Z"),
-            ledgerReconciliationStatus: "reconciled",
-            ledgerFeeAmountRaw: "10000000",
-            ledgerFeeUsdAmount: "50.00000000",
-            ledgerUsdValuationStatus: "available",
-            ledgerAuditMetadata: null,
-            ledgerCreatorUserId: null,
-          },
-        ],
-      });
-      await accrueReferralForConfirmedTrade(
-        {
-          referredUserId: "u_refd",
-          executionKey: "solana:exec_wash",
-          network: "solana",
-          tradeUsdScaled: BigInt(5000) * BigInt(100_000_000),
-          confirmedAt: new Date("2026-12-20T12:01:00.000Z"),
-        },
-        washTx as never,
+      const washStatus = await inspectUserRewardHoldStatus(
+        "u_refd",
+        makeHoldDb({
+          accountStatus: "active",
+          canTrade: true,
+          solanaTrades: [
+            {
+              id: "s1",
+              userId: "u_refd",
+              idempotencyKey: "k1",
+              productCategory: "spot",
+              direction: "buy",
+              tokenMint: "MintWash11111111111111111111111111111111111",
+              txSignature: "sig1",
+              executionStatus: "confirmed",
+              confirmationStatus: "confirmed",
+              reconciliationStatus: "reconciled",
+              onChainFeeDelta: "10000000",
+              usdValuationStatus: "available",
+              tradeUsdAmount: "5000.00000000",
+              confirmedAt: new Date("2026-12-20T12:00:00.000Z"),
+              createdAt: new Date("2026-12-20T12:00:00.000Z"),
+              ledgerReconciliationStatus: "reconciled",
+              ledgerFeeAmountRaw: "10000000",
+              ledgerFeeUsdAmount: "50.00000000",
+              ledgerUsdValuationStatus: "available",
+              ledgerAuditMetadata: null,
+              ledgerCreatorUserId: null,
+            },
+            {
+              id: "s2",
+              userId: "u_refd",
+              idempotencyKey: "k2",
+              productCategory: "spot",
+              direction: "sell",
+              tokenMint: "MintWash11111111111111111111111111111111111",
+              txSignature: "sig2",
+              executionStatus: "confirmed",
+              confirmationStatus: "confirmed",
+              reconciliationStatus: "reconciled",
+              onChainFeeDelta: "10000000",
+              usdValuationStatus: "available",
+              tradeUsdAmount: "5000.00000000",
+              confirmedAt: new Date("2026-12-20T12:01:00.000Z"),
+              createdAt: new Date("2026-12-20T12:01:00.000Z"),
+              ledgerReconciliationStatus: "reconciled",
+              ledgerFeeAmountRaw: "10000000",
+              ledgerFeeUsdAmount: "50.00000000",
+              ledgerUsdValuationStatus: "available",
+              ledgerAuditMetadata: null,
+              ledgerCreatorUserId: null,
+            },
+          ],
+        }) as never,
       );
-      expect(insertSpy).not.toHaveBeenCalled();
+      expect(washStatus.held).toBe(true);
     });
 
-    it("serializes two concurrent accrual calls under a transaction lock so the same trade is counted only once", async () => {
-      const { accrueReferralForConfirmedTrade } = await import(
-        "@/lib/services/referrals"
+    it("deduplicates concurrent trade reward writes via (fee_ledger_id, reward_type) uniqueness", async () => {
+      const { recordTradeRewardsForFeeLedgerRow } = await import(
+        "@/lib/services/rewards/ledger"
       );
 
-      let txLock = Promise.resolve();
-      let ledgerRow: {
-        id: string;
-        qualifyingVolumeUsd: string;
-        rewardStatus: string;
-        rewardAmount: string;
-        auditMetadata: string;
-      } | null = null;
-      let writeCount = 0;
-
-      mockGetDb.mockReturnValue({
-        transaction: async (fn: (tx: unknown) => Promise<void>) => {
-          let release!: () => void;
-          const prev = txLock;
-          txLock = new Promise<void>((resolve) => {
-            release = resolve;
-          });
-          await prev;
-          try {
-            const makeTx = () => {
-              let callIdx = 0;
-              const makeBuilder = () => {
-                const idx = callIdx++;
-                const rows = () => {
-                  if (idx === 0) {
-                    return [
-                      {
-                        id: "u_refd",
-                        name: "Trader",
-                        username: "trader",
-                        image: null,
-                        isPublicProfile: true,
-                        accountStatus: "active",
-                        canTrade: true,
-                      },
-                    ];
-                  }
-                  if (idx === 3) {
-                    return ledgerRow ? [ledgerRow] : [];
-                  }
-                  return [];
-                };
-                const b = {
-                  from: () => b,
-                  leftJoin: () => b,
-                  where: () => b,
-                  for: async () => rows(),
-                  then: (onFulfilled: (v: unknown) => unknown) =>
-                    Promise.resolve(rows()).then(onFulfilled),
-                };
-                return b;
-              };
-              return {
-                query: {
-                  referralAttribution: {
-                    findFirst: async () => ({
-                      id: "attr_1",
-                      referrerUserId: "u_referrer",
-                      referredUserId: "u_refd",
-                      status: "active",
-                      attributedAt: new Date("2026-12-01T00:00:00.000Z"),
-                    }),
-                  },
-                },
-                select: () => makeBuilder(),
-                insert: () => ({
-                  values: (vals: Record<string, unknown>) => ({
-                    onConflictDoNothing: () => ({
-                      returning: async () => {
-                        writeCount += 1;
-                        ledgerRow = {
-                          id: String(vals.id),
-                          qualifyingVolumeUsd: String(vals.qualifyingVolumeUsd),
-                          rewardStatus: String(vals.rewardStatus),
-                          rewardAmount: String(vals.rewardAmount),
-                          auditMetadata: String(vals.auditMetadata),
-                        };
-                        return [{ id: ledgerRow.id }];
-                      },
-                    }),
-                  }),
-                }),
-                update: () => ({
-                  set: (vals: Record<string, unknown>) => ({
-                    where: async () => {
-                      writeCount += 1;
-                      if (ledgerRow) {
-                        ledgerRow = {
-                          ...ledgerRow,
-                          qualifyingVolumeUsd: String(vals.qualifyingVolumeUsd),
-                          rewardAmount: String(vals.rewardAmount),
-                          auditMetadata: String(vals.auditMetadata),
-                        };
-                      }
-                    },
-                  }),
-                }),
-              };
-            };
-            await fn(makeTx());
-          } finally {
-            release();
-          }
-        },
-      });
-
-      const payload = {
-        referredUserId: "u_refd",
-        executionKey: "solana:exec_concurrent_1",
+      const insertedKeys = new Set<string>();
+      const feeRow = {
+        id: "fee_conc_1",
         network: "solana",
-        tradeUsdScaled: BigInt(1000) * BigInt(100_000_000),
+        solanaExecutionId: "exec_conc_1",
+        evmExecutionId: null,
+        launchId: null,
+        direction: "buy",
+        tokenAddress: "Mint111111111111111111111111111111111111111",
+        feeAssetAddress: "So11111111111111111111111111111111111111112",
+        feeAssetSymbol: "SOL",
+        feeAssetDecimals: 9,
+        feeAmountRaw: "100000000",
+        reconciliationStatus: "reconciled",
+        usdValuationStatus: "available",
+        feeAssetPriceUsd: "100.00000000",
+        feeUsdAmount: "10.00000000",
+        traderUserId: "u_trader",
+        creatorUserId: null,
+        referrerUserId: "u_referrer",
         confirmedAt: new Date("2026-12-20T12:00:00.000Z"),
+        valuedAt: new Date("2026-12-20T12:00:00.000Z"),
       };
 
-      await Promise.all([
-        accrueReferralForConfirmedTrade(payload),
-        accrueReferralForConfirmedTrade(payload),
+      const fakeDb = {
+        query: {
+          platformFeeLedger: { findFirst: async () => feeRow },
+          referralAttribution: {
+            findFirst: async () => ({
+              id: "attr_1",
+              referrerUserId: "u_referrer",
+              referredUserId: "u_trader",
+              status: "active",
+              attributedAt: new Date("2026-12-01T00:00:00.000Z"),
+            }),
+          },
+          nativeTokenLaunch: { findFirst: async () => null },
+        },
+        select: () => {
+          const b = {
+            from: () => b,
+            leftJoin: () => b,
+            where: () => b,
+            limit: async () => [
+              { id: "u", accountStatus: "active", canTrade: true },
+            ],
+            then: (onFulfilled: (v: unknown) => unknown) =>
+              Promise.resolve([]).then(onFulfilled),
+          };
+          return b;
+        },
+        insert: () => ({
+          values: (vals: Record<string, unknown>) => ({
+            onConflictDoNothing: () => ({
+              returning: async () => {
+                const key = `${String(vals.feeLedgerId)}:${String(vals.rewardType)}`;
+                if (insertedKeys.has(key)) return [];
+                insertedKeys.add(key);
+                return [{ id: String(vals.id) }];
+              },
+            }),
+          }),
+        }),
+      };
+
+      const [r1, r2] = await Promise.all([
+        recordTradeRewardsForFeeLedgerRow(feeRow, fakeDb as never),
+        recordTradeRewardsForFeeLedgerRow(feeRow, fakeDb as never),
       ]);
 
-      expect(writeCount).toBe(1);
-      expect(ledgerRow).not.toBeNull();
-      expect(ledgerRow!.qualifyingVolumeUsd).toBe("1000.00000000");
-      expect(ledgerRow!.rewardAmount).toBe("0.50000000");
+      expect(insertedKeys.size).toBe(2); // cashback + referrer, written once each
+      expect(r1.inserted + r2.inserted).toBe(2);
     });
 
     it("rate limits POST /api/referrals/attribute", async () => {

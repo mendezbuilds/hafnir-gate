@@ -32,7 +32,7 @@ import {
   recordTokenActivitySnapshot,
   resetBondingActivityCacheForTests,
 } from "@/lib/services/bonding-activity-engine";
-import { accrueReferralForConfirmedTrade } from "@/lib/services/referrals";
+import { computeTradeRewardAllocations } from "@/lib/services/rewards/ledger";
 import {
   recordArenaTradeProgress,
   recordSpecialQuestTokenCreation,
@@ -283,18 +283,30 @@ describe("Phase 1A — Strict Development-Network Isolation", () => {
     } as never;
 
     for (const net of ["solana-devnet", "robinhood-testnet", "unknown", ""]) {
-      await expect(
-        accrueReferralForConfirmedTrade(
-          {
-            referredUserId: "usr_1",
-            executionKey: `solana:exec_${net || "empty"}`,
-            network: net,
-            tradeUsdScaled: BigInt(1000) * BigInt(100_000_000),
-            confirmedAt: new Date(),
-          },
-          throwingDb,
-        ),
-      ).resolves.toBeUndefined();
+      expect(
+        computeTradeRewardAllocations({
+          id: `fee_${net || "empty"}`,
+          network: net,
+          solanaExecutionId: `exec_${net || "empty"}`,
+          evmExecutionId: null,
+          launchId: null,
+          direction: "buy",
+          tokenAddress: SAMPLE_SOL_MINT,
+          feeAssetAddress: SAMPLE_SOL_MINT,
+          feeAssetSymbol: "SOL",
+          feeAssetDecimals: 9,
+          feeAmountRaw: "10000000",
+          reconciliationStatus: "reconciled",
+          usdValuationStatus: "available",
+          feeAssetPriceUsd: "100.00000000",
+          feeUsdAmount: "1.00000000",
+          traderUserId: "usr_1",
+          creatorUserId: null,
+          referrerUserId: "usr_ref",
+          confirmedAt: new Date(),
+          valuedAt: new Date(),
+        }),
+      ).toEqual([]);
 
       await expect(
         recordArenaTradeProgress(
