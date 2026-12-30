@@ -1003,10 +1003,19 @@ export async function adminConfirmAndMarkPayoutPaid(params: {
     ? BigInt(payout.payoutAmountRaw)
     : usdScaled8ToUsdcRaw(parseUsdToScaled(payout.netAmountUsd));
 
+  if (!payout.requestedAt) {
+    return {
+      ok: false,
+      status: 409,
+      error: "Withdrawal request creation timestamp is missing and cannot be verified on-chain.",
+    };
+  }
+
   const verified = await verifySolanaUsdcPayoutOnChain({
     txSignature: sig,
     expectedRecipient: payout.destinationAddress,
     expectedUsdcRaw,
+    requestedAt: payout.requestedAt,
     connectionOverride: params.connectionOverride,
   });
   if (!verified.ok) {

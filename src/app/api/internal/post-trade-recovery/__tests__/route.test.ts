@@ -3,12 +3,18 @@ import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
 const mockRetryTrades = vi.fn();
 const mockRetryLaunches = vi.fn();
+const mockRecoverRewards = vi.fn();
 
 vi.mock("@/lib/services/unified-activity", () => ({
   retryPendingTradeEffects: (...args: unknown[]) => mockRetryTrades(...args),
   retryPendingLaunchEffects: (...args: unknown[]) => mockRetryLaunches(...args),
   sanitizeErrorMessage: (err: unknown) =>
     err instanceof Error ? err.message : String(err),
+}));
+
+vi.mock("@/lib/services/rewards/ledger", () => ({
+  recoverMissingAndPendingTradeRewards: (...args: unknown[]) =>
+    mockRecoverRewards(...args),
 }));
 
 import { GET, POST } from "../route";
@@ -34,6 +40,13 @@ describe("/api/internal/post-trade-recovery", () => {
       partialFailures: 0,
       leaseBusy: 0,
       errors: [],
+    });
+    mockRecoverRewards.mockResolvedValue({
+      checkedFees: 3,
+      insertedRewards: 2,
+      skippedNoRewardFees: 1,
+      valuedPendingRewards: 1,
+      skippedUnpricedRows: 0,
     });
   });
 
@@ -101,6 +114,14 @@ describe("/api/internal/post-trade-recovery", () => {
       expect(body.ok).toBe(true);
       expect(body.trades.completed).toBe(2);
       expect(body.launches.completed).toBe(1);
+      expect(body.rewards).toEqual({
+        ok: true,
+        checkedFees: 3,
+        insertedRewards: 2,
+        skippedNoRewardFees: 1,
+        valuedPendingRewards: 1,
+        skippedUnpricedRows: 0,
+      });
       expect(JSON.stringify(body)).not.toContain(TEST_SECRET);
 
       expect(mockRetryTrades).toHaveBeenCalledWith(
@@ -109,7 +130,18 @@ describe("/api/internal/post-trade-recovery", () => {
       expect(mockRetryLaunches).toHaveBeenCalledWith(
         expect.objectContaining({ limit: 10 }),
       );
+      expect(mockRecoverRewards).toHaveBeenCalledWith({ limit: 30 });
       expect(logSpy).toHaveBeenCalledTimes(1);
+      const logPayload = JSON.parse(String(logSpy.mock.calls[0]?.[0]));
+      expect(logPayload.rewards).toEqual({
+        ok: true,
+        checkedFees: 3,
+        insertedRewards: 2,
+        skippedNoRewardFees: 1,
+        valuedPendingRewards: 1,
+        skippedUnpricedRows: 0,
+        fatalError: null,
+      });
       expect(String(logSpy.mock.calls[0]?.[0])).not.toContain(TEST_SECRET);
     } finally {
       logSpy.mockRestore();
@@ -144,8 +176,32 @@ describe("/api/internal/post-trade-recovery", () => {
     expect(mockRetryTrades).toHaveBeenCalledWith(
       expect.objectContaining({ executionKey: "solana:exec_123" }),
     );
-    // Launch recovery skipped when targeting a specific trade executionKey only
+    // Launch recovery and rewards recovery skipped when targeting a specific trade executionKey only
     expect(mockRetryLaunches).not.toHaveBeenCalled();
+    expect(mockRecoverRewards).not.toHaveBeenCalled();
+  });
+
+  it("isolates a fatal failure in rewards recovery so trade and launch recovery still execute (207)", async () => {
+    const logSpy = vi.spyOn(console, "info").mockImplementation(() => {});
+    try {
+      mockRecoverRewards.mockRejectedValueOnce(new Error("Price feed outage"));
+      const res = await GET(
+        new NextRequest("http://localhost:3000/api/internal/post-trade-recovery", {
+          headers: { authorization: `Bearer ${TEST_SECRET}` },
+        }),
+      );
+      expect(res.status).toBe(207);
+      const body = await res.json();
+      expect(body.ok).toBe(false);
+      expect(body.trades.ok).toBe(true);
+      expect(body.trades.completed).toBe(2);
+      expect(body.launches.ok).toBe(true);
+      expect(body.launches.completed).toBe(1);
+      expect(body.rewards.ok).toBe(false);
+      expect(body.rewards.fatalError).toContain("Price feed outage");
+    } finally {
+      logSpy.mockRestore();
+    }
   });
 
   it("isolates a fatal failure in trade recovery so launch recovery still executes (207)", async () => {

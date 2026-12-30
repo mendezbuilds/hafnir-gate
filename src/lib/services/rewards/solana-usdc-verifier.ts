@@ -33,6 +33,7 @@ export async function verifySolanaUsdcPayoutOnChain(params: {
   txSignature: string;
   expectedRecipient: string;
   expectedUsdcRaw: bigint;
+  requestedAt?: Date | string | null;
   connectionOverride?: Pick<Connection, "getTransaction">;
 }): Promise<VerifiedUsdcPaymentResult | { ok: false; error: string }> {
   const sig = params.txSignature.trim();
@@ -137,9 +138,40 @@ export async function verifySolanaUsdcPayoutOnChain(params: {
     };
   }
 
-  const confirmedAt = tx.blockTime
-    ? new Date(Number(tx.blockTime) * 1000)
-    : new Date();
+  if (
+    tx.blockTime === null ||
+    tx.blockTime === undefined ||
+    !Number.isFinite(Number(tx.blockTime)) ||
+    Number(tx.blockTime) <= 0
+  ) {
+    return {
+      ok: false,
+      error:
+        "Transaction is missing an on-chain block time and cannot be used to verify payout settlement.",
+    };
+  }
+
+  const confirmedAt = new Date(Number(tx.blockTime) * 1000);
+
+  if (params.requestedAt !== undefined && params.requestedAt !== null) {
+    const requestedAtDate =
+      params.requestedAt instanceof Date
+        ? params.requestedAt
+        : new Date(params.requestedAt);
+    if (Number.isNaN(requestedAtDate.getTime())) {
+      return {
+        ok: false,
+        error: "Withdrawal request creation timestamp is invalid.",
+      };
+    }
+    if (confirmedAt.getTime() < requestedAtDate.getTime()) {
+      return {
+        ok: false,
+        error:
+          "Transaction was confirmed before this withdrawal request was created and cannot be used to mark it paid.",
+      };
+    }
+  }
 
   return {
     ok: true,

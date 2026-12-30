@@ -643,6 +643,64 @@ describe("Phase 2: Balance Rules, Payout Gates, Admin Security & On-Chain USDC V
     });
     expect(failedTx.ok).toBe(false);
 
+    // Missing blockTime rejected
+    const noBlockTime = await verifySolanaUsdcPayoutOnChain({
+      txSignature: VALID_SIG,
+      expectedRecipient: VALID_SOLANA,
+      expectedUsdcRaw: BigInt(5_000000),
+      requestedAt: new Date(1766650000 * 1000),
+      connectionOverride: {
+        getTransaction: async () => ({
+          blockTime: null,
+          meta: {
+            err: null,
+            preTokenBalances: [],
+            postTokenBalances: [
+              {
+                accountIndex: 1,
+                mint: SOLANA_MAINNET_USDC_MINT,
+                owner: VALID_SOLANA,
+                uiTokenAmount: { amount: "5000000", decimals: 6, uiAmount: 5, uiAmountString: "5" },
+              },
+            ],
+          },
+        }),
+      } as never,
+    });
+    expect(noBlockTime.ok).toBe(false);
+    if (!noBlockTime.ok) {
+      expect(noBlockTime.error).toMatch(/block time/i);
+    }
+
+    // Older payment signature sent before withdrawal request rejected
+    const olderTx = await verifySolanaUsdcPayoutOnChain({
+      txSignature: VALID_SIG,
+      expectedRecipient: VALID_SOLANA,
+      expectedUsdcRaw: BigInt(5_000000),
+      requestedAt: new Date(1766650100 * 1000),
+      connectionOverride: {
+        getTransaction: async () => ({
+          blockTime: 1766650000, // 100s BEFORE requestedAt
+          meta: {
+            err: null,
+            preTokenBalances: [],
+            postTokenBalances: [
+              {
+                accountIndex: 1,
+                mint: SOLANA_MAINNET_USDC_MINT,
+                owner: VALID_SOLANA,
+                uiTokenAmount: { amount: "5000000", decimals: 6, uiAmount: 5, uiAmountString: "5" },
+              },
+            ],
+          },
+        }),
+      } as never,
+    });
+    expect(olderTx.ok).toBe(false);
+    if (!olderTx.ok) {
+      expect(olderTx.error).toMatch(/before this withdrawal request/i);
+    }
+
     // Duplicate txSignature reuse rejected in adminConfirmAndMarkPayoutPaid
     vi.resetModules();
     let findFirstCall = 0;
@@ -660,6 +718,7 @@ describe("Phase 2: Balance Rules, Payout Gates, Admin Security & On-Chain USDC V
                   destinationAddress: VALID_SOLANA,
                   netAmountUsd: "5.00000000",
                   payoutAmountRaw: "5000000",
+                  requestedAt: new Date(1766650100 * 1000),
                 };
               }
               return { id: "pay_1" }; // already used by another payout
@@ -680,6 +739,63 @@ describe("Phase 2: Balance Rules, Payout Gates, Admin Security & On-Chain USDC V
     if (!dupRes.ok) {
       expect(dupRes.status).toBe(409);
       expect(dupRes.error).toMatch(/already been used/i);
+    }
+
+    // End-to-end: adminConfirmAndMarkPayoutPaid rejects an older tx signature against payout.requestedAt
+    vi.resetModules();
+    let olderCall = 0;
+    vi.doMock("@/lib/db", () => ({
+      getDb: () => ({
+        query: {
+          rewardPayoutRequest: {
+            findFirst: async () => {
+              olderCall += 1;
+              if (olderCall === 1) {
+                return {
+                  id: "pay_3",
+                  network: "solana",
+                  status: "approved",
+                  destinationAddress: VALID_SOLANA,
+                  netAmountUsd: "5.00000000",
+                  payoutAmountRaw: "5000000",
+                  requestedAt: new Date(1766650100 * 1000),
+                };
+              }
+              return null;
+            },
+          },
+        },
+      }),
+    }));
+    const { adminConfirmAndMarkPayoutPaid: confirmOlder } = await import(
+      "@/lib/services/rewards/service"
+    );
+    const olderConfirmRes = await confirmOlder({
+      payoutRequestId: "pay_3",
+      adminUserId: "admin_1",
+      txSignature: VALID_SIG,
+      connectionOverride: {
+        getTransaction: async () => ({
+          blockTime: 1766650099, // 1s before requestedAt
+          meta: {
+            err: null,
+            preTokenBalances: [],
+            postTokenBalances: [
+              {
+                accountIndex: 1,
+                mint: SOLANA_MAINNET_USDC_MINT,
+                owner: VALID_SOLANA,
+                uiTokenAmount: { amount: "5000000", decimals: 6, uiAmount: 5, uiAmountString: "5" },
+              },
+            ],
+          },
+        }),
+      } as never,
+    });
+    expect(olderConfirmRes.ok).toBe(false);
+    if (!olderConfirmRes.ok) {
+      expect(olderConfirmRes.status).toBe(400);
+      expect(olderConfirmRes.error).toMatch(/before this withdrawal request/i);
     }
   });
 

@@ -1,5 +1,5 @@
 import { randomUUID } from "node:crypto";
-import { and, desc, eq, inArray, isNull, ne, sql } from "drizzle-orm";
+import { and, desc, eq, inArray, isNull, lt, ne, notInArray, or, sql } from "drizzle-orm";
 import { getDb, type DbExecutor } from "@/lib/db";
 import {
   evmTradeExecution,
@@ -456,114 +456,213 @@ export async function recoverMissingAndPendingTradeRewards(options?: {
 }): Promise<{
   checkedFees: number;
   insertedRewards: number;
+  skippedNoRewardFees: number;
   valuedPendingRewards: number;
+  skippedUnpricedRows: number;
 }> {
   const db = getDb();
   const limit = Math.min(Math.max(options?.limit ?? 100, 1), 500);
+  const maxScan = Math.min(limit * 5, 500);
 
-  // 1. Reconciled trade fees missing reward rows (NOT EXISTS catches older unrewarded rows too)
-  const tradeFees = await db
-    .select()
-    .from(platformFeeLedger)
-    .where(
-      and(
-        eq(platformFeeLedger.reconciliationStatus, "reconciled"),
-        isNull(platformFeeLedger.launchId),
-        ne(platformFeeLedger.direction, "creation_fee"),
-        inArray(platformFeeLedger.network, [...PRODUCTION_REWARD_NETWORK_IDS]),
-        sql`NOT EXISTS (SELECT 1 FROM ${tradeRewardLedger} tr WHERE tr.fee_ledger_id = ${platformFeeLedger.id})`,
-      ),
-    )
-    .orderBy(desc(platformFeeLedger.confirmedAt))
-    .limit(limit);
-
+  // 1. Reconciled trade fees missing reward rows.
+  //    - Excludes dust fee amounts (0..3 raw units) that can never yield even a 25% share.
+  //    - Uses bounded keyset pagination (confirmedAt, id) so zero-reward rows never starve newer/other rows.
+  let checkedFees = 0;
   let insertedRewards = 0;
-  for (const fee of tradeFees) {
+  let insertedFeeCount = 0;
+  let skippedNoRewardFees = 0;
+  let feeCursor: { confirmedAt: Date; id: string } | null = null;
+  const seenFeeIds = new Set<string>();
+
+  while (insertedFeeCount < limit && checkedFees < maxScan) {
+    const pageSize = Math.min(limit, maxScan - checkedFees);
+    const conditions = [
+      eq(platformFeeLedger.reconciliationStatus, "reconciled"),
+      isNull(platformFeeLedger.launchId),
+      ne(platformFeeLedger.direction, "creation_fee"),
+      inArray(platformFeeLedger.network, [...PRODUCTION_REWARD_NETWORK_IDS]),
+      notInArray(platformFeeLedger.feeAmountRaw, ["0", "1", "2", "3"]),
+      sql`NOT EXISTS (SELECT 1 FROM ${tradeRewardLedger} tr WHERE tr.fee_ledger_id = ${platformFeeLedger.id})`,
+    ];
+    if (feeCursor) {
+      const cursorCond = or(
+        lt(platformFeeLedger.confirmedAt, feeCursor.confirmedAt),
+        and(
+          eq(platformFeeLedger.confirmedAt, feeCursor.confirmedAt),
+          lt(platformFeeLedger.id, feeCursor.id),
+        ),
+      );
+      if (cursorCond) conditions.push(cursorCond);
+    }
+
+    const batch = await db
+      .select()
+      .from(platformFeeLedger)
+      .where(and(...conditions))
+      .orderBy(desc(platformFeeLedger.confirmedAt), desc(platformFeeLedger.id))
+      .limit(pageSize);
+
+    if (batch.length === 0) break;
+
+    let progressed = false;
+    for (const fee of batch) {
+      if (seenFeeIds.has(fee.id)) continue;
+      seenFeeIds.add(fee.id);
+      progressed = true;
+      checkedFees += 1;
+
+      try {
+        const res = await recordTradeRewardsForFeeLedgerRow(fee, db);
+        if (res.inserted > 0) {
+          insertedRewards += res.inserted;
+          insertedFeeCount += 1;
+        } else if (res.skipped === 0) {
+          skippedNoRewardFees += 1;
+        }
+      } catch (err) {
+        skippedNoRewardFees += 1;
+        console.error("[HAFNIR TradeRewards][recover] Failed fee row:", fee.id, err);
+      }
+
+      feeCursor = { confirmedAt: fee.confirmedAt, id: fee.id };
+      if (insertedFeeCount >= limit || checkedFees >= maxScan) break;
+    }
+
+    if (!progressed || batch.length < pageSize) break;
+  }
+
+  // 2. Pending rewards awaiting USD valuation.
+  //    Resolve live prices FIRST and filter SQL by priceable symbols so rows that
+  //    cannot be priced yet never occupy the batch or block priceable rows.
+  let solPrice = options?.priceOverridesUsd?.SOL ?? null;
+  let ethPrice = options?.priceOverridesUsd?.ETH ?? null;
+  if (!solPrice || !ethPrice) {
     try {
-      const res = await recordTradeRewardsForFeeLedgerRow(fee, db);
-      insertedRewards += res.inserted;
-    } catch (err) {
-      console.error("[HAFNIR TradeRewards][recover] Failed fee row:", fee.id, err);
+      const snap = await getMarketDataSnapshot();
+      if (snap.status === "live") {
+        if (
+          !solPrice &&
+          typeof snap.nativePricesUsd?.SOL === "number" &&
+          snap.nativePricesUsd.SOL > 0
+        ) {
+          solPrice = snap.nativePricesUsd.SOL.toFixed(8);
+        }
+        if (
+          !ethPrice &&
+          typeof snap.nativePricesUsd?.ETH === "number" &&
+          snap.nativePricesUsd.ETH > 0
+        ) {
+          ethPrice = snap.nativePricesUsd.ETH.toFixed(8);
+        }
+      }
+    } catch {
+      // Leave rows pending if price feed is unavailable.
     }
   }
 
-  // 2. Pending rewards awaiting USD valuation
-  const pendingRows = await db
-    .select()
-    .from(tradeRewardLedger)
-    .where(
-      and(
-        eq(tradeRewardLedger.usdValuationStatus, "unavailable"),
-        inArray(tradeRewardLedger.status, ["pending", "held_review"]),
-      ),
-    )
-    .limit(limit);
+  const priceableSymbols: string[] = [];
+  if (solPrice) priceableSymbols.push("SOL", "WSOL");
+  if (ethPrice) priceableSymbols.push("ETH");
 
   let valuedPendingRewards = 0;
-  if (pendingRows.length > 0) {
-    let solPrice = options?.priceOverridesUsd?.SOL ?? null;
-    let ethPrice = options?.priceOverridesUsd?.ETH ?? null;
-    if (!solPrice || !ethPrice) {
-      try {
-        const snap = await getMarketDataSnapshot();
-        if (snap.status === "live") {
-          if (!solPrice && typeof snap.nativePricesUsd?.SOL === "number" && snap.nativePricesUsd.SOL > 0) {
-            solPrice = snap.nativePricesUsd.SOL.toFixed(8);
-          }
-          if (!ethPrice && typeof snap.nativePricesUsd?.ETH === "number" && snap.nativePricesUsd.ETH > 0) {
-            ethPrice = snap.nativePricesUsd.ETH.toFixed(8);
-          }
-        }
-      } catch {
-        // Leave rows pending if price feed is unavailable.
-      }
-    }
+  let skippedUnpricedRows = 0;
 
+  if (priceableSymbols.length > 0) {
+    let scannedPending = 0;
+    let pendingCursor: { createdAt: Date; id: string } | null = null;
+    const seenPendingIds = new Set<string>();
     const now = new Date();
-    for (const row of pendingRows) {
-      const isSol =
-        row.feeAssetSymbol === "WSOL" || row.feeAssetSymbol === "SOL";
-      const isEth = row.feeAssetSymbol === "ETH";
-      const priceUsd = isSol ? solPrice : isEth ? ethPrice : null;
-      if (!priceUsd) continue;
 
-      const computed = computeAssetUsdFixedPoint({
-        amountRaw: row.rewardAssetAmountRaw,
-        assetDecimals: row.feeAssetDecimals,
-        priceUsd,
-      });
-      if (!computed) continue;
-
-      const nextStatus: TradeRewardStatus =
-        row.status === "held_review" ? "held_review" : "available";
-
-      const updated = await db
-        .update(tradeRewardLedger)
-        .set({
-          usdValuationStatus: "available",
-          feeAssetPriceUsd: computed.assetPriceUsd,
-          rewardUsdAmount: computed.usdAmount,
-          valuedAt: now,
-          status: nextStatus,
-        })
-        .where(
+    while (valuedPendingRewards < limit && scannedPending < maxScan) {
+      const pageSize = Math.min(limit, maxScan - scannedPending);
+      const conditions = [
+        eq(tradeRewardLedger.usdValuationStatus, "unavailable"),
+        inArray(tradeRewardLedger.status, ["pending", "held_review"]),
+        inArray(tradeRewardLedger.feeAssetSymbol, priceableSymbols),
+      ];
+      if (pendingCursor) {
+        const cursorCond = or(
+          lt(tradeRewardLedger.createdAt, pendingCursor.createdAt),
           and(
-            eq(tradeRewardLedger.id, row.id),
-            eq(tradeRewardLedger.usdValuationStatus, "unavailable"),
+            eq(tradeRewardLedger.createdAt, pendingCursor.createdAt),
+            lt(tradeRewardLedger.id, pendingCursor.id),
           ),
-        )
-        .returning({ id: tradeRewardLedger.id });
-
-      if (updated.length > 0) {
-        valuedPendingRewards += 1;
+        );
+        if (cursorCond) conditions.push(cursorCond);
       }
+
+      const pendingRows = await db
+        .select()
+        .from(tradeRewardLedger)
+        .where(and(...conditions))
+        .orderBy(desc(tradeRewardLedger.createdAt), desc(tradeRewardLedger.id))
+        .limit(pageSize);
+
+      if (pendingRows.length === 0) break;
+
+      let progressed = false;
+      for (const row of pendingRows) {
+        if (seenPendingIds.has(row.id)) continue;
+        seenPendingIds.add(row.id);
+        progressed = true;
+        scannedPending += 1;
+        pendingCursor = { createdAt: row.createdAt, id: row.id };
+
+        const isSol =
+          row.feeAssetSymbol === "WSOL" || row.feeAssetSymbol === "SOL";
+        const isEth = row.feeAssetSymbol === "ETH";
+        const priceUsd = isSol ? solPrice : isEth ? ethPrice : null;
+        if (!priceUsd) {
+          skippedUnpricedRows += 1;
+          continue;
+        }
+
+        const computed = computeAssetUsdFixedPoint({
+          amountRaw: row.rewardAssetAmountRaw,
+          assetDecimals: row.feeAssetDecimals,
+          priceUsd,
+        });
+        if (!computed) {
+          skippedUnpricedRows += 1;
+          continue;
+        }
+
+        const nextStatus: TradeRewardStatus =
+          row.status === "held_review" ? "held_review" : "available";
+
+        const updated = await db
+          .update(tradeRewardLedger)
+          .set({
+            usdValuationStatus: "available",
+            feeAssetPriceUsd: computed.assetPriceUsd,
+            rewardUsdAmount: computed.usdAmount,
+            valuedAt: now,
+            status: nextStatus,
+          })
+          .where(
+            and(
+              eq(tradeRewardLedger.id, row.id),
+              eq(tradeRewardLedger.usdValuationStatus, "unavailable"),
+            ),
+          )
+          .returning({ id: tradeRewardLedger.id });
+
+        if (updated.length > 0) {
+          valuedPendingRewards += 1;
+        }
+        if (valuedPendingRewards >= limit || scannedPending >= maxScan) break;
+      }
+
+      if (!progressed || pendingRows.length < pageSize) break;
     }
   }
 
   return {
-    checkedFees: tradeFees.length,
+    checkedFees,
     insertedRewards,
+    skippedNoRewardFees,
     valuedPendingRewards,
+    skippedUnpricedRows,
   };
 }
 

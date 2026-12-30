@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { z } from "zod";
 import { constantTimeEqualStrings } from "@/lib/services/treasury-ata/auth";
+import { recoverMissingAndPendingTradeRewards } from "@/lib/services/rewards/ledger";
 import {
   retryPendingLaunchEffects,
   retryPendingTradeEffects,
@@ -172,8 +173,44 @@ async function runRecovery(
     }
   }
 
+  let rewardsResult: {
+    ok: boolean;
+    checkedFees: number;
+    insertedRewards: number;
+    skippedNoRewardFees: number;
+    valuedPendingRewards: number;
+    skippedUnpricedRows: number;
+    fatalError?: string;
+  } = {
+    ok: true,
+    checkedFees: 0,
+    insertedRewards: 0,
+    skippedNoRewardFees: 0,
+    valuedPendingRewards: 0,
+    skippedUnpricedRows: 0,
+  };
+
+  if (!params.executionKey && !params.launchId) {
+    try {
+      const res = await recoverMissingAndPendingTradeRewards({
+        limit: params.limit,
+      });
+      rewardsResult = { ok: true, ...res };
+    } catch (err) {
+      rewardsResult = {
+        ok: false,
+        checkedFees: 0,
+        insertedRewards: 0,
+        skippedNoRewardFees: 0,
+        valuedPendingRewards: 0,
+        skippedUnpricedRows: 0,
+        fatalError: sanitizeErrorMessage(err),
+      };
+    }
+  }
+
   const durationMs = Date.now() - startedAt;
-  const ok = tradeResult.ok && launchResult.ok;
+  const ok = tradeResult.ok && launchResult.ok && rewardsResult.ok;
 
   console.info(
     JSON.stringify({
@@ -200,6 +237,15 @@ async function runRecovery(
         errorCount: launchResult.errors.length,
         fatalError: launchResult.fatalError ?? null,
       },
+      rewards: {
+        ok: rewardsResult.ok,
+        checkedFees: rewardsResult.checkedFees,
+        insertedRewards: rewardsResult.insertedRewards,
+        skippedNoRewardFees: rewardsResult.skippedNoRewardFees,
+        valuedPendingRewards: rewardsResult.valuedPendingRewards,
+        skippedUnpricedRows: rewardsResult.skippedUnpricedRows,
+        fatalError: rewardsResult.fatalError ?? null,
+      },
     }),
   );
 
@@ -210,6 +256,7 @@ async function runRecovery(
       durationMs,
       trades: tradeResult,
       launches: launchResult,
+      rewards: rewardsResult,
     },
     {
       status: ok ? 200 : 207,
