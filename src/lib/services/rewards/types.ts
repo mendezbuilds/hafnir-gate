@@ -155,6 +155,13 @@ export interface PayoutCertificateRecord {
   amountUsd: string;
   platformFeeUsd: string;
   netAmountUsd: string;
+  /** Canonical title computed strictly from the payment record (never user input). */
+  title?: string;
+  subtitle?: string | null;
+  breakdown?: Array<{ type: string; label: string; amountUsd?: string | null }>;
+  shareText?: string;
+  rank?: number | null;
+  tokenName?: string | null;
   rewardCategory: string;
   rewardTypesSummary: string;
   network: PayoutNetwork;

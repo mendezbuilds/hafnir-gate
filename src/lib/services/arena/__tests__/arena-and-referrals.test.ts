@@ -35,7 +35,7 @@ describe("Arena Configuration & Progression", () => {
       expect(q.fundedPoolActive).toBe(false);
       expect(q.usdcRewardUsd).toBeNull();
     }
-    expect(DEFAULT_STREAK_CONFIG.economicsStatus).toBe("unconfigured");
+    expect(DEFAULT_STREAK_CONFIG.economicsStatus).toBe("configured");
   });
 
   it("computes XP levels monotonically", () => {

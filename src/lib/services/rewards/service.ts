@@ -3,6 +3,11 @@ import { and, desc, eq, inArray } from "drizzle-orm";
 import type { Connection } from "@solana/web3.js";
 import { getDb } from "@/lib/db";
 import {
+  buildCertificateShareText,
+  resolvePayoutCertificateHeading,
+} from "@/lib/services/certificates/titles";
+import {
+  campaignPrizeAward,
   platformActivity,
   rewardNotificationCycle,
   rewardPayoutCertificate,
@@ -636,6 +641,42 @@ export async function createPayoutRequest(params: {
         ? balances.activeTypeLabels.join(", ")
         : "Trader Rewards";
 
+    // Allocate requested payout proportionally across active available reward types
+    // using exact BigInt math so displayed per-type amounts sum exactly to `amountUsd`.
+    const typeEntries = (
+      [
+        { type: "cashback", label: TRADE_REWARD_DISPLAY_LABELS.cashback, avail: balances.byType.cashback.availableScaled },
+        { type: "creator", label: TRADE_REWARD_DISPLAY_LABELS.creator, avail: balances.byType.creator.availableScaled },
+        { type: "referrer", label: TRADE_REWARD_DISPLAY_LABELS.referrer, avail: balances.byType.referrer.availableScaled },
+      ] as const
+    ).filter((e) => e.avail > BigInt(0));
+
+    const totalTypeAvail = typeEntries.reduce((acc, e) => acc + e.avail, BigInt(0));
+    const breakdownItems: Array<{ type: string; label: string; amountUsd: string }> = [];
+    if (typeEntries.length > 0 && totalTypeAvail > BigInt(0)) {
+      let assigned = BigInt(0);
+      const allocated = typeEntries.map((e) => {
+        const share = (amountScaled * e.avail) / totalTypeAvail;
+        assigned += share;
+        return { ...e, share };
+      });
+      const remainder = amountScaled - assigned;
+      if (remainder > BigInt(0) && allocated.length > 0) {
+        allocated[0].share += remainder;
+      }
+      for (const a of allocated) {
+        if (a.share > BigInt(0)) {
+          breakdownItems.push({
+            type: a.type,
+            label: a.label,
+            amountUsd: formatScaledUsd2(a.share),
+          });
+        }
+      }
+    }
+    const rewardBreakdownJson =
+      breakdownItems.length > 0 ? JSON.stringify(breakdownItems) : null;
+
     const id = randomUUID();
     const referenceId = generatePayoutReferenceId();
     const now = new Date();
@@ -653,6 +694,7 @@ export async function createPayoutRequest(params: {
         payoutAssetMint: SOLANA_USDC_MAINNET_MINT,
         payoutAmountRaw: payoutAmountRaw.toString(),
         rewardTypesSummary,
+        rewardBreakdownJson,
         destinationType,
         destinationAddress: addrCheck.address,
         destinationAddressNormalized: addrCheck.normalized,
@@ -864,6 +906,11 @@ export async function recordPayoutStateTransition(params: {
 
       const rewardTypesSummary =
         existing.rewardTypesSummary?.trim() || "Trader Rewards";
+      const rewardBreakdownJson = existing.rewardBreakdownJson ?? null;
+      const heading = resolvePayoutCertificateHeading({
+        rewardTypesSummary,
+        rewardBreakdownJson,
+      });
 
       await tx.insert(rewardPayoutCertificate).values({
         id: randomUUID(),
@@ -873,8 +920,9 @@ export async function recordPayoutStateTransition(params: {
         userId: existing.userId,
         recipientDisplayName: displayName,
         amountUsd: existing.netAmountUsd,
-        rewardCategory: "HAFNIR Rewards Payout",
+        rewardCategory: heading.title,
         rewardTypesSummary,
+        rewardBreakdownJson,
         network: existing.network,
         destinationAddress: existing.destinationAddress,
         txSignature: params.txSignature!.trim(),
@@ -986,12 +1034,18 @@ export async function adminConfirmAndMarkPayoutPaid(params: {
     };
   }
 
-  // Prevent reusing one on-chain transaction signature across multiple payouts.
+  // Prevent reusing one on-chain transaction signature across payouts or campaign prizes.
   const duplicateSig = await db.query.rewardPayoutRequest.findFirst({
     where: eq(rewardPayoutRequest.txSignature, sig),
     columns: { id: true },
   });
-  if (duplicateSig && duplicateSig.id !== payout.id) {
+  const duplicatePrizeSig = db.query.campaignPrizeAward?.findFirst
+    ? await db.query.campaignPrizeAward.findFirst({
+        where: eq(campaignPrizeAward.txSignature, sig),
+        columns: { id: true },
+      })
+    : null;
+  if ((duplicateSig && duplicateSig.id !== payout.id) || duplicatePrizeSig) {
     return {
       ok: false,
       status: 409,
@@ -1140,18 +1194,36 @@ export async function getPayoutCertificateByReference(
     ? "HAFNIR Member"
     : cert.recipientDisplayName;
 
+  const rewardTypesSummary =
+    cert.rewardTypesSummary ??
+    payout.rewardTypesSummary ??
+    "Trader Rewards";
+  const heading = resolvePayoutCertificateHeading({
+    rewardTypesSummary,
+    rewardBreakdownJson:
+      cert.rewardBreakdownJson ?? payout.rewardBreakdownJson ?? null,
+    rewardCategory: cert.rewardCategory,
+  });
+  const netAmountUsd = formatScaledUsd2(parseUsdToScaled(payout.netAmountUsd));
+
   return {
     referenceId: cert.referenceId,
     verificationCode: cert.verificationCode,
     recipientDisplayName: safeName,
     amountUsd: formatScaledUsd2(parseUsdToScaled(cert.amountUsd)),
     platformFeeUsd: formatScaledUsd2(parseUsdToScaled(payout.platformFeeUsd)),
-    netAmountUsd: formatScaledUsd2(parseUsdToScaled(payout.netAmountUsd)),
-    rewardCategory: cert.rewardCategory,
-    rewardTypesSummary:
-      cert.rewardTypesSummary ??
-      payout.rewardTypesSummary ??
-      "Trader Rewards",
+    netAmountUsd,
+    title: heading.title,
+    subtitle: heading.subtitle,
+    breakdown: heading.breakdown,
+    shareText: buildCertificateShareText({
+      title: heading.title,
+      subtitle: heading.subtitle,
+      amountUsd: netAmountUsd,
+      referenceId: cert.referenceId,
+    }),
+    rewardCategory: heading.title,
+    rewardTypesSummary,
     network: cert.network as PayoutNetwork,
     maskedDestinationAddress: maskWalletAddress(cert.destinationAddress),
     txSignature: cert.txSignature,

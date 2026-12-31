@@ -2,7 +2,9 @@ import Link from "next/link";
 import { PageContainer } from "@/components/layout/PageContainer";
 import { GlassPanel } from "@/components/ui";
 import { PayoutCertificateView } from "@/features/rewards/components/PayoutCertificateView";
+import { getPrizeCertificateByReference } from "@/lib/services/arena/season1";
 import { getPayoutCertificateByReference } from "@/lib/services/rewards";
+import type { PayoutCertificateRecord } from "@/lib/services/rewards/types";
 
 export default async function PayoutCertificatePage({
   params,
@@ -10,7 +12,37 @@ export default async function PayoutCertificatePage({
   params: Promise<{ referenceId: string }>;
 }) {
   const { referenceId } = await params;
-  const certificate = await getPayoutCertificateByReference(referenceId);
+
+  let certificate: PayoutCertificateRecord | null =
+    await getPayoutCertificateByReference(referenceId);
+
+  if (!certificate) {
+    const prizeCert = await getPrizeCertificateByReference(referenceId);
+    if (prizeCert) {
+      certificate = {
+        referenceId: prizeCert.referenceId,
+        verificationCode: prizeCert.verificationCode,
+        recipientDisplayName: prizeCert.recipientDisplayName,
+        amountUsd: prizeCert.amountUsd,
+        platformFeeUsd: "0.00",
+        netAmountUsd: prizeCert.netAmountUsd,
+        title: prizeCert.title,
+        subtitle: prizeCert.subtitle,
+        breakdown: [],
+        shareText: prizeCert.shareText,
+        rank: prizeCert.rank,
+        tokenName: prizeCert.tokenName,
+        rewardCategory: prizeCert.title,
+        rewardTypesSummary: prizeCert.subtitle ?? prizeCert.title,
+        network: prizeCert.network,
+        maskedDestinationAddress: prizeCert.maskedDestinationAddress,
+        txSignature: prizeCert.txSignature,
+        issuedAt: prizeCert.issuedAt,
+        paidAt: prizeCert.paidAt,
+        verified: true,
+      };
+    }
+  }
 
   if (!certificate) {
     return (
@@ -20,12 +52,12 @@ export default async function PayoutCertificatePage({
             CERTIFICATE UNAVAILABLE
           </p>
           <h2 className="mt-2 text-lg font-semibold text-[#f4f8fa]">
-            Verified Payout Certificate Not Found
+            Verified Certificate Not Found
           </h2>
           <p className="mt-2 text-xs leading-relaxed text-[#96aab6]">
-            HAFNIR issues official payout certificates only after a payout
-            reaches verified on-chain settlement. Pending, processing, or
-            failed payouts do not have certificates.
+            HAFNIR issues official certificates only after a payout or campaign
+            prize reaches verified on-chain settlement. Pending, processing,
+            disqualified, or failed payments do not have certificates.
           </p>
           <Link
             href="/rewards"

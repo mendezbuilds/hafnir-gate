@@ -211,6 +211,13 @@
       "when": 1798617071730,
       "tag": "0029_phase2_trade_rewards_and_payouts",
       "breakpoints": true
+    },
+    {
+      "idx": 30,
+      "version": "7",
+      "when": 1798701460564,
+      "tag": "0030_phase3_season1_campaigns_and_certificates",
+      "breakpoints": true
     }
   ]
 }

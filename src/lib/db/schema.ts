@@ -1121,6 +1121,7 @@ export const rewardPayoutRequest = pgTable(
     payoutAssetMint: text("payout_asset_mint"),
     payoutAmountRaw: text("payout_amount_raw"),
     rewardTypesSummary: text("reward_types_summary"),
+    rewardBreakdownJson: text("reward_breakdown_json"),
     destinationType: text("destination_type").notNull(), // "connected" | "external"
     destinationAddress: text("destination_address").notNull(),
     destinationAddressNormalized: text("destination_address_normalized").notNull(),
@@ -1238,6 +1239,7 @@ export const rewardPayoutCertificate = pgTable(
     amountUsd: numeric("amount_usd", { precision: 24, scale: 8 }).notNull(),
     rewardCategory: text("reward_category").notNull(),
     rewardTypesSummary: text("reward_types_summary"),
+    rewardBreakdownJson: text("reward_breakdown_json"),
     network: text("network").notNull(),
     destinationAddress: text("destination_address").notNull(),
     txSignature: text("tx_signature").notNull(),
@@ -1405,11 +1407,17 @@ export const arenaCampaign = pgTable(
     title: text("title").notNull(),
     description: text("description").notNull(),
     seasonNumber: integer("season_number").notNull(),
-    status: text("status").default("active").notNull(), // "upcoming" | "active" | "ended"
+    status: text("status").default("active").notNull(), // "upcoming" | "active" | "ended" | "frozen"
     economicsStatus: text("economics_status").default("unconfigured").notNull(), // "unconfigured" | "configured"
     prizePoolUsd: numeric("prize_pool_usd", { precision: 24, scale: 8 }),
+    eligibleVolumeUsd: numeric("eligible_volume_usd", { precision: 24, scale: 8 }),
+    unlockedPoolUsd: numeric("unlocked_pool_usd", { precision: 24, scale: 8 }),
     startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
     endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+    frozenAt: timestamp("frozen_at", { withTimezone: true }),
+    frozenBy: text("frozen_by").references(() => user.id, {
+      onDelete: "set null",
+    }),
     configJson: text("config_json"),
     createdAt: timestamp("created_at", { withTimezone: true })
       .defaultNow()
@@ -1418,7 +1426,7 @@ export const arenaCampaign = pgTable(
   (table) => [
     check(
       "arena_campaign_status_chk",
-      sql`${table.status} IN ('upcoming', 'active', 'ended')`,
+      sql`${table.status} IN ('upcoming', 'active', 'ended', 'frozen')`,
     ),
   ],
 );
@@ -1509,6 +1517,7 @@ export const arenaStreak = pgTable("arena_streak", {
   currentStreak: integer("current_streak").default(0).notNull(),
   longestStreak: integer("longest_streak").default(0).notNull(),
   lastActiveDay: text("last_active_day"),
+  currentRunStartDay: text("current_run_start_day"),
   updatedAt: timestamp("updated_at", { withTimezone: true })
     .defaultNow()
     .$onUpdate(() => new Date())
@@ -1656,5 +1665,194 @@ export const userAchievement = pgTable(
       table.userId,
       table.achievementId,
     ),
+  ],
+);
+
+/**
+ * Guarantees one trade execution is never counted twice for the same Arena mission.
+ */
+export const arenaMissionTradeEvent = pgTable(
+  "arena_mission_trade_event",
+  {
+    id: text("id").primaryKey(),
+    executionKey: text("execution_key").notNull(),
+    missionKey: text("mission_key").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    campaignId: text("campaign_id")
+      .notNull()
+      .references(() => arenaCampaign.id, { onDelete: "cascade" }),
+    periodType: text("period_type").notNull(), // "daily" | "weekly"
+    periodKey: text("period_key").notNull(),
+    tradeUsdAmount: numeric("trade_usd_amount", {
+      precision: 24,
+      scale: 8,
+    }).notNull(),
+    confirmedAt: timestamp("confirmed_at", { withTimezone: true }).notNull(),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("arena_mission_trade_exec_mission_uidx").on(
+      table.executionKey,
+      table.missionKey,
+    ),
+    index("arena_mission_trade_user_campaign_idx").on(
+      table.userId,
+      table.campaignId,
+      table.confirmedAt,
+    ),
+  ],
+);
+
+/**
+ * Tracks the highest streak bonus awarded per continuous UTC streak run so
+ * only the highest milestone applies per run (3d +100, 5d +250 total, 7d +500 total).
+ */
+export const arenaStreakBonusAward = pgTable(
+  "arena_streak_bonus_award",
+  {
+    id: text("id").primaryKey(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "cascade" }),
+    campaignId: text("campaign_id")
+      .notNull()
+      .references(() => arenaCampaign.id, { onDelete: "cascade" }),
+    runStartDay: text("run_start_day").notNull(),
+    highestMilestoneDays: integer("highest_milestone_days").notNull(),
+    totalBonusAwarded: integer("total_bonus_awarded").notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("arena_streak_bonus_user_camp_run_uidx").on(
+      table.userId,
+      table.campaignId,
+      table.runStartDay,
+    ),
+  ],
+);
+
+/**
+ * Frozen Season Campaign prize awards (separate from the $5 trade rewards balance).
+ * Paid manually by admin in USDC on Solana ONLY to the winner's verified linked wallet.
+ * Disqualified places remain empty with no automatic replacement.
+ */
+export const campaignPrizeAward = pgTable(
+  "campaign_prize_award",
+  {
+    id: text("id").primaryKey(),
+    campaignId: text("campaign_id")
+      .notNull()
+      .references(() => arenaCampaign.id, { onDelete: "restrict" }),
+    awardType: text("award_type").notNull(), // "trader_prize" | "creator_campaign"
+    rank: integer("rank").notNull(),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "restrict" }),
+    tokenAddress: text("token_address"),
+    tokenName: text("token_name"),
+    seasonPoints: integer("season_points"),
+    eligibleVolumeUsd: numeric("eligible_volume_usd", {
+      precision: 24,
+      scale: 8,
+    }).notNull(),
+    eligibleTradeCount: integer("eligible_trade_count").default(0).notNull(),
+    distinctTradersCount: integer("distinct_traders_count"),
+    flagsJson: text("flags_json"),
+    amountUsd: numeric("amount_usd", { precision: 24, scale: 8 }).notNull(),
+    payoutAsset: text("payout_asset").default("USDC").notNull(),
+    payoutAmountRaw: text("payout_amount_raw").notNull(),
+    destinationAddress: text("destination_address"),
+    status: text("status").default("pending_review").notNull(), // "pending_review" | "approved" | "disqualified" | "paid"
+    disqualifyReason: text("disqualify_reason"),
+    txSignature: text("tx_signature"),
+    frozenAt: timestamp("frozen_at", { withTimezone: true }).notNull(),
+    approvedAt: timestamp("approved_at", { withTimezone: true }),
+    approvedBy: text("approved_by").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    disqualifiedAt: timestamp("disqualified_at", { withTimezone: true }),
+    disqualifiedBy: text("disqualified_by").references(() => user.id, {
+      onDelete: "set null",
+    }),
+    paidAt: timestamp("paid_at", { withTimezone: true }),
+    createdAt: timestamp("created_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+    updatedAt: timestamp("updated_at", { withTimezone: true })
+      .defaultNow()
+      .$onUpdate(() => new Date())
+      .notNull(),
+  },
+  (table) => [
+    uniqueIndex("campaign_prize_award_camp_type_rank_uidx").on(
+      table.campaignId,
+      table.awardType,
+      table.rank,
+    ),
+    uniqueIndex("campaign_prize_award_tx_sig_uidx")
+      .on(table.txSignature)
+      .where(sql`${table.txSignature} IS NOT NULL`),
+    check(
+      "campaign_prize_award_type_chk",
+      sql`${table.awardType} IN ('trader_prize', 'creator_campaign')`,
+    ),
+    check(
+      "campaign_prize_award_status_chk",
+      sql`${table.status} IN ('pending_review', 'approved', 'disqualified', 'paid')`,
+    ),
+    check(
+      "campaign_prize_award_amount_chk",
+      sql`${table.amountUsd} > 0 AND ${table.rank} >= 1`,
+    ),
+    check(
+      "campaign_prize_award_paid_tx_chk",
+      sql`${table.status} <> 'paid' OR (${table.txSignature} IS NOT NULL AND ${table.paidAt} IS NOT NULL AND ${table.destinationAddress} IS NOT NULL)`,
+    ),
+    index("campaign_prize_award_user_idx").on(table.userId, table.status),
+  ],
+);
+
+/**
+ * Public verification certificates for frozen campaign prizes, issued strictly
+ * after on-chain verified USDC settlement.
+ */
+export const campaignPrizeCertificate = pgTable(
+  "campaign_prize_certificate",
+  {
+    id: text("id").primaryKey(),
+    awardId: text("award_id")
+      .notNull()
+      .unique()
+      .references(() => campaignPrizeAward.id, { onDelete: "restrict" }),
+    referenceId: text("reference_id").notNull().unique(),
+    verificationCode: text("verification_code").notNull().unique(),
+    campaignId: text("campaign_id")
+      .notNull()
+      .references(() => arenaCampaign.id, { onDelete: "restrict" }),
+    userId: text("user_id")
+      .notNull()
+      .references(() => user.id, { onDelete: "restrict" }),
+    awardType: text("award_type").notNull(), // "trader_prize" | "creator_campaign"
+    title: text("title").notNull(), // "Season 1 Trader Prize" | "Season 1 Creator Campaign"
+    rank: integer("rank").notNull(),
+    tokenName: text("token_name"),
+    recipientDisplayName: text("recipient_display_name").notNull(),
+    amountUsd: numeric("amount_usd", { precision: 24, scale: 8 }).notNull(),
+    network: text("network").default("solana").notNull(),
+    destinationAddress: text("destination_address").notNull(),
+    txSignature: text("tx_signature").notNull(),
+    issuedAt: timestamp("issued_at", { withTimezone: true })
+      .defaultNow()
+      .notNull(),
+  },
+  (table) => [
+    index("campaign_prize_cert_user_idx").on(table.userId, table.issuedAt),
   ],
 );

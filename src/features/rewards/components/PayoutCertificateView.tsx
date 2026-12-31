@@ -14,10 +14,46 @@ import { useState } from "react";
 import { HafnirLogo } from "@/components/brand/HafnirLogo";
 import { Badge, Button, GlassPanel } from "@/components/ui";
 import { getExplorerTxUrl } from "@/lib/explorer";
+import {
+  buildCertificateShareText,
+  resolvePayoutCertificateHeading,
+} from "@/lib/services/certificates/titles";
 import type { PayoutCertificateRecord } from "@/lib/services/rewards/types";
 
 interface PayoutCertificateViewProps {
   certificate: PayoutCertificateRecord;
+}
+
+function getCertificateDisplay(certificate: PayoutCertificateRecord) {
+  if (certificate.title?.trim()) {
+    const title = certificate.title.trim();
+    const subtitle = certificate.subtitle ?? null;
+    const breakdown = certificate.breakdown ?? [];
+    const shareText =
+      certificate.shareText ??
+      buildCertificateShareText({
+        title,
+        subtitle,
+        amountUsd: certificate.netAmountUsd,
+        referenceId: certificate.referenceId,
+      });
+    return { title, subtitle, breakdown, shareText };
+  }
+  const heading = resolvePayoutCertificateHeading({
+    rewardTypesSummary: certificate.rewardTypesSummary,
+    rewardCategory: certificate.rewardCategory,
+  });
+  return {
+    title: heading.title,
+    subtitle: heading.subtitle,
+    breakdown: heading.breakdown,
+    shareText: buildCertificateShareText({
+      title: heading.title,
+      subtitle: heading.subtitle,
+      amountUsd: certificate.netAmountUsd,
+      referenceId: certificate.referenceId,
+    }),
+  };
 }
 
 /**
@@ -91,14 +127,16 @@ function renderCertificateCanvas(
   ctx.lineWidth = 3;
   ctx.strokeRect(36, 36, 1128, 603);
 
+  const display = getCertificateDisplay(certificate);
+
   // Top brand header
   ctx.fillStyle = "#19e6a2";
   ctx.font = "bold 34px system-ui, -apple-system, sans-serif";
   ctx.fillText("HAFNIR", 80, 108);
 
   ctx.fillStyle = "#84fbe0";
-  ctx.font = "600 18px monospace";
-  ctx.fillText("VERIFIED REWARDS PAYOUT CERTIFICATE", 80, 142);
+  ctx.font = "600 20px monospace";
+  ctx.fillText(display.title.toUpperCase(), 80, 144);
 
   // Verified pill
   ctx.fillStyle = "rgba(25, 230, 162, 0.14)";
@@ -113,19 +151,21 @@ function renderCertificateCanvas(
   // Recipient & Amount
   ctx.fillStyle = "#8fa3ae";
   ctx.font = "600 18px monospace";
-  ctx.fillText("RECIPIENT", 80, 236);
+  ctx.fillText("RECIPIENT", 80, 230);
 
   ctx.fillStyle = "#f4f8fa";
   ctx.font = "bold 46px system-ui, -apple-system, sans-serif";
-  ctx.fillText(certificate.recipientDisplayName, 80, 290);
+  ctx.fillText(certificate.recipientDisplayName, 80, 282);
 
-  ctx.fillStyle = "#84fbe0";
-  ctx.font = "500 22px system-ui, -apple-system, sans-serif";
-  ctx.fillText(certificate.rewardTypesSummary, 80, 332);
+  if (display.subtitle) {
+    ctx.fillStyle = "#84fbe0";
+    ctx.font = "500 20px system-ui, -apple-system, sans-serif";
+    ctx.fillText(display.subtitle.slice(0, 82), 80, 322);
+  }
 
   ctx.fillStyle = "#8fa3ae";
   ctx.font = "600 18px monospace";
-  ctx.fillText("REWARDS PAYOUT (USDC · SOLANA)", 80, 412);
+  ctx.fillText(`${display.title.toUpperCase()} (USDC · SOLANA)`, 80, 404);
 
   ctx.fillStyle = "#19e6a2";
   ctx.font = "bold 88px monospace";
@@ -181,6 +221,7 @@ export function PayoutCertificateView({
   certificate,
 }: PayoutCertificateViewProps) {
   const [copied, setCopied] = useState(false);
+  const display = getCertificateDisplay(certificate);
 
   const verificationPath = `/rewards/certificates/${encodeURIComponent(certificate.referenceId)}`;
   const verificationUrl =
@@ -203,13 +244,12 @@ export function PayoutCertificateView({
     const dataUrl = canvas.toDataURL("image/png");
     const a = document.createElement("a");
     a.href = dataUrl;
-    a.download = `${certificate.referenceId}-hafnir-payout.png`;
+    a.download = `${certificate.referenceId}-hafnir-certificate.png`;
     a.click();
   };
 
   const handleShareOnX = () => {
-    const shareText = `Received a verified $${certificate.netAmountUsd} HAFNIR Rewards Payout (${certificate.rewardTypesSummary}) — Ref ${certificate.referenceId}.`;
-    const intentUrl = `https://twitter.com/intent/tweet?text=${encodeURIComponent(shareText)}&url=${encodeURIComponent(verificationUrl)}`;
+    const intentUrl = `https://twitter.com/intent/tweet?text=${encodeURIComponent(display.shareText)}&url=${encodeURIComponent(verificationUrl)}`;
     window.open(intentUrl, "_blank", "noopener,noreferrer");
   };
 
@@ -279,8 +319,8 @@ export function PayoutCertificateView({
         <div className="flex flex-wrap items-start justify-between gap-4 border-b border-white/[0.08] pb-6">
           <div className="flex flex-col gap-2">
             <HafnirLogo size="md" />
-            <p className="font-mono text-[10px] uppercase tracking-[0.24em] text-[#84fbe0]">
-              VERIFIED REWARDS PAYOUT CERTIFICATE
+            <p className="font-mono text-xs font-semibold uppercase tracking-[0.2em] text-[#84fbe0]">
+              {display.title}
             </p>
           </div>
           <Badge variant="positive" dot>
@@ -298,19 +338,44 @@ export function PayoutCertificateView({
             <h1 className="hafnir-display mt-1 text-2xl font-bold text-[#f4f8fa] sm:text-3xl">
               {certificate.recipientDisplayName}
             </h1>
-            <p className="mt-1 text-xs font-medium text-[#84fbe0]">
-              {certificate.rewardTypesSummary}
-            </p>
+            {display.subtitle ? (
+              <p className="mt-1 text-xs font-medium text-[#84fbe0]">
+                {display.subtitle}
+              </p>
+            ) : null}
           </div>
           <div className="sm:text-right">
             <p className="font-mono text-[10px] uppercase tracking-[0.2em] text-[#6d828e]">
-              Rewards Payout (0% Fee)
+              {display.title} (0% Fee)
             </p>
             <p className="mt-1 font-mono text-4xl font-bold text-[#19e6a2] tabular-nums">
               ${certificate.netAmountUsd}
             </p>
           </div>
         </div>
+
+        {display.breakdown.length > 1 ? (
+          <div className="mb-4 rounded-2xl border border-white/[0.08] bg-white/[0.02] p-4">
+            <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#6d828e]">
+              Included Reward Types
+            </p>
+            <div className="mt-2 grid grid-cols-1 gap-2 sm:grid-cols-3">
+              {display.breakdown.map((item) => (
+                <div
+                  key={item.type}
+                  className="flex items-center justify-between rounded-xl border border-white/[0.07] bg-white/[0.02] px-3 py-2 text-xs"
+                >
+                  <span className="text-[#d2e2eb]">{item.label}</span>
+                  {item.amountUsd ? (
+                    <span className="font-mono font-semibold text-[#19e6a2]">
+                      ${item.amountUsd}
+                    </span>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          </div>
+        ) : null}
 
         {/* Public Masked Details */}
         <div className="grid grid-cols-1 gap-3 rounded-2xl border border-white/[0.08] bg-white/[0.025] p-4 sm:grid-cols-2">

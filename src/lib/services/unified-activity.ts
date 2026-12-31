@@ -703,11 +703,12 @@ export async function processConfirmedTradeEffects(
     await recordTradeRewardsSafely({ chainFamily, executionId });
   });
 
-  // 2. Arena daily/weekly missions, mission points/XP, streak, and special quests
+  // 2. Arena daily/weekly missions, mission points/XP, and daily-mission-gated streak
   const afterArena = await runAtomicStage("arena", async (tx, locked) => {
     await recordArenaTradeProgress(
       {
         userId: locked.userId,
+        executionKey: locked.executionKey,
         network: locked.network,
         marketBucket: canonicalBucket,
         isHafnirLaunchpad: locked.isHafnirLaunchpad,

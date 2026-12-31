@@ -8,6 +8,7 @@ export interface DailyMissionConfig {
   description: string;
   marketBucket?: MarketBucket;
   requiresCreatorToken?: boolean;
+  minTradeUsdScaled?: bigint;
   targetUsd?: string;
   targetUsdScaled?: bigint;
   targetCount?: number;
@@ -20,11 +21,16 @@ export interface WeeklyMissionConfig {
   description: string;
   marketBucket?: MarketBucket;
   requiresHafnirLaunchpad?: boolean;
+  minTradeUsdScaled?: bigint;
   targetUsd?: string;
   targetUsdScaled?: bigint;
   targetCount?: number;
   points: number;
 }
+
+export const CREATOR_TOKEN_MIN_TRADE_USD_SCALED = BigInt(10) * USD_SCALE; // $10 minimum
+export const CREATOR_CAMPAIGN_MIN_DISTINCT_TRADERS = 25;
+export const SEASON_DURATION_MONTHS = 2;
 
 export interface SpecialQuestConfig {
   slug: string;
@@ -117,8 +123,10 @@ export const DAILY_MISSIONS: readonly DailyMissionConfig[] = [
   {
     key: "daily_creator_token_trade",
     title: "Creator-Token Participation",
-    description: "Complete 1 eligible trade on a creator-launched token today.",
+    description:
+      "Complete 1 eligible trade ($10+ min) on a HAFNIR creator-launched token today.",
     requiresCreatorToken: true,
+    minTradeUsdScaled: CREATOR_TOKEN_MIN_TRADE_USD_SCALED,
     targetCount: 1,
     points: 150,
   },
@@ -131,37 +139,39 @@ export const MAX_DAILY_BASE_POINTS = 450;
  */
 export const WEEKLY_MISSIONS: readonly WeeklyMissionConfig[] = [
   {
-    key: "weekly_spots_4000",
+    key: "weekly_spots_4500",
     title: "Weekly Spots Volume",
-    description: "Trade $4,000 in verified Spots volume this week.",
+    description: "Trade $4,500 in verified Spots volume this week.",
     marketBucket: "spots",
-    targetUsd: "4000.00000000",
-    targetUsdScaled: BigInt(4_000) * USD_SCALE,
+    targetUsd: "4500.00000000",
+    targetUsdScaled: BigInt(4_500) * USD_SCALE,
     points: 400,
   },
   {
-    key: "weekly_bonding_4000",
+    key: "weekly_bonding_4500",
     title: "Weekly Bonding Volume",
-    description: "Trade $4,000 in verified Bonding Curve volume this week.",
+    description: "Trade $4,500 in verified Bonding Curve volume this week.",
     marketBucket: "bonding",
-    targetUsd: "4000.00000000",
-    targetUsdScaled: BigInt(4_000) * USD_SCALE,
+    targetUsd: "4500.00000000",
+    targetUsdScaled: BigInt(4_500) * USD_SCALE,
     points: 400,
   },
   {
-    key: "weekly_graduated_4000",
+    key: "weekly_graduated_4500",
     title: "Weekly Graduated Volume",
-    description: "Trade $4,000 in verified Graduated volume this week.",
+    description: "Trade $4,500 in verified Graduated volume this week.",
     marketBucket: "graduated",
-    targetUsd: "4000.00000000",
-    targetUsdScaled: BigInt(4_000) * USD_SCALE,
+    targetUsd: "4500.00000000",
+    targetUsdScaled: BigInt(4_500) * USD_SCALE,
     points: 400,
   },
   {
     key: "weekly_launchpad_10_trades",
-    title: "HAFNIR Launchpad Trader",
-    description: "Complete 10 eligible trades on HAFNIR Launchpad tokens this week.",
+    title: "HAFNIR Creator Token Trader",
+    description:
+      "Complete 10 eligible trades ($10+ min each) on HAFNIR creator-launched tokens this week.",
     requiresHafnirLaunchpad: true,
+    minTradeUsdScaled: CREATOR_TOKEN_MIN_TRADE_USD_SCALED,
     targetCount: 10,
     points: 600,
   },
@@ -229,20 +239,156 @@ export const SPECIAL_QUESTS: readonly SpecialQuestConfig[] = [
 ] as const;
 
 /**
- * Configurable Streak Bonus schedule. Bonus points remain null/unconfigured
- * until final streak multiplier values are approved.
+ * Season 1 Streak Bonus schedule (UTC reset).
+ * A day counts ONLY if at least one daily mission is completed.
+ * Only the highest milestone applies per continuous run; a new run earns bonuses again.
  */
 export const DEFAULT_STREAK_CONFIG: StreakBonusConfig = {
-  economicsStatus: "unconfigured",
+  economicsStatus: "configured",
   resetTimezone: "UTC",
   graceDays: 0,
   milestones: [
-    { days: 3, bonusPoints: null, label: "3-Day Streak" },
-    { days: 7, bonusPoints: null, label: "7-Day Streak" },
-    { days: 14, bonusPoints: null, label: "14-Day Streak" },
-    { days: 30, bonusPoints: null, label: "30-Day Streak" },
+    { days: 3, bonusPoints: 100, label: "3-Day Streak" },
+    { days: 5, bonusPoints: 250, label: "5-Day Streak" },
+    { days: 7, bonusPoints: 500, label: "7-Day Streak" },
   ],
 };
+
+export function getHighestStreakMilestone(streakDays: number): {
+  days: number;
+  bonusPoints: number;
+} | null {
+  if (streakDays >= 7) return { days: 7, bonusPoints: 500 };
+  if (streakDays >= 5) return { days: 5, bonusPoints: 250 };
+  if (streakDays >= 3) return { days: 3, bonusPoints: 100 };
+  return null;
+}
+
+/**
+ * Season 1 Trader Prize pool unlock steps (based on total eligible season volume).
+ */
+export const SEASON_TRADER_POOL_TIERS = [
+  {
+    tier: 1,
+    thresholdUsd: "1000000.00000000",
+    thresholdUsdScaled: BigInt(1_000_000) * USD_SCALE,
+    poolUsd: "1000.00000000",
+    poolUsdScaled: BigInt(1_000) * USD_SCALE,
+    label: "$1M",
+  },
+  {
+    tier: 2,
+    thresholdUsd: "2500000.00000000",
+    thresholdUsdScaled: BigInt(2_500_000) * USD_SCALE,
+    poolUsd: "2500.00000000",
+    poolUsdScaled: BigInt(2_500) * USD_SCALE,
+    label: "$2.5M",
+  },
+  {
+    tier: 3,
+    thresholdUsd: "5000000.00000000",
+    thresholdUsdScaled: BigInt(5_000_000) * USD_SCALE,
+    poolUsd: "5000.00000000",
+    poolUsdScaled: BigInt(5_000) * USD_SCALE,
+    label: "$5M",
+  },
+] as const;
+
+export function computeTraderPoolUnlock(eligibleVolumeScaled: bigint): {
+  unlockedTier: number;
+  unlockedPoolUsdScaled: bigint;
+  nextTierLabel: string | null;
+  nextThresholdUsdScaled: bigint | null;
+  nextPoolUsdScaled: bigint | null;
+  progressPctToNext: number;
+} {
+  const safeVol = eligibleVolumeScaled > BigInt(0) ? eligibleVolumeScaled : BigInt(0);
+  let unlockedTier = 0;
+  let unlockedPoolUsdScaled = BigInt(0);
+  let prevThreshold = BigInt(0);
+
+  for (const tier of SEASON_TRADER_POOL_TIERS) {
+    if (safeVol >= tier.thresholdUsdScaled) {
+      unlockedTier = tier.tier;
+      unlockedPoolUsdScaled = tier.poolUsdScaled;
+      prevThreshold = tier.thresholdUsdScaled;
+    } else {
+      const span = tier.thresholdUsdScaled - prevThreshold;
+      const done = safeVol - prevThreshold;
+      const pct =
+        span > BigInt(0)
+          ? Math.min(100, Number((done * BigInt(100)) / span))
+          : 0;
+      return {
+        unlockedTier,
+        unlockedPoolUsdScaled,
+        nextTierLabel: tier.label,
+        nextThresholdUsdScaled: tier.thresholdUsdScaled,
+        nextPoolUsdScaled: tier.poolUsdScaled,
+        progressPctToNext: Math.max(0, pct),
+      };
+    }
+  }
+
+  return {
+    unlockedTier,
+    unlockedPoolUsdScaled,
+    nextTierLabel: null,
+    nextThresholdUsdScaled: null,
+    nextPoolUsdScaled: null,
+    progressPctToNext: 100,
+  };
+}
+
+/**
+ * Top 50 Trader Prize share in basis points (exact sum = 10,000 bps = 100%).
+ * Unfilled places are NOT redistributed.
+ */
+export function getTraderPrizeShareBps(rank: number): number {
+  if (rank === 1) return 2000; // 20%
+  if (rank === 2) return 1200; // 12%
+  if (rank === 3) return 800; // 8%
+  if (rank >= 4 && rank <= 10) return 400; // 4% each (7 * 4% = 28%)
+  if (rank >= 11 && rank <= 50) return 80; // 0.8% each (40 * 0.8% = 32%)
+  return 0;
+}
+
+export function computeTraderPrizeAmountForRank(
+  unlockedPoolUsdScaled: bigint,
+  rank: number,
+): bigint {
+  if (unlockedPoolUsdScaled <= BigInt(0)) return BigInt(0);
+  const bps = getTraderPrizeShareBps(rank);
+  if (bps <= 0) return BigInt(0);
+  return (unlockedPoolUsdScaled * BigInt(bps)) / BigInt(10_000);
+}
+
+/**
+ * Creator Campaign Top 10 prizes (paid from marketing budget):
+ * 1st $300, 2nd $200, 3rd $100, 4th-10th $57 each ($999 total).
+ */
+export function computeCreatorCampaignPrizeForRank(rank: number): bigint {
+  if (rank === 1) return BigInt(300) * USD_SCALE;
+  if (rank === 2) return BigInt(200) * USD_SCALE;
+  if (rank === 3) return BigInt(100) * USD_SCALE;
+  if (rank >= 4 && rank <= 10) return BigInt(57) * USD_SCALE;
+  return BigInt(0);
+}
+
+/**
+ * Computes Season end date = exact 2 calendar months after start date in UTC.
+ */
+export function computeSeasonEndUtc(startsAt: Date): Date {
+  const end = new Date(startsAt.getTime());
+  const startDay = end.getUTCDate();
+  end.setUTCMonth(end.getUTCMonth() + SEASON_DURATION_MONTHS);
+  // Handle month-end rollover (e.g., Dec 31 + 2 months -> Feb 28/29 instead of Mar 3)
+  if (end.getUTCDate() !== startDay) {
+    end.setUTCDate(0);
+    end.setUTCHours(23, 59, 59, 999);
+  }
+  return end;
+}
 
 /**
  * Configurable XP & Level curve (non-monetary progression, separate from Arena Points).
