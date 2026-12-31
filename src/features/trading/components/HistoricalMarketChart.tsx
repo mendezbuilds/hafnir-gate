@@ -10,9 +10,21 @@ import {
   type ISeriesApi,
   type UTCTimestamp,
 } from "lightweight-charts";
-import { useEffect, useRef, useState } from "react";
-import { AlertCircle, Loader2, RefreshCw } from "lucide-react";
+import { useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
+import {
+  AlertCircle,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  RefreshCw,
+} from "lucide-react";
 import { Badge, GlassPanel } from "@/components/ui";
+import { TradingViewAdvancedChart } from "@/features/markets/components/TradingViewAdvancedChart";
+import {
+  createHafnirHistoryTradingViewDatafeed,
+  historyTimeframeToTvResolution,
+} from "@/features/markets/lib/tradingview-datafeed";
+import { isTradingViewAdvancedConfigured } from "@/features/markets/lib/tradingview-loader";
 import type {
   ChartTimeframe,
   MarketHistorySnapshot,
@@ -48,8 +60,16 @@ function formatUsd(value: number | null): string {
   }).format(value);
 }
 
+const subscribeNoop = () => () => {};
+const getClientTvAvailable = () => isTradingViewAdvancedConfigured();
+const getServerTvAvailable = () =>
+  process.env.NEXT_PUBLIC_TRADINGVIEW_ADVANCED_ENABLED?.trim().toLowerCase() ===
+  "true";
+
 /**
- * Interactive TradingView Lightweight Charts candlestick view powered by genuine CoinGecko OHLC candles.
+ * Clean interactive candlestick chart powered by genuine CoinGecko OHLC candles.
+ * Automatically uses self-hosted TradingView Advanced Charts when configured,
+ * with a seamless `TV | Lite` toggle and fallback to Lightweight Charts.
  */
 export function HistoricalMarketChart({
   initialData,
@@ -59,7 +79,37 @@ export function HistoricalMarketChart({
     initialData.timeframe,
   );
   const [hoverCandle, setHoverCandle] = useState<OhlcCandle | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const tvAvailable = useSyncExternalStore(
+    subscribeNoop,
+    getClientTvAvailable,
+    getServerTvAvailable,
+  );
+  const [tvFailed, setTvFailed] = useState(false);
+  const [enginePreference, setEnginePreference] = useState<
+    "tradingview" | "lite"
+  >("tradingview");
 
+  const canUseTradingView = tvAvailable && !tvFailed;
+  const activeEngine: "tradingview" | "lite" =
+    canUseTradingView && enginePreference === "tradingview"
+      ? "tradingview"
+      : "lite";
+
+  const historyDatafeed = useMemo(
+    () =>
+      activeEngine === "tradingview"
+        ? createHafnirHistoryTradingViewDatafeed(
+            asset,
+            asset === initialData.asset && initialData.status === "live"
+              ? initialData.candles
+              : undefined,
+          )
+        : undefined,
+    [activeEngine, asset, initialData.asset, initialData.candles, initialData.status],
+  );
+
+  const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
@@ -85,21 +135,47 @@ export function HistoricalMarketChart({
       refetchOnWindowFocus: false,
     });
 
-  // Initialize Lightweight Charts instance once on mount
   useEffect(() => {
+    const handleFsChange = () => {
+      setIsFullscreen(document.fullscreenElement === wrapperRef.current);
+    };
+    document.addEventListener("fullscreenchange", handleFsChange);
+    return () => document.removeEventListener("fullscreenchange", handleFsChange);
+  }, []);
+
+  const chartHeight = isFullscreen
+    ? Math.max(420, typeof window !== "undefined" ? window.innerHeight - 160 : 640)
+    : 420;
+
+  useEffect(() => {
+    if (activeEngine !== "lite") return;
     const container = containerRef.current;
     if (!container) return;
+    if (
+      typeof window === "undefined" ||
+      typeof window.matchMedia !== "function"
+    ) {
+      return;
+    }
+    try {
+      const probe = document.createElement("canvas");
+      if (!probe.getContext || !probe.getContext("2d")) {
+        return;
+      }
+    } catch {
+      return;
+    }
 
     const chart = createChart(container, {
       layout: {
-        background: { type: ColorType.Solid, color: "transparent" },
+        background: { type: ColorType.Solid, color: "#060b0f" },
         textColor: "#8fa3ae",
         fontFamily: "var(--hf-font-mono), monospace",
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: "rgba(210, 226, 235, 0.05)" },
-        horzLines: { color: "rgba(210, 226, 235, 0.05)" },
+        vertLines: { color: "rgba(210, 226, 235, 0.04)" },
+        horzLines: { color: "rgba(210, 226, 235, 0.04)" },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
@@ -115,17 +191,17 @@ export function HistoricalMarketChart({
         },
       },
       rightPriceScale: {
-        borderColor: "rgba(210, 226, 235, 0.1)",
+        borderColor: "rgba(210, 226, 235, 0.08)",
       },
       timeScale: {
-        borderColor: "rgba(210, 226, 235, 0.1)",
+        borderColor: "rgba(210, 226, 235, 0.08)",
         timeVisible: true,
         secondsVisible: false,
       },
       handleScroll: true,
       handleScale: true,
       width: container.clientWidth,
-      height: 380,
+      height: chartHeight,
     });
 
     const candlestickSeries = chart.addSeries(CandlestickSeries, {
@@ -182,10 +258,10 @@ export function HistoricalMarketChart({
       chartRef.current = null;
       seriesRef.current = null;
     };
-  }, []);
+  }, [activeEngine, chartHeight]);
 
-  // Sync fetched OHLC candles into the Lightweight Charts candlestick series
   useEffect(() => {
+    if (activeEngine !== "lite") return;
     const series = seriesRef.current;
     const chart = chartRef.current;
     if (!series || !chart) return;
@@ -204,7 +280,21 @@ export function HistoricalMarketChart({
     } else {
       series.setData([]);
     }
-  }, [data]);
+  }, [activeEngine, data]);
+
+  const toggleFullscreen = async () => {
+    const el = wrapperRef.current;
+    if (!el || typeof document === "undefined") return;
+    try {
+      if (document.fullscreenElement === el) {
+        await document.exitFullscreen();
+      } else if (typeof el.requestFullscreen === "function") {
+        await el.requestFullscreen();
+      }
+    } catch {
+      // Fullscreen API unavailable in this browser context.
+    }
+  };
 
   const latestCandle =
     data?.status === "live" && data.candles.length > 0
@@ -212,169 +302,212 @@ export function HistoricalMarketChart({
       : null;
   const activeCandle = hoverCandle ?? latestCandle;
   const activePrice = hoverCandle?.close ?? data?.currentPriceUsd ?? null;
-  const activeTimeLabel = hoverCandle
-    ? new Date(hoverCandle.time * 1000).toLocaleString()
-    : null;
   const changePct = data?.changePct ?? null;
   const positive = changePct !== null ? changePct >= 0 : true;
 
   return (
-    <GlassPanel padding="lg" className="flex flex-col gap-5">
-      {/* Top Asset Selector + Price Readout + High/Low */}
-      <div className="flex flex-wrap items-center justify-between gap-4 border-b border-white/[0.08] pb-4">
-        <div className="flex flex-wrap items-center gap-3">
-          <div className="flex items-center gap-1.5">
-            {ASSETS.map((item) => {
-              const selected = asset === item.symbol;
-              return (
+    <div
+      ref={wrapperRef}
+      className={isFullscreen ? "h-full bg-[#040709] p-4" : ""}
+    >
+      <GlassPanel padding="md" className="flex flex-col gap-3.5">
+        {/* Clean Header: Asset Tabs + Price + High/Low */}
+        <div className="flex flex-wrap items-center justify-between gap-3 border-b border-white/[0.06] pb-3">
+          <div className="flex flex-wrap items-center gap-3">
+            <div className="inline-flex items-center gap-0.5 rounded-lg border border-white/[0.07] bg-white/[0.02] p-0.5">
+              {ASSETS.map((item) => {
+                const selected = asset === item.symbol;
+                return (
+                  <button
+                    key={item.symbol}
+                    type="button"
+                    onClick={() => setAsset(item.symbol)}
+                    className={`rounded-md px-2.5 py-1 text-xs font-medium transition-colors cursor-pointer ${
+                      selected
+                        ? "bg-[#19e6a2]/16 text-[#84fbe0]"
+                        : "text-[#8fa3ae] hover:text-[#f4f8fa]"
+                    }`}
+                  >
+                    {item.label}
+                  </button>
+                );
+              })}
+            </div>
+
+            <div className="flex items-baseline gap-2">
+              <span className="font-mono text-xl font-semibold text-[#f4f8fa] tabular-nums">
+                {formatUsd(activePrice)}
+              </span>
+              {changePct !== null ? (
+                <Badge
+                  variant={positive ? "positive" : "negative"}
+                  className="font-mono tabular-nums"
+                >
+                  {positive ? "+" : ""}
+                  {changePct.toFixed(2)}%
+                </Badge>
+              ) : null}
+            </div>
+          </div>
+
+          <div className="flex items-center gap-4 font-mono text-[11px] tabular-nums">
+            <span className="text-[#5e727e]">
+              H <span className="text-[#d2e2eb]">{formatUsd(data?.highUsd ?? null)}</span>
+            </span>
+            <span className="text-[#5e727e]">
+              L <span className="text-[#d2e2eb]">{formatUsd(data?.lowUsd ?? null)}</span>
+            </span>
+          </div>
+        </div>
+
+        {/* Clean Controls Row */}
+        <div className="flex flex-wrap items-center justify-between gap-2">
+          {activeEngine === "lite" ? (
+            <div
+              className="inline-flex items-center gap-0.5 rounded-lg border border-white/[0.07] bg-white/[0.02] p-0.5"
+              role="group"
+              aria-label="Chart timeframes"
+            >
+              {TIMEFRAMES.map((tf) => (
                 <button
-                  key={item.symbol}
+                  key={tf}
                   type="button"
-                  onClick={() => setAsset(item.symbol)}
-                  className={`inline-flex items-center gap-2 rounded-xl px-3 py-1.5 text-xs font-semibold transition-all cursor-pointer ${
-                    selected
-                      ? "border border-[#19e6a2]/35 bg-[#19e6a2]/14 text-[#84fbe0] shadow-[inset_0_1px_0_rgba(124,248,208,0.2)]"
-                      : "border border-white/[0.08] bg-white/[0.03] text-[#96aab6] hover:border-white/[0.16] hover:text-[#f4f8fa]"
+                  onClick={() => setTimeframe(tf)}
+                  className={`rounded-md px-2 py-1 font-mono text-[11px] font-medium transition-colors cursor-pointer ${
+                    timeframe === tf
+                      ? "bg-[#19e6a2]/16 text-[#84fbe0]"
+                      : "text-[#8fa3ae] hover:text-[#f4f8fa]"
                   }`}
                 >
-                  <span>{item.label}</span>
+                  {tf}
                 </button>
-              );
-            })}
-          </div>
-
-          <div className="flex items-baseline gap-2.5 pl-1">
-            <span className="font-mono text-2xl font-semibold text-[#f4f8fa] tabular-nums">
-              {formatUsd(activePrice)}
-            </span>
-            {changePct !== null ? (
-              <Badge
-                variant={positive ? "positive" : "negative"}
-                className="font-mono tabular-nums"
-              >
-                {positive ? "+" : ""}
-                {changePct.toFixed(2)}%
-              </Badge>
-            ) : null}
-          </div>
-        </div>
-
-        <div className="flex flex-wrap items-center gap-5 text-xs">
-          <div>
-            <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#5e727e]">
-              Period High
-            </p>
-            <p className="mt-0.5 font-mono font-medium text-[#f4f8fa] tabular-nums">
-              {formatUsd(data?.highUsd ?? null)}
-            </p>
-          </div>
-          <div>
-            <p className="font-mono text-[10px] uppercase tracking-[0.14em] text-[#5e727e]">
-              Period Low
-            </p>
-            <p className="mt-0.5 font-mono font-medium text-[#f4f8fa] tabular-nums">
-              {formatUsd(data?.lowUsd ?? null)}
-            </p>
-          </div>
-          <Badge
-            variant={data?.status === "live" ? "emerald" : "silver"}
-            dot
-          >
-            {data?.status === "live"
-              ? `CoinGecko OHLC · ${data.intervalLabel} · ${data.candles.length}`
-              : "Unavailable"}
-          </Badge>
-        </div>
-      </div>
-
-      {/* Timeframe Bar, OHLC Readout & Hover Timestamp */}
-      <div className="flex flex-wrap items-center justify-between gap-3">
-        <div className="flex flex-wrap items-center gap-1.5" role="group" aria-label="Chart timeframes">
-          {TIMEFRAMES.map((tf) => {
-            const active = timeframe === tf;
-            return (
-              <button
-                key={tf}
-                type="button"
-                onClick={() => setTimeframe(tf)}
-                className={`rounded-lg px-2.5 py-1 font-mono text-xs font-medium transition-colors cursor-pointer ${
-                  active
-                    ? "border border-[#19e6a2]/40 bg-[#19e6a2]/16 text-[#84fbe0]"
-                    : "border border-white/[0.08] bg-white/[0.03] text-[#96aab6] hover:text-[#f4f8fa]"
-                }`}
-              >
-                {tf}
-              </button>
-            );
-          })}
-        </div>
-
-        <div className="flex flex-wrap items-center gap-3">
-          {activeCandle ? (
-            <div className="flex flex-wrap items-center gap-2.5 font-mono text-[11px] tabular-nums">
-              <span className="text-[#5e727e]">
-                O <span className="text-[#d2e2eb]">{formatUsd(activeCandle.open)}</span>
-              </span>
-              <span className="text-[#5e727e]">
-                H <span className="text-[#19e6a2]">{formatUsd(activeCandle.high)}</span>
-              </span>
-              <span className="text-[#5e727e]">
-                L <span className="text-[#f25f6b]">{formatUsd(activeCandle.low)}</span>
-              </span>
-              <span className="text-[#5e727e]">
-                C <span className="text-[#f4f8fa]">{formatUsd(activeCandle.close)}</span>
-              </span>
+              ))}
             </div>
-          ) : null}
-          {activeTimeLabel ? (
-            <span className="font-mono text-[11px] text-[#96aab6]">
-              {activeTimeLabel}
-            </span>
           ) : (
-            <span className="font-mono text-[10px] uppercase tracking-[0.12em] text-[#5e727e]">
-              OHLC Candlesticks · Scroll to zoom · Drag to pan
+            <span className="font-mono text-[11px] font-medium text-[#d2e2eb]">
+              {asset}/USD · Advanced Chart
             </span>
           )}
-          <button
-            type="button"
-            onClick={() => void refetch()}
-            disabled={isFetching}
-            aria-label="Refresh chart"
-            className="inline-flex h-7 w-7 items-center justify-center rounded-full border border-white/[0.12] bg-white/[0.04] text-[#96aab6] transition-colors hover:text-[#f4f8fa] cursor-pointer disabled:opacity-50"
-          >
-            <RefreshCw
-              className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`}
-            />
-          </button>
+
+          <div className="flex flex-wrap items-center gap-2.5">
+            {activeEngine === "lite" && activeCandle ? (
+              <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums">
+                <span className="text-[#5e727e]">
+                  O <span className="text-[#d2e2eb]">{formatUsd(activeCandle.open)}</span>
+                </span>
+                <span className="text-[#5e727e]">
+                  H <span className="text-[#19e6a2]">{formatUsd(activeCandle.high)}</span>
+                </span>
+                <span className="text-[#5e727e]">
+                  L <span className="text-[#f25f6b]">{formatUsd(activeCandle.low)}</span>
+                </span>
+                <span className="text-[#5e727e]">
+                  C <span className="text-[#f4f8fa]">{formatUsd(activeCandle.close)}</span>
+                </span>
+              </div>
+            ) : null}
+
+            <div className="flex items-center gap-1">
+              {canUseTradingView ? (
+                <div className="inline-flex items-center rounded-lg border border-white/[0.08] bg-white/[0.02] p-0.5 font-mono text-[10px]">
+                  <button
+                    type="button"
+                    onClick={() => setEnginePreference("tradingview")}
+                    className={`rounded-md px-2 py-0.5 transition-colors cursor-pointer ${
+                      activeEngine === "tradingview"
+                        ? "bg-[#19e6a2]/16 text-[#84fbe0]"
+                        : "text-[#8fa3ae] hover:text-[#f4f8fa]"
+                    }`}
+                  >
+                    TV
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setEnginePreference("lite")}
+                    className={`rounded-md px-2 py-0.5 transition-colors cursor-pointer ${
+                      activeEngine === "lite"
+                        ? "bg-[#19e6a2]/16 text-[#84fbe0]"
+                        : "text-[#8fa3ae] hover:text-[#f4f8fa]"
+                    }`}
+                  >
+                    Lite
+                  </button>
+                </div>
+              ) : null}
+
+              {activeEngine === "lite" ? (
+                <button
+                  type="button"
+                  onClick={() => void refetch()}
+                  disabled={isFetching}
+                  aria-label="Refresh chart"
+                  className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.02] text-[#8fa3ae] transition-colors hover:text-[#f4f8fa] cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw
+                    className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`}
+                  />
+                </button>
+              ) : null}
+              <button
+                type="button"
+                onClick={() => void toggleFullscreen()}
+                aria-label={isFullscreen ? "Exit fullscreen chart" : "Fullscreen chart"}
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.02] text-[#8fa3ae] transition-colors hover:text-[#f4f8fa] cursor-pointer"
+              >
+                {isFullscreen ? (
+                  <Minimize2 className="h-3.5 w-3.5" />
+                ) : (
+                  <Maximize2 className="h-3.5 w-3.5" />
+                )}
+              </button>
+            </div>
+          </div>
         </div>
-      </div>
 
-      {/* Lightweight Charts Canvas Container */}
-      <GlassPanel variant="nested" padding="sm" className="relative min-h-[396px]">
-        <div ref={containerRef} className="w-full" />
+        {/* Chart Canvas */}
+        {activeEngine === "tradingview" && historyDatafeed ? (
+          <TradingViewAdvancedChart
+            kind="spot"
+            networkOrVenue="solana"
+            assetOrPool={asset}
+            label={asset}
+            height={chartHeight}
+            customDatafeed={historyDatafeed}
+            customSymbol={`history__${asset}`}
+            customInterval={historyTimeframeToTvResolution(timeframe)}
+            onUnavailable={() => setTvFailed(true)}
+          />
+        ) : (
+          <div
+            className="relative w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#060b0f]"
+            style={{ minHeight: chartHeight }}
+          >
+            <div ref={containerRef} className="w-full" />
 
-        {isLoading ? (
-          <div className="hafnir-glass-overlay absolute inset-0 flex items-center justify-center rounded-2xl">
-            <div className="flex items-center gap-2.5 text-xs text-[#96aab6]">
-              <Loader2 className="h-4 w-4 animate-spin text-[#19e6a2]" />
-              <span>Loading {asset} {timeframe} market history...</span>
-            </div>
+            {isLoading ? (
+              <div className="absolute inset-0 flex items-center justify-center bg-[#060b0f]/80">
+                <div className="flex items-center gap-2 text-xs text-[#96aab6]">
+                  <Loader2 className="h-4 w-4 animate-spin text-[#19e6a2]" />
+                  <span>Loading {asset} {timeframe} market history...</span>
+                </div>
+              </div>
+            ) : data?.status !== "live" || data.candles.length === 0 ? (
+              <div className="absolute inset-0 flex items-center justify-center bg-[#060b0f]/90 p-6 text-center">
+                <div className="max-w-sm">
+                  <AlertCircle className="mx-auto mb-2 h-5 w-5 text-[#f6cb78]" />
+                  <p className="text-sm font-medium text-[#f4f8fa]">
+                    Historical Chart Unavailable
+                  </p>
+                  <p className="mt-1 text-xs leading-relaxed text-[#96aab6]">
+                    {data?.unavailableReason ??
+                      "Unable to load genuine market history from CoinGecko."}
+                  </p>
+                </div>
+              </div>
+            ) : null}
           </div>
-        ) : data?.status !== "live" || data.candles.length === 0 ? (
-          <div className="absolute inset-0 flex items-center justify-center rounded-2xl bg-[#040709]/80 p-6 text-center">
-            <div className="max-w-sm">
-              <AlertCircle className="mx-auto mb-2 h-5 w-5 text-[#f6cb78]" />
-              <p className="text-sm font-medium text-[#f4f8fa]">
-                Historical Chart Unavailable
-              </p>
-              <p className="mt-1 text-xs leading-relaxed text-[#96aab6]">
-                {data?.unavailableReason ??
-                  "Unable to load genuine market history from CoinGecko."}
-              </p>
-            </div>
-          </div>
-        ) : null}
+        )}
       </GlassPanel>
-    </GlassPanel>
+    </div>
   );
 }

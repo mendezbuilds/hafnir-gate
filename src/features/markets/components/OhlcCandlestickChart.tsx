@@ -11,9 +11,14 @@ import {
   type ISeriesApi,
   type UTCTimestamp,
 } from "lightweight-charts";
-import { AlertCircle, Loader2, RefreshCw } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { Badge } from "@/components/ui";
+import {
+  AlertCircle,
+  Loader2,
+  Maximize2,
+  Minimize2,
+  RefreshCw,
+} from "lucide-react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import type {
   ChainNetworkId,
   DexPool,
@@ -21,6 +26,8 @@ import type {
   OhlcCandle,
   PerpVenueId,
 } from "@/lib/market-engine";
+import { isTradingViewAdvancedConfigured } from "../lib/tradingview-loader";
+import { TradingViewAdvancedChart } from "./TradingViewAdvancedChart";
 
 const INTRADAY_TIMEFRAMES: readonly EngineTimeframe[] = [
   "1m",
@@ -61,10 +68,14 @@ interface OhlcCandlestickChartProps {
   label: string;
   height?: number;
   compact?: boolean;
+  /** Default chart mode; automatically falls back to Lite when the TradingView library is unavailable. */
+  defaultMode?: "auto" | "tradingview" | "lite";
 }
 
 function formatPrice(v: number | null): string {
   if (v === null) return "—";
+  if (v > 0 && v < 0.0001) return `$${v.toFixed(8)}`;
+  if (v > 0 && v < 0.01) return `$${v.toFixed(6)}`;
   return new Intl.NumberFormat("en-US", {
     style: "currency",
     currency: "USD",
@@ -75,14 +86,24 @@ function formatPrice(v: number | null): string {
 
 function formatCompactVolume(v: number | null): string {
   if (v === null || !Number.isFinite(v)) return "—";
+  if (v >= 1_000_000_000) return `$${(v / 1_000_000_000).toFixed(2)}B`;
   if (v >= 1_000_000) return `$${(v / 1_000_000).toFixed(2)}M`;
   if (v >= 1_000) return `$${(v / 1_000).toFixed(1)}K`;
   return `$${v.toFixed(0)}`;
 }
 
 /**
- * Reusable TradingView Lightweight Charts CandlestickSeries + Volume Histogram connected to /api/markets/ohlcv.
+ * Clean HAFNIR chart shell.
+ * Automatically mounts the self-hosted TradingView Advanced Charts widget when configured
+ * (via `public/charting_library/` + `NEXT_PUBLIC_TRADINGVIEW_ADVANCED_ENABLED=true` or `window.TradingView`),
+ * and cleanly falls back to TradingView Lightweight Charts connected to `/api/markets/ohlcv`.
  */
+const subscribeNoop = () => () => {};
+const getClientTvAvailable = () => isTradingViewAdvancedConfigured();
+const getServerTvAvailable = () =>
+  process.env.NEXT_PUBLIC_TRADINGVIEW_ADVANCED_ENABLED?.trim().toLowerCase() ===
+  "true";
+
 export function OhlcCandlestickChart({
   kind,
   networkOrVenue,
@@ -90,21 +111,56 @@ export function OhlcCandlestickChart({
   pools,
   onSelectPool,
   label,
-  height = 300,
+  height = 360,
   compact = false,
+  defaultMode = "auto",
 }: OhlcCandlestickChartProps) {
   const [timeframe, setTimeframe] = useState<EngineTimeframe>("1h");
   const [hoverCandle, setHoverCandle] = useState<OhlcCandle | null>(null);
+  const [isFullscreen, setIsFullscreen] = useState(false);
+  const tvAvailable = useSyncExternalStore(
+    subscribeNoop,
+    getClientTvAvailable,
+    getServerTvAvailable,
+  );
+  const [tvFailed, setTvFailed] = useState(false);
+  const [enginePreference, setEnginePreference] = useState<
+    "tradingview" | "lite"
+  >(() => {
+    if (defaultMode === "lite") return "lite";
+    if (defaultMode === "tradingview") return "tradingview";
+    return compact ? "lite" : "tradingview";
+  });
+
+  const wrapperRef = useRef<HTMLDivElement>(null);
   const containerRef = useRef<HTMLDivElement>(null);
   const chartRef = useRef<IChartApi | null>(null);
   const seriesRef = useRef<ISeriesApi<"Candlestick"> | null>(null);
   const volumeSeriesRef = useRef<ISeriesApi<"Histogram"> | null>(null);
 
-  const fallbackPoolList = (pools ?? [])
+  useEffect(() => {
+    const handleFsChange = () => {
+      setIsFullscreen(document.fullscreenElement === wrapperRef.current);
+    };
+    document.addEventListener("fullscreenchange", handleFsChange);
+    return () => document.removeEventListener("fullscreenchange", handleFsChange);
+  }, []);
+
+  const canUseTradingView = tvAvailable && !tvFailed;
+  const activeEngine: "tradingview" | "lite" =
+    canUseTradingView && enginePreference === "tradingview"
+      ? "tradingview"
+      : "lite";
+
+  const effectiveHeight = isFullscreen
+    ? Math.max(height, typeof window !== "undefined" ? window.innerHeight - 96 : 640)
+    : height;
+
+  const fallbackPools = (pools ?? [])
     .map((p) => p.poolAddress)
     .filter((addr) => addr !== assetOrPool)
-    .slice(0, 3)
-    .join(",");
+    .slice(0, 3);
+  const fallbackPoolList = fallbackPools.join(",");
 
   const { data, isLoading, isFetching, refetch } = useQuery<OhlcApiResponse>({
     queryKey: [
@@ -127,7 +183,7 @@ export function OhlcCandlestickChart({
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
       return (await res.json()) as OhlcApiResponse;
     },
-    enabled: Boolean(assetOrPool),
+    enabled: Boolean(assetOrPool) && activeEngine === "lite",
     staleTime: 25_000,
     refetchInterval: 30_000,
     refetchIntervalInBackground: false,
@@ -135,6 +191,7 @@ export function OhlcCandlestickChart({
   });
 
   useEffect(() => {
+    if (activeEngine !== "lite") return;
     const container = containerRef.current;
     if (!container) return;
     if (
@@ -154,14 +211,14 @@ export function OhlcCandlestickChart({
 
     const chart = createChart(container, {
       layout: {
-        background: { type: ColorType.Solid, color: "transparent" },
+        background: { type: ColorType.Solid, color: "#060b0f" },
         textColor: "#8fa3ae",
         fontFamily: "var(--hf-font-mono), monospace",
         fontSize: 11,
       },
       grid: {
-        vertLines: { color: "rgba(210, 226, 235, 0.05)" },
-        horzLines: { color: "rgba(210, 226, 235, 0.05)" },
+        vertLines: { color: "rgba(210, 226, 235, 0.04)" },
+        horzLines: { color: "rgba(210, 226, 235, 0.04)" },
       },
       crosshair: {
         mode: CrosshairMode.Normal,
@@ -176,16 +233,19 @@ export function OhlcCandlestickChart({
           labelBackgroundColor: "#0c181d",
         },
       },
-      rightPriceScale: { borderColor: "rgba(210, 226, 235, 0.1)" },
+      rightPriceScale: {
+        borderColor: "rgba(210, 226, 235, 0.08)",
+        scaleMargins: { top: 0.08, bottom: 0.24 },
+      },
       timeScale: {
-        borderColor: "rgba(210, 226, 235, 0.1)",
+        borderColor: "rgba(210, 226, 235, 0.08)",
         timeVisible: true,
         secondsVisible: false,
       },
       handleScroll: true,
       handleScale: true,
       width: container.clientWidth,
-      height,
+      height: effectiveHeight,
     });
 
     const series = chart.addSeries(CandlestickSeries, {
@@ -197,25 +257,13 @@ export function OhlcCandlestickChart({
       wickDownColor: "#f25f6b",
     });
 
-    series.priceScale().applyOptions({
-      scaleMargins: {
-        top: 0.08,
-        bottom: 0.24,
-      },
-    });
-
     const volumeSeries = chart.addSeries(HistogramSeries, {
-      priceFormat: {
-        type: "volume",
-      },
+      priceFormat: { type: "volume" },
       priceScaleId: "volume",
     });
 
     volumeSeries.priceScale().applyOptions({
-      scaleMargins: {
-        top: 0.78,
-        bottom: 0,
-      },
+      scaleMargins: { top: 0.78, bottom: 0 },
     });
 
     chart.subscribeCrosshairMove((param) => {
@@ -269,9 +317,10 @@ export function OhlcCandlestickChart({
       seriesRef.current = null;
       volumeSeriesRef.current = null;
     };
-  }, [height]);
+  }, [activeEngine, effectiveHeight]);
 
   useEffect(() => {
+    if (activeEngine !== "lite") return;
     const series = seriesRef.current;
     const volumeSeries = volumeSeriesRef.current;
     const chart = chartRef.current;
@@ -296,8 +345,8 @@ export function OhlcCandlestickChart({
               value: c.volume as number,
               color:
                 c.close >= c.open
-                  ? "rgba(25, 230, 162, 0.32)"
-                  : "rgba(242, 95, 107, 0.32)",
+                  ? "rgba(25, 230, 162, 0.28)"
+                  : "rgba(242, 95, 107, 0.28)",
             })),
         );
       }
@@ -306,7 +355,21 @@ export function OhlcCandlestickChart({
       series.setData([]);
       if (volumeSeries) volumeSeries.setData([]);
     }
-  }, [data]);
+  }, [activeEngine, data]);
+
+  const toggleFullscreen = async () => {
+    const el = wrapperRef.current;
+    if (!el || typeof document === "undefined") return;
+    try {
+      if (document.fullscreenElement === el) {
+        await document.exitFullscreen();
+      } else if (typeof el.requestFullscreen === "function") {
+        await el.requestFullscreen();
+      }
+    } catch {
+      // Fullscreen API unavailable in this browser context.
+    }
+  };
 
   const activeCandle =
     hoverCandle ??
@@ -315,32 +378,48 @@ export function OhlcCandlestickChart({
       : null);
 
   return (
-    <div className="flex flex-col gap-3">
+    <div
+      ref={wrapperRef}
+      className={`flex flex-col gap-2.5 ${
+        isFullscreen ? "h-full bg-[#040709] p-4" : ""
+      }`}
+    >
+      {/* Clean single-row chart controls */}
       <div className="flex flex-wrap items-center justify-between gap-2">
         <div className="flex flex-wrap items-center gap-1.5">
-          {INTRADAY_TIMEFRAMES.map((tf) => (
-            <button
-              key={tf}
-              type="button"
-              onClick={() => setTimeframe(tf)}
-              className={`rounded-lg px-2.5 py-1 font-mono text-xs transition-colors cursor-pointer ${
-                timeframe === tf
-                  ? "border border-[#19e6a2]/40 bg-[#19e6a2]/16 text-[#84fbe0]"
-                  : "border border-white/[0.08] bg-white/[0.03] text-[#96aab6] hover:text-[#f4f8fa]"
-              }`}
+          {activeEngine === "lite" ? (
+            <div
+              className="inline-flex items-center gap-0.5 rounded-lg border border-white/[0.07] bg-white/[0.02] p-0.5"
+              role="group"
+              aria-label="Chart timeframes"
             >
-              {TIMEFRAME_LABELS[tf] ?? tf}
-            </button>
-          ))}
-        </div>
+              {INTRADAY_TIMEFRAMES.map((tf) => (
+                <button
+                  key={tf}
+                  type="button"
+                  onClick={() => setTimeframe(tf)}
+                  className={`rounded-md px-2 py-1 font-mono text-[11px] font-medium transition-colors cursor-pointer ${
+                    timeframe === tf
+                      ? "bg-[#19e6a2]/16 text-[#84fbe0]"
+                      : "text-[#8fa3ae] hover:text-[#f4f8fa]"
+                  }`}
+                >
+                  {TIMEFRAME_LABELS[tf] ?? tf}
+                </button>
+              ))}
+            </div>
+          ) : (
+            <span className="font-mono text-[11px] font-medium text-[#d2e2eb]">
+              {label} · Advanced Chart
+            </span>
+          )}
 
-        <div className="flex flex-wrap items-center gap-2.5">
           {pools && pools.length > 1 && onSelectPool ? (
             <select
               value={assetOrPool}
               onChange={(e) => onSelectPool(e.target.value)}
               aria-label="Select liquidity pool"
-              className="max-w-[210px] truncate rounded-lg border border-white/[0.1] bg-[#0a1317] px-2 py-1 font-mono text-base md:text-[11px] text-[#d2e2eb] outline-none"
+              className="max-w-[200px] truncate rounded-lg border border-white/[0.08] bg-[#070d11] px-2 py-1 font-mono text-base md:text-[11px] text-[#d2e2eb] outline-none focus:border-[#19e6a2]/40"
             >
               {pools.map((p) => (
                 <option key={p.poolAddress} value={p.poolAddress}>
@@ -349,8 +428,10 @@ export function OhlcCandlestickChart({
               ))}
             </select>
           ) : null}
+        </div>
 
-          {activeCandle ? (
+        <div className="flex flex-wrap items-center gap-2.5">
+          {activeEngine === "lite" && activeCandle && !compact ? (
             <div className="flex flex-wrap items-center gap-2 font-mono text-[11px] tabular-nums">
               <span className="text-[#5e727e]">
                 O <span className="text-[#d2e2eb]">{formatPrice(activeCandle.open)}</span>
@@ -366,65 +447,136 @@ export function OhlcCandlestickChart({
               </span>
               {activeCandle.volume !== null ? (
                 <span className="text-[#5e727e]">
-                  Vol <span className="text-[#84fbe0]">{formatCompactVolume(activeCandle.volume)}</span>
+                  Vol{" "}
+                  <span className="text-[#84fbe0]">
+                    {formatCompactVolume(activeCandle.volume)}
+                  </span>
                 </span>
               ) : null}
             </div>
           ) : null}
-          {!compact ? (
-            <>
-              <Badge variant={data?.status === "live" ? "emerald" : "silver"} dot>
-                {data?.status === "live"
-                  ? `${data.providerName} · ${data.candles.length}`
-                  : "Unavailable"}
-              </Badge>
-              {data?.fetchedAt ? (
-                <span className="hidden font-mono text-[10px] text-[#5e727e] sm:inline">
-                  {new Date(data.fetchedAt).toLocaleTimeString()}
+
+          {activeEngine === "lite" && activeCandle && compact ? (
+            <div className="flex items-center gap-2 font-mono text-[10px] tabular-nums">
+              <span className="text-[#f4f8fa]">{formatPrice(activeCandle.close)}</span>
+              {activeCandle.volume !== null ? (
+                <span className="text-[#84fbe0]">
+                  {formatCompactVolume(activeCandle.volume)}
                 </span>
               ) : null}
-            </>
-          ) : null}
-        </div>
-      </div>
-
-      <div
-        className="relative w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#040709]/60 p-2"
-        style={{ minHeight: height + 16 }}
-      >
-        <div ref={containerRef} className="w-full" />
-
-        {isLoading ? (
-          <div className="absolute inset-0 flex items-center justify-center bg-[#040709]/70">
-            <div className="flex items-center gap-2 text-xs text-[#96aab6]">
-              <Loader2 className="h-4 w-4 animate-spin text-[#19e6a2]" />
-              <span>Loading {label} {timeframe} candles...</span>
             </div>
-          </div>
-        ) : data?.status !== "live" || data.candles.length === 0 ? (
-          <div className="absolute inset-0 flex items-center justify-center bg-[#040709]/80 p-4 text-center">
-            <div className="max-w-xs">
-              <AlertCircle className="mx-auto mb-1.5 h-4 w-4 text-[#f6cb78]" />
-              <p className="text-xs font-medium text-[#f4f8fa]">
-                OHLCV Chart Unavailable
-              </p>
-              <p className="mt-1 text-[11px] text-[#96aab6]">
-                {data?.unavailableReason ??
-                  "No historical candles available for this market."}
-              </p>
+          ) : null}
+
+          <div className="flex items-center gap-1">
+            {canUseTradingView ? (
+              <div className="inline-flex items-center rounded-lg border border-white/[0.08] bg-white/[0.02] p-0.5 font-mono text-[10px]">
+                <button
+                  type="button"
+                  onClick={() => setEnginePreference("tradingview")}
+                  className={`rounded-md px-2 py-0.5 transition-colors cursor-pointer ${
+                    activeEngine === "tradingview"
+                      ? "bg-[#19e6a2]/16 text-[#84fbe0]"
+                      : "text-[#8fa3ae] hover:text-[#f4f8fa]"
+                  }`}
+                >
+                  TV
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setEnginePreference("lite")}
+                  className={`rounded-md px-2 py-0.5 transition-colors cursor-pointer ${
+                    activeEngine === "lite"
+                      ? "bg-[#19e6a2]/16 text-[#84fbe0]"
+                      : "text-[#8fa3ae] hover:text-[#f4f8fa]"
+                  }`}
+                >
+                  Lite
+                </button>
+              </div>
+            ) : null}
+
+            {activeEngine === "lite" ? (
               <button
                 type="button"
                 onClick={() => void refetch()}
                 disabled={isFetching}
-                className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-white/[0.14] bg-white/[0.06] px-3 py-1 text-[11px] font-medium text-[#f4f8fa] hover:bg-white/[0.1] cursor-pointer disabled:opacity-50"
+                aria-label="Refresh chart"
+                className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.02] text-[#8fa3ae] transition-colors hover:text-[#f4f8fa] cursor-pointer disabled:opacity-50"
               >
-                <RefreshCw className={`h-3 w-3 ${isFetching ? "animate-spin" : ""}`} />
-                <span>Retry</span>
+                <RefreshCw
+                  className={`h-3.5 w-3.5 ${isFetching ? "animate-spin" : ""}`}
+                />
               </button>
-            </div>
+            ) : null}
+
+            <button
+              type="button"
+              onClick={() => void toggleFullscreen()}
+              aria-label={isFullscreen ? "Exit fullscreen chart" : "Fullscreen chart"}
+              className="inline-flex h-7 w-7 items-center justify-center rounded-lg border border-white/[0.08] bg-white/[0.02] text-[#8fa3ae] transition-colors hover:text-[#f4f8fa] cursor-pointer"
+            >
+              {isFullscreen ? (
+                <Minimize2 className="h-3.5 w-3.5" />
+              ) : (
+                <Maximize2 className="h-3.5 w-3.5" />
+              )}
+            </button>
           </div>
-        ) : null}
+        </div>
       </div>
+
+      {/* Chart Canvas */}
+      {activeEngine === "tradingview" ? (
+        <TradingViewAdvancedChart
+          kind={kind}
+          networkOrVenue={networkOrVenue}
+          assetOrPool={assetOrPool}
+          fallbackPools={fallbackPools}
+          label={label}
+          timeframe={timeframe}
+          height={effectiveHeight}
+          compact={compact}
+          onUnavailable={() => setTvFailed(true)}
+        />
+      ) : (
+        <div
+          className="relative w-full overflow-hidden rounded-xl border border-white/[0.08] bg-[#060b0f]"
+          style={{ minHeight: effectiveHeight }}
+        >
+          <div ref={containerRef} className="w-full" />
+
+          {isLoading ? (
+            <div className="absolute inset-0 flex items-center justify-center bg-[#060b0f]/80">
+              <div className="flex items-center gap-2 text-xs text-[#96aab6]">
+                <Loader2 className="h-4 w-4 animate-spin text-[#19e6a2]" />
+                <span>Loading {label} {timeframe} candles...</span>
+              </div>
+            </div>
+          ) : data?.status !== "live" || data.candles.length === 0 ? (
+            <div className="absolute inset-0 flex items-center justify-center bg-[#060b0f]/90 p-4 text-center">
+              <div className="max-w-xs">
+                <AlertCircle className="mx-auto mb-1.5 h-4 w-4 text-[#f6cb78]" />
+                <p className="text-xs font-medium text-[#f4f8fa]">
+                  OHLCV Chart Unavailable
+                </p>
+                <p className="mt-1 text-[11px] text-[#96aab6]">
+                  {data?.unavailableReason ??
+                    "No historical candles available for this market."}
+                </p>
+                <button
+                  type="button"
+                  onClick={() => void refetch()}
+                  disabled={isFetching}
+                  className="mt-2.5 inline-flex items-center gap-1.5 rounded-lg border border-white/[0.14] bg-white/[0.06] px-3 py-1 text-[11px] font-medium text-[#f4f8fa] hover:bg-white/[0.1] cursor-pointer disabled:opacity-50"
+                >
+                  <RefreshCw className={`h-3 w-3 ${isFetching ? "animate-spin" : ""}`} />
+                  <span>Retry</span>
+                </button>
+              </div>
+            </div>
+          ) : null}
+        </div>
+      )}
     </div>
   );
 }

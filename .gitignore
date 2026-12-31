@@ -56,3 +56,6 @@ next-env.d.ts
 /hafnir-video/audio/vo_*/*.mp3
 /hafnir-video/public/audio/*.wav
 /hafnir-video/blender/*.blend1
+
+# Licensed TradingView Advanced Charts bundle (do not commit publicly)
+/public/charting_library/

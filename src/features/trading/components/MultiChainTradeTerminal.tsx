@@ -479,7 +479,7 @@ export function MultiChainTradeTerminal({
     return null;
   };
 
-  const renderChart = (chartHeight = 400) => {
+  const renderChart = (chartHeight = 460) => {
     if (!activeInstrument) return null;
     if (activeInstrument.kind === "spot") {
       return activePoolAddress ? (

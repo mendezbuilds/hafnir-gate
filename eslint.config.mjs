@@ -13,6 +13,7 @@ const eslintConfig = defineConfig([
     "build/**",
     "next-env.d.ts",
     "hafnir-video/**",
+    "public/charting_library/**",
   ]),
 ]);
 
