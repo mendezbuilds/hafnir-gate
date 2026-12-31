@@ -104,4 +104,8 @@ CREATE UNIQUE INDEX "campaign_prize_award_tx_sig_uidx" ON "campaign_prize_award"
 CREATE INDEX "campaign_prize_award_user_idx" ON "campaign_prize_award" USING btree ("user_id","status");--> statement-breakpoint
 CREATE INDEX "campaign_prize_cert_user_idx" ON "campaign_prize_certificate" USING btree ("user_id","issued_at");--> statement-breakpoint
 ALTER TABLE "arena_campaign" ADD CONSTRAINT "arena_campaign_frozen_by_user_id_fk" FOREIGN KEY ("frozen_by") REFERENCES "public"."user"("id") ON DELETE set null ON UPDATE no action;--> statement-breakpoint
-ALTER TABLE "arena_campaign" ADD CONSTRAINT "arena_campaign_status_chk" CHECK ("arena_campaign"."status" IN ('upcoming', 'active', 'ended', 'frozen'));
+ALTER TABLE "arena_campaign" ALTER COLUMN "status" SET DEFAULT 'not_scheduled';--> statement-breakpoint
+ALTER TABLE "arena_campaign" ALTER COLUMN "starts_at" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "arena_campaign" ALTER COLUMN "ends_at" DROP NOT NULL;--> statement-breakpoint
+ALTER TABLE "arena_campaign" ADD CONSTRAINT "arena_campaign_status_chk" CHECK ("arena_campaign"."status" IN ('not_scheduled', 'upcoming', 'active', 'ended', 'frozen'));--> statement-breakpoint
+ALTER TABLE "arena_campaign" ADD CONSTRAINT "arena_campaign_dates_chk" CHECK (("arena_campaign"."status" = 'not_scheduled' AND "arena_campaign"."starts_at" IS NULL AND "arena_campaign"."ends_at" IS NULL) OR ("arena_campaign"."status" <> 'not_scheduled' AND "arena_campaign"."starts_at" IS NOT NULL AND "arena_campaign"."ends_at" IS NOT NULL));

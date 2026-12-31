@@ -111,8 +111,8 @@ interface ArenaOverviewPayload {
       status: string;
       economicsStatus: string;
       prizePoolUsd: string | null;
-      startsAt: string;
-      endsAt: string;
+      startsAt: string | null;
+      endsAt: string | null;
     } | null;
     campaigns: Array<{
       id: string;
@@ -122,8 +122,8 @@ interface ArenaOverviewPayload {
       status: string;
       economicsStatus: string;
       prizePoolUsd: string | null;
-      startsAt: string;
-      endsAt: string;
+      startsAt: string | null;
+      endsAt: string | null;
     }>;
     season1Pool?: Season1PoolSummary;
     creatorCampaignTop10?: CreatorCampaignRow[];
@@ -745,8 +745,9 @@ export function ArenaRoomClient() {
                         </Badge>
                       </div>
                       <p className="mt-1 font-mono text-[11px] text-[#96aab6]">
-                        {new Date(c.startsAt).toLocaleDateString()} –{" "}
-                        {new Date(c.endsAt).toLocaleDateString()}
+                        {c.status === "not_scheduled" || !c.startsAt || !c.endsAt
+                          ? "Start date to be announced"
+                          : `${new Date(c.startsAt).toLocaleDateString()} – ${new Date(c.endsAt).toLocaleDateString()}`}
                       </p>
                     </div>
                     <Badge variant="neutral">

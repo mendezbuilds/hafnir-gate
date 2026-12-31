@@ -1,9 +1,10 @@
-import { NextResponse } from "next/server";
+import { connection, NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth/session";
 import { getArenaOverviewForUser } from "@/lib/services/arena/service";
 import { getUserProgressionAndBadges } from "@/lib/services/progression/service";
 
 export async function GET() {
+  await connection();
   try {
     const session = await getServerSession();
     const userId = session?.user.id ?? null;

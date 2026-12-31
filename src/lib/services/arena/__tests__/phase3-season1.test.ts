@@ -359,6 +359,145 @@ describe("Phase 3: Items 5, 6, 7, Freeze & Payment Verification", () => {
     expect(frozen.allowed).toBe(false);
   });
 
+  it("fresh DB seeds Season 1 as not_scheduled (no trades count, cannot freeze), accepts future start, rejects past start, and locks after start", async () => {
+    let campaignRow: {
+      id: string;
+      status: string;
+      startsAt: Date | null;
+      endsAt: Date | null;
+      frozenAt: Date | null;
+    } | null = null;
+    const tradeInsertSpy = vi.fn();
+
+    vi.doMock("@/lib/db", () => ({
+      getDb: () => ({
+        query: {
+          arenaCampaign: {
+            findFirst: async () => campaignRow,
+          },
+          arenaSpecialQuest: {
+            findFirst: async () => null,
+          },
+        },
+        insert: () => ({
+          values: (vals: Record<string, unknown>) => {
+            // Only capture campaign insert from ensureArenaSeeds
+            if (vals.id === "camp_season_1") {
+              campaignRow = {
+                id: String(vals.id),
+                status: String(vals.status),
+                startsAt: (vals.startsAt as Date | null) ?? null,
+                endsAt: (vals.endsAt as Date | null) ?? null,
+                frozenAt: null,
+              };
+            } else if (!("questType" in vals)) {
+              tradeInsertSpy(vals);
+            }
+            return {
+              onConflictDoNothing: async () => [],
+            };
+          },
+        }),
+        update: () => ({
+          set: (vals: Record<string, unknown>) => ({
+            where: () => ({
+              returning: async () => {
+                if (!campaignRow) return [];
+                campaignRow = {
+                  ...campaignRow,
+                  status: String(vals.status ?? campaignRow.status),
+                  startsAt: (vals.startsAt as Date | null) ?? campaignRow.startsAt,
+                  endsAt: (vals.endsAt as Date | null) ?? campaignRow.endsAt,
+                };
+                return [campaignRow];
+              },
+            }),
+          }),
+        }),
+      }),
+    }));
+
+    const { ensureArenaSeeds, recordArenaTradeProgress } = await import(
+      "@/lib/services/arena/service"
+    );
+    const { freezeSeason1Campaign, updateSeason1StartDate } = await import(
+      "@/lib/services/arena/season1"
+    );
+
+    // 1. Fresh DB -> not_scheduled with null dates (no placeholder date)
+    await ensureArenaSeeds();
+    expect(campaignRow).toMatchObject({
+      id: "camp_season_1",
+      status: "not_scheduled",
+      startsAt: null,
+      endsAt: null,
+    });
+
+    // No trades count while not_scheduled
+    await recordArenaTradeProgress({
+      userId: "u_1",
+      executionKey: "solana:exec_unscheduled",
+      network: "solana",
+      marketBucket: "spots",
+      isHafnirLaunchpad: false,
+      isCreatorToken: false,
+      tradeUsdScaled: BigInt(1000) * USD_SCALE,
+      confirmedAt: new Date("2027-01-15T12:00:00.000Z"),
+    });
+    expect(tradeInsertSpy).not.toHaveBeenCalled();
+
+    // Cannot freeze while not_scheduled
+    const freezeUnscheduled = await freezeSeason1Campaign({
+      adminUserId: "admin_1",
+      now: new Date("2027-01-15T12:00:00.000Z"),
+    });
+    expect(freezeUnscheduled.ok).toBe(false);
+    if (!freezeUnscheduled.ok) {
+      expect(freezeUnscheduled.status).toBe(409);
+      expect(freezeUnscheduled.error).toMatch(/not scheduled/i);
+    }
+
+    // 2. Past or current date rejected (400)
+    const now = new Date("2027-01-10T12:00:00.000Z");
+    const pastRes = await updateSeason1StartDate({
+      startsAtIso: "2027-01-09T12:00:00.000Z",
+      now,
+    });
+    expect(pastRes.ok).toBe(false);
+    if (!pastRes.ok) {
+      expect(pastRes.status).toBe(400);
+      expect(pastRes.error).toMatch(/future/i);
+    }
+    const equalNowRes = await updateSeason1StartDate({
+      startsAtIso: now.toISOString(),
+      now,
+    });
+    expect(equalNowRes.ok).toBe(false);
+
+    // 3. Future date works -> upcoming + 2 calendar months UTC end
+    const futureRes = await updateSeason1StartDate({
+      startsAtIso: "2027-02-01T00:00:00.000Z",
+      now,
+    });
+    expect(futureRes.ok).toBe(true);
+    if (futureRes.ok) {
+      expect(futureRes.campaign.status).toBe("upcoming");
+      expect(futureRes.campaign.startsAt).toBe("2027-02-01T00:00:00.000Z");
+      expect(futureRes.campaign.endsAt).toBe("2027-04-01T00:00:00.000Z");
+    }
+
+    // 4. Locks once season starts (even if admin tries a new future date)
+    const afterStartRes = await updateSeason1StartDate({
+      startsAtIso: "2027-05-01T00:00:00.000Z",
+      now: new Date("2027-02-01T00:00:00.000Z"),
+    });
+    expect(afterStartRes.ok).toBe(false);
+    if (!afterStartRes.ok) {
+      expect(afterStartRes.status).toBe(409);
+      expect(afterStartRes.error).toMatch(/already started/i);
+    }
+  });
+
   it("Item 6: refuses to freeze before endsAt, and refuses while pending/unvalued trades exist inside [startsAt, endsAt] returning blockers", async () => {
     let selectCall = 0;
     vi.doMock("@/lib/db", () => ({

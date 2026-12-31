@@ -17,7 +17,6 @@ import { isProductionRewardsEligibleNetwork } from "@/lib/networks/registry";
 import { inspectUserRewardHoldStatus } from "@/lib/services/rewards/ledger";
 import { formatScaledUsd2, parseUsdToScaled } from "@/lib/services/rewards/types";
 import {
-  computeSeasonEndUtc,
   CREATOR_CAMPAIGN_MIN_DISTINCT_TRADERS,
   DAILY_MISSIONS,
   DEFAULT_STREAK_CONFIG,
@@ -90,8 +89,6 @@ export async function ensureArenaSeeds(executor?: DbExecutor): Promise<{
 }> {
   const db = executor ?? getDb();
   const seasonId = SEASON_1_CAMPAIGN_ID;
-  const defaultStart = new Date("2027-01-01T00:00:00.000Z");
-  const defaultEnd = computeSeasonEndUtc(defaultStart);
 
   await db
     .insert(arenaCampaign)
@@ -102,11 +99,11 @@ export async function ensureArenaSeeds(executor?: DbExecutor): Promise<{
       description:
         "2-month HAFNIR competitive trading season across Spots, Bonding, and Graduated markets.",
       seasonNumber: 1,
-      status: "upcoming",
+      status: "not_scheduled",
       economicsStatus: "configured",
       prizePoolUsd: "0.00000000",
-      startsAt: defaultStart,
-      endsAt: defaultEnd,
+      startsAt: null,
+      endsAt: null,
       configJson: JSON.stringify(DEFAULT_STREAK_CONFIG),
     })
     .onConflictDoNothing();
@@ -467,17 +464,24 @@ export async function recordArenaTradeProgress(
   const { activeCampaignId } = await ensureArenaSeeds(db);
 
   // Enforce Season 1 schedule window strictly by `confirmedAt` (even if processed later).
+  // When Season 1 is `not_scheduled` (startsAt/endsAt null), NO trades count.
   const campaign = await db.query.arenaCampaign?.findFirst?.({
     where: eq(arenaCampaign.id, activeCampaignId),
   });
-  if (campaign) {
-    const ts = params.confirmedAt.getTime();
-    if (ts < campaign.startsAt.getTime() || ts > campaign.endsAt.getTime()) {
-      return;
-    }
-    if (campaign.frozenAt || campaign.status === "frozen") {
-      return;
-    }
+  if (
+    !campaign ||
+    campaign.status === "not_scheduled" ||
+    !campaign.startsAt ||
+    !campaign.endsAt
+  ) {
+    return;
+  }
+  const ts = params.confirmedAt.getTime();
+  if (ts < campaign.startsAt.getTime() || ts > campaign.endsAt.getTime()) {
+    return;
+  }
+  if (campaign.frozenAt || campaign.status === "frozen") {
+    return;
   }
 
   // Exclude suspended, restricted, or wash/self-trade flagged users from Arena scoring.
@@ -613,7 +617,8 @@ export async function getArenaOverviewForUser(userId: string | null) {
   const weekKey = getUtcWeekKey(now);
 
   try {
-    const { activeCampaignId } = await ensureArenaSeeds();
+    // Strictly read-only: NEVER call ensureArenaSeeds() on GET / build prerender.
+    const activeCampaignId = SEASON_1_CAMPAIGN_ID;
 
     const [
       campaigns,
@@ -647,11 +652,30 @@ export async function getArenaOverviewForUser(userId: string | null) {
       loadSeason1Standings(db).catch(() => null),
     ]);
 
+    const normalizedCampaigns =
+      campaigns.length > 0
+        ? campaigns
+        : [
+            {
+              id: SEASON_1_CAMPAIGN_ID,
+              slug: "season-1-genesis",
+              title: "Season 1: Genesis Arena",
+              description:
+                "2-month HAFNIR competitive trading season across Spots, Bonding, and Graduated markets.",
+              seasonNumber: 1,
+              status: "not_scheduled",
+              economicsStatus: "configured",
+              prizePoolUsd: "0.00000000",
+              startsAt: null,
+              endsAt: null,
+            },
+          ];
+
     return buildArenaOverviewPayload({
       dayKey,
       weekKey,
       activeCampaignId,
-      campaigns,
+      campaigns: normalizedCampaigns,
       progressRows,
       streakRow: streakRow ?? null,
       pointsAgg: pointsAgg[0] ?? { total: 0, daily: 0, weekly: 0 },
@@ -659,7 +683,6 @@ export async function getArenaOverviewForUser(userId: string | null) {
     });
   } catch (err) {
     if (!isMissingRelationError(err)) throw err;
-    const defaultStart = new Date("2027-01-01T00:00:00.000Z");
     return buildArenaOverviewPayload({
       dayKey,
       weekKey,
@@ -672,11 +695,11 @@ export async function getArenaOverviewForUser(userId: string | null) {
           description:
             "2-month HAFNIR competitive trading season across Spots, Bonding, and Graduated markets.",
           seasonNumber: 1,
-          status: "upcoming",
+          status: "not_scheduled",
           economicsStatus: "configured",
           prizePoolUsd: "0.00000000",
-          startsAt: defaultStart,
-          endsAt: computeSeasonEndUtc(defaultStart),
+          startsAt: null,
+          endsAt: null,
         },
       ],
       progressRows: [],
@@ -700,8 +723,8 @@ function buildArenaOverviewPayload(params: {
     status: string;
     economicsStatus: string;
     prizePoolUsd: string | null;
-    startsAt: Date;
-    endsAt: Date;
+    startsAt: Date | null;
+    endsAt: Date | null;
   }>;
   progressRows: Array<{
     periodType: string;
@@ -877,8 +900,12 @@ function buildArenaOverviewPayload(params: {
           status: activeCampaign.status,
           economicsStatus: activeCampaign.economicsStatus,
           prizePoolUsd: poolSummary.unlockedPoolUsd,
-          startsAt: activeCampaign.startsAt.toISOString(),
-          endsAt: activeCampaign.endsAt.toISOString(),
+          startsAt: activeCampaign.startsAt
+            ? activeCampaign.startsAt.toISOString()
+            : null,
+          endsAt: activeCampaign.endsAt
+            ? activeCampaign.endsAt.toISOString()
+            : null,
         }
       : null,
     campaigns: campaigns.map((c) => ({
@@ -889,8 +916,8 @@ function buildArenaOverviewPayload(params: {
       status: c.status,
       economicsStatus: c.economicsStatus,
       prizePoolUsd: c.prizePoolUsd,
-      startsAt: c.startsAt.toISOString(),
-      endsAt: c.endsAt.toISOString(),
+      startsAt: c.startsAt ? c.startsAt.toISOString() : null,
+      endsAt: c.endsAt ? c.endsAt.toISOString() : null,
     })),
     season1Pool: poolSummary,
     creatorCampaignTop10,

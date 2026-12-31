@@ -53,8 +53,8 @@ interface AdminOverview {
     id: string;
     title: string;
     status: string;
-    startsAt: string;
-    endsAt: string;
+    startsAt: string | null;
+    endsAt: string | null;
     frozenAt: string | null;
     canEditStartDate: boolean;
     startDateLockReason: string | null;
@@ -117,6 +117,8 @@ export function AdminCampaignsClient() {
       setData(json);
       if (json.campaign?.startsAt) {
         setStartInput(json.campaign.startsAt.slice(0, 16));
+      } else {
+        setStartInput("");
       }
     } catch (err) {
       setError(err instanceof Error ? err.message : "Failed to load");
@@ -135,6 +137,8 @@ export function AdminCampaignsClient() {
         setData(json);
         if (json.campaign?.startsAt) {
           setStartInput(json.campaign.startsAt.slice(0, 16));
+        } else {
+          setStartInput("");
         }
       })
       .catch((err) => {
@@ -261,8 +265,16 @@ export function AdminCampaignsClient() {
           <div className="grid grid-cols-1 gap-4 sm:grid-cols-2 xl:grid-cols-4">
             <KpiCard
               label="Season Status"
-              value={data.campaign.status.toUpperCase()}
-              sublabel={`${data.campaign.startsAt.slice(0, 10)} → ${data.campaign.endsAt.slice(0, 10)} UTC`}
+              value={
+                data.campaign.status === "not_scheduled"
+                  ? "NOT SCHEDULED"
+                  : data.campaign.status.toUpperCase()
+              }
+              sublabel={
+                data.campaign.startsAt && data.campaign.endsAt
+                  ? `${data.campaign.startsAt.slice(0, 10)} → ${data.campaign.endsAt.slice(0, 10)} UTC`
+                  : "Start date to be announced"
+              }
             />
             <KpiCard
               label="Eligible Volume"
@@ -298,12 +310,18 @@ export function AdminCampaignsClient() {
                 </h2>
                 <p className="text-xs text-[#96aab6]">
                   {data.campaign.canEditStartDate
-                    ? "Start date sets endsAt automatically to +2 calendar months (UTC)."
+                    ? "Pick a future UTC start date (endsAt auto-sets to +2 calendar months). Locks once the season starts."
                     : data.campaign.startDateLockReason}
                 </p>
               </div>
               <Badge variant={data.campaign.status === "frozen" ? "emerald" : "neutral"}>
-                {data.campaign.status === "frozen" ? "Frozen" : data.campaign.hasEnded ? "Ready / Ended" : "In Progress / Upcoming"}
+                {data.campaign.status === "frozen"
+                  ? "Frozen"
+                  : data.campaign.status === "not_scheduled"
+                    ? "Not Scheduled"
+                    : data.campaign.hasEnded
+                      ? "Ready / Ended"
+                      : "Upcoming / Active"}
               </Badge>
             </div>
 

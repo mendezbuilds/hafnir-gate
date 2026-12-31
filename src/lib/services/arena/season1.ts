@@ -187,7 +187,7 @@ export async function getVerifiedSolanaWalletForUser(
  * Locked permanently once `now >= startsAt` or campaign is frozen.
  */
 export function canUpdateSeasonStartDate(params: {
-  currentStartsAt: Date;
+  currentStartsAt: Date | null;
   currentStatus: string;
   frozenAt: Date | null;
   now?: Date;
@@ -198,6 +198,9 @@ export function canUpdateSeasonStartDate(params: {
       allowed: false,
       reason: "Season 1 is frozen and its start date can no longer be changed.",
     };
+  }
+  if (params.currentStatus === "not_scheduled" || !params.currentStartsAt) {
+    return { allowed: true };
   }
   if (now.getTime() >= params.currentStartsAt.getTime()) {
     return {
@@ -211,8 +214,9 @@ export function canUpdateSeasonStartDate(params: {
 
 /**
  * Admin-only update of Season 1 start date (UTC).
- * Automatically sets `endsAt = startsAt + 2 calendar months` in UTC.
- * Refuses if the season has already started or is frozen.
+ * - Start date must be strictly in the future (`> now`).
+ * - Automatically sets `endsAt = startsAt + 2 calendar months` in UTC.
+ * - Locks once the season starts (`now >= startsAt`) or is frozen.
  */
 export async function updateSeason1StartDate(params: {
   startsAtIso: string;
@@ -234,15 +238,44 @@ export async function updateSeason1StartDate(params: {
     return { ok: false, status: 400, error: "Invalid start date." };
   }
 
+  const now = params.now ?? new Date();
+  if (nextStart.getTime() <= now.getTime()) {
+    return {
+      ok: false,
+      status: 400,
+      error: "Start date must be in the future (UTC).",
+    };
+  }
+
   const db = getDb();
-  const existing = await db.query.arenaCampaign.findFirst({
+  let existing = await db.query.arenaCampaign.findFirst({
     where: eq(arenaCampaign.id, SEASON_1_CAMPAIGN_ID),
   });
+  if (!existing) {
+    await db
+      .insert(arenaCampaign)
+      .values({
+        id: SEASON_1_CAMPAIGN_ID,
+        slug: "season-1-genesis",
+        title: "Season 1: Genesis Arena",
+        description:
+          "2-month HAFNIR competitive trading season across Spots, Bonding, and Graduated markets.",
+        seasonNumber: 1,
+        status: "not_scheduled",
+        economicsStatus: "configured",
+        prizePoolUsd: "0.00000000",
+        startsAt: null,
+        endsAt: null,
+      })
+      .onConflictDoNothing();
+    existing = await db.query.arenaCampaign.findFirst({
+      where: eq(arenaCampaign.id, SEASON_1_CAMPAIGN_ID),
+    });
+  }
   if (!existing) {
     return { ok: false, status: 404, error: "Season 1 campaign not found." };
   }
 
-  const now = params.now ?? new Date();
   const lockCheck = canUpdateSeasonStartDate({
     currentStartsAt: existing.startsAt,
     currentStatus: existing.status,
@@ -254,17 +287,20 @@ export async function updateSeason1StartDate(params: {
   }
 
   const nextEnd = computeSeasonEndUtc(nextStart);
-  const nextStatus = now.getTime() >= nextStart.getTime() ? "active" : "upcoming";
 
   const [updated] = await db
     .update(arenaCampaign)
     .set({
       startsAt: nextStart,
       endsAt: nextEnd,
-      status: nextStatus,
+      status: "upcoming",
     })
     .where(eq(arenaCampaign.id, SEASON_1_CAMPAIGN_ID))
     .returning();
+
+  if (!updated?.startsAt || !updated.endsAt) {
+    return { ok: false, status: 500, error: "Failed to persist Season 1 dates." };
+  }
 
   return {
     ok: true,
@@ -725,6 +761,21 @@ export async function loadSeason1Standings(executor?: DbExecutor) {
   });
   if (!campaign) return null;
 
+  // When Season 1 is not yet scheduled, no trades count and standings stay empty.
+  if (
+    campaign.status === "not_scheduled" ||
+    !campaign.startsAt ||
+    !campaign.endsAt
+  ) {
+    return {
+      campaign,
+      totalEligibleVolumeScaled: BigInt(0),
+      pool: computeTraderPoolUnlock(BigInt(0)),
+      traderStandings: [] as SeasonTraderStanding[],
+      creatorStandings: [] as SeasonCreatorStanding[],
+    };
+  }
+
   const users = await db
     .select({
       id: user.id,
@@ -1031,6 +1082,17 @@ export async function freezeSeason1Campaign(params: {
   }
   if (campaign.frozenAt || campaign.status === "frozen") {
     return { ok: false, status: 409, error: "Season 1 is already frozen." };
+  }
+  if (
+    campaign.status === "not_scheduled" ||
+    !campaign.startsAt ||
+    !campaign.endsAt
+  ) {
+    return {
+      ok: false,
+      status: 409,
+      error: "Season 1 is not scheduled yet and cannot be frozen.",
+    };
   }
   if (now.getTime() < campaign.endsAt.getTime()) {
     return {
@@ -1455,10 +1517,47 @@ export async function getPrizeCertificateByReference(
 export async function getAdminSeason1Overview() {
   const db = getDb();
   const standingsData = await loadSeason1Standings(db);
-  if (!standingsData) return null;
+  if (!standingsData) {
+    const emptyPool = computeTraderPoolUnlock(BigInt(0));
+    return {
+      campaign: {
+        id: SEASON_1_CAMPAIGN_ID,
+        title: "Season 1: Genesis Arena",
+        status: "not_scheduled",
+        startsAt: null,
+        endsAt: null,
+        frozenAt: null,
+        canEditStartDate: true,
+        startDateLockReason: null,
+        canFreeze: false,
+        hasEnded: false,
+      },
+      pool: {
+        eligibleVolumeUsd: "0.00",
+        unlockedTier: emptyPool.unlockedTier,
+        unlockedPoolUsd: "0.00",
+        nextTierLabel: emptyPool.nextTierLabel,
+        nextThresholdUsd: emptyPool.nextThresholdUsdScaled
+          ? formatScaledUsd2(emptyPool.nextThresholdUsdScaled)
+          : null,
+        nextPoolUsd: emptyPool.nextPoolUsdScaled
+          ? formatScaledUsd2(emptyPool.nextPoolUsdScaled)
+          : null,
+        progressPctToNext: emptyPool.progressPctToNext,
+      },
+      freezeBlockers: [] as SeasonFreezeBlocker[],
+      previewTraders: [],
+      previewCreators: [],
+      awards: [],
+    };
+  }
 
   const { campaign } = standingsData;
   const now = new Date();
+  const isScheduled =
+    campaign.status !== "not_scheduled" &&
+    campaign.startsAt !== null &&
+    campaign.endsAt !== null;
   const startDateLock = canUpdateSeasonStartDate({
     currentStartsAt: campaign.startsAt,
     currentStatus: campaign.status,
@@ -1467,11 +1566,11 @@ export async function getAdminSeason1Overview() {
   });
 
   const blockers =
-    campaign.status === "frozen"
+    !isScheduled || campaign.status === "frozen"
       ? []
       : await findSeasonFreezeBlockers({
-          startsAt: campaign.startsAt,
-          endsAt: campaign.endsAt,
+          startsAt: campaign.startsAt!,
+          endsAt: campaign.endsAt!,
           executor: db,
         });
 
@@ -1541,17 +1640,18 @@ export async function getAdminSeason1Overview() {
       id: campaign.id,
       title: campaign.title,
       status: campaign.status,
-      startsAt: campaign.startsAt.toISOString(),
-      endsAt: campaign.endsAt.toISOString(),
+      startsAt: campaign.startsAt ? campaign.startsAt.toISOString() : null,
+      endsAt: campaign.endsAt ? campaign.endsAt.toISOString() : null,
       frozenAt: campaign.frozenAt ? campaign.frozenAt.toISOString() : null,
       canEditStartDate: startDateLock.allowed,
       startDateLockReason: startDateLock.allowed ? null : startDateLock.reason,
       canFreeze:
+        isScheduled &&
         !campaign.frozenAt &&
         campaign.status !== "frozen" &&
-        now.getTime() >= campaign.endsAt.getTime() &&
+        now.getTime() >= campaign.endsAt!.getTime() &&
         blockers.length === 0,
-      hasEnded: now.getTime() >= campaign.endsAt.getTime(),
+      hasEnded: isScheduled && now.getTime() >= campaign.endsAt!.getTime(),
     },
     pool: {
       eligibleVolumeUsd: formatScaledUsd2(standingsData.totalEligibleVolumeScaled),

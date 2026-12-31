@@ -1407,13 +1407,13 @@ export const arenaCampaign = pgTable(
     title: text("title").notNull(),
     description: text("description").notNull(),
     seasonNumber: integer("season_number").notNull(),
-    status: text("status").default("active").notNull(), // "upcoming" | "active" | "ended" | "frozen"
+    status: text("status").default("not_scheduled").notNull(), // "not_scheduled" | "upcoming" | "active" | "ended" | "frozen"
     economicsStatus: text("economics_status").default("unconfigured").notNull(), // "unconfigured" | "configured"
     prizePoolUsd: numeric("prize_pool_usd", { precision: 24, scale: 8 }),
     eligibleVolumeUsd: numeric("eligible_volume_usd", { precision: 24, scale: 8 }),
     unlockedPoolUsd: numeric("unlocked_pool_usd", { precision: 24, scale: 8 }),
-    startsAt: timestamp("starts_at", { withTimezone: true }).notNull(),
-    endsAt: timestamp("ends_at", { withTimezone: true }).notNull(),
+    startsAt: timestamp("starts_at", { withTimezone: true }),
+    endsAt: timestamp("ends_at", { withTimezone: true }),
     frozenAt: timestamp("frozen_at", { withTimezone: true }),
     frozenBy: text("frozen_by").references(() => user.id, {
       onDelete: "set null",
@@ -1426,7 +1426,11 @@ export const arenaCampaign = pgTable(
   (table) => [
     check(
       "arena_campaign_status_chk",
-      sql`${table.status} IN ('upcoming', 'active', 'ended', 'frozen')`,
+      sql`${table.status} IN ('not_scheduled', 'upcoming', 'active', 'ended', 'frozen')`,
+    ),
+    check(
+      "arena_campaign_dates_chk",
+      sql`(${table.status} = 'not_scheduled' AND ${table.startsAt} IS NULL AND ${table.endsAt} IS NULL) OR (${table.status} <> 'not_scheduled' AND ${table.startsAt} IS NOT NULL AND ${table.endsAt} IS NOT NULL)`,
     ),
   ],
 );
