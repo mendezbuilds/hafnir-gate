@@ -1,11 +1,10 @@
 import { redirect } from "next/navigation";
+import { Suspense } from "react";
 import { requireAdminCapability } from "@/lib/auth/authorization";
 import { getServerSession } from "@/lib/auth/session";
 import { AdminCampaignsClient } from "./AdminCampaignsClient";
 
-export const dynamic = "force-dynamic";
-
-export default async function AdminCampaignsPage() {
+async function AdminCampaignsGate() {
   const session = await getServerSession();
   if (!session) {
     redirect("/login?next=/admin/campaigns");
@@ -24,4 +23,12 @@ export default async function AdminCampaignsPage() {
   }
 
   return <AdminCampaignsClient />;
+}
+
+export default function AdminCampaignsPage() {
+  return (
+    <Suspense fallback={null}>
+      <AdminCampaignsGate />
+    </Suspense>
+  );
 }

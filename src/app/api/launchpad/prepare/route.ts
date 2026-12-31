@@ -1,15 +1,37 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth/session";
+import { checkNewActionCountryBlock } from "@/lib/security/country-block";
 import {
   prepareLaunchSchema,
   prepareSolanaTokenLaunch,
 } from "@/lib/services/launchpad";
+import { isLaunchpadEnabled } from "@/lib/services/launchpad/feature-flag";
 
 export const maxDuration = 60;
 
 export async function POST(request: NextRequest) {
   try {
+    if (checkNewActionCountryBlock(request).blocked) {
+      return NextResponse.json(
+        {
+          error:
+            "Token launches are not available in your region. Confirming or checking existing launches remains available.",
+        },
+        { status: 451 },
+      );
+    }
+
+    if (!isLaunchpadEnabled()) {
+      return NextResponse.json(
+        {
+          error:
+            "New token launches are currently paused (LAUNCHPAD_ENABLED is off). Existing signed launches can still be confirmed.",
+        },
+        { status: 403 },
+      );
+    }
+
     const session = await getServerSession();
     if (!session) {
       return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

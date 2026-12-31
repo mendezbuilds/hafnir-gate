@@ -158,6 +158,18 @@ export function LoginView({ googleEnabled }: LoginViewProps) {
           Sign up
         </Link>
       </p>
+
+      <div className="mt-5 flex flex-wrap items-center justify-center gap-x-3 gap-y-1 text-[10px] text-[#6d828e]">
+        <Link href="/terms" className="hover:text-[#84fbe0] hover:underline">
+          Terms
+        </Link>
+        <Link href="/privacy" className="hover:text-[#84fbe0] hover:underline">
+          Privacy
+        </Link>
+        <Link href="/risk" className="hover:text-[#84fbe0] hover:underline">
+          Risk Disclosure
+        </Link>
+      </div>
     </GlassPanel>
   );
 }

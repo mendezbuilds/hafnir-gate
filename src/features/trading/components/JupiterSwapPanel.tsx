@@ -16,6 +16,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState } from "react";
 import { TokenImage } from "@/components/brand/TokenImage";
+import { TradeRewardEarnedBadge } from "./TradeRewardEarnedBadge";
 import { Badge, Button, GlassPanel, Input } from "@/components/ui";
 import { useOptionalUnifiedWallet } from "@/features/wallet/components/UnifiedWalletContext";
 import { useOptionalWalletModal } from "@/features/wallet/components/WalletModalContext";
@@ -1192,6 +1193,10 @@ export function JupiterSwapPanel({
             View on Solscan ({confirmedTrade.txSignature.slice(0, 12)}…)
             <ExternalLink className="h-3 w-3" />
           </a>
+          <TradeRewardEarnedBadge
+            chainFamily="solana"
+            executionId={confirmedTrade.tradeId}
+          />
         </div>
       ) : null}
 

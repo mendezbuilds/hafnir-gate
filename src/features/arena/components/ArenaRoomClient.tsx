@@ -278,11 +278,6 @@ export function ArenaRoomClient() {
                 Enter Trading Room
               </Button>
             </Link>
-            <Link href="/competition">
-              <Button variant="glass" size="sm">
-                Volume Competitions
-              </Button>
-            </Link>
             <Link href="/profile">
               <Button variant="ghost" size="sm">
                 My Career & Badges
@@ -574,7 +569,7 @@ export function ArenaRoomClient() {
                         <div className="mt-1 font-mono text-[11px] text-[#96aab6]">
                           {ms.bonusPoints !== null
                             ? `+${ms.bonusPoints} pts`
-                            : "Bonus TBD"}
+                            : "—"}
                         </div>
                       </div>
                     );

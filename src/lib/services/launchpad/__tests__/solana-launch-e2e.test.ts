@@ -141,6 +141,7 @@ describe("Solana Launchpad E2E ($1 Fee, Instant Pool, Bonding Curve, Graduation)
     treasury = await Keypair.generate();
     dbcConfig = await Keypair.generate();
 
+    process.env.LAUNCHPAD_ENABLED = "true";
     process.env.HAFNIR_SOLANA_FEE_RECIPIENT = treasury.publicKey.toBase58();
     process.env.METEORA_DBC_CONFIG_MAINNET = dbcConfig.publicKey.toBase58();
 
@@ -490,6 +491,7 @@ describe("Solana Devnet Fee Accounting, Raydium Protocol Fee & LP Mint", () => {
     vi.clearAllMocks();
     creator = await Keypair.generate();
     devnetTreasury = await Keypair.generate();
+    process.env.LAUNCHPAD_ENABLED = "true";
     process.env.HAFNIR_SOLANA_DEVNET_FEE_RECIPIENT =
       devnetTreasury.publicKey.toBase58();
 

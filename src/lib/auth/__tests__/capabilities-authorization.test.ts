@@ -55,6 +55,7 @@ describe("Milestone 2.2: Unified User Capabilities & Server-Side Authorization",
     vi.clearAllMocks();
     state.userRow = null;
     state.linkedWallet = { userId: "user_1" };
+    process.env.LAUNCHPAD_ENABLED = "true";
     process.env.SOLANA_TRADING_ENABLED = "true";
     process.env.ROBINHOOD_TRADING_ENABLED = "true";
     process.env.HAFNIR_ROBINHOOD_FEE_ROUTER_ADDRESS = getAddress(

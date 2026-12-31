@@ -688,13 +688,24 @@ function serializeLaunchRecord(
   };
 }
 
+import { isLaunchpadEnabled } from "./feature-flag";
+
 export async function prepareSolanaTokenLaunch(
   userId: string,
   input: PrepareLaunchInput,
   appOrigin: string,
+  options?: { isRecovery?: boolean },
 ): Promise<
   { ok: true; data: PreparedLaunchResponse } | { ok: false; error: string }
 > {
+  if (!options?.isRecovery && !isLaunchpadEnabled()) {
+    return {
+      ok: false,
+      error:
+        "Forbidden: New token launches are currently paused (LAUNCHPAD_ENABLED is off).",
+    };
+  }
+
   const authz = await requireTokenCreationCapability(userId);
   if (!authz.ok) {
     return { ok: false, error: authz.error };
@@ -2952,6 +2963,7 @@ export async function inspectAndPrepareLaunchRecovery(
         forceRefresh: true,
       },
       appOrigin,
+      { isRecovery: true },
     );
     if (!prep.ok) {
       return {

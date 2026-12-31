@@ -1,6 +1,7 @@
 import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { getServerSession } from "@/lib/auth/session";
+import { checkNewActionCountryBlock } from "@/lib/security/country-block";
 import {
   checkTradeRateLimit,
   prepareSolanaTrade,
@@ -13,6 +14,16 @@ import {
 } from "@/lib/services/trading-evm";
 
 export async function POST(request: NextRequest) {
+  if (checkNewActionCountryBlock(request).blocked) {
+    return NextResponse.json(
+      {
+        error:
+          "New trades are not available in your region. Confirming or checking existing trades remains available.",
+      },
+      { status: 451 },
+    );
+  }
+
   const session = await getServerSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

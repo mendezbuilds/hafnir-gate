@@ -475,7 +475,7 @@ export function AdminCampaignsClient() {
                                 [award.id]: e.target.value,
                               }))
                             }
-                            className="min-w-[280px] flex-1 rounded-lg border border-white/[0.12] bg-[#060c10] px-3 py-2 font-mono text-xs text-[#f4f8fa]"
+                            className="min-w-0 w-full rounded-lg border border-white/[0.12] bg-[#060c10] px-3 py-2 font-mono text-xs text-[#f4f8fa] sm:min-w-[280px] sm:flex-1"
                           />
                           <Button
                             variant="primary"

@@ -265,12 +265,16 @@ export function Sidebar({
               )}
             </GlassPanel>
 
-            <div className="flex items-center justify-between rounded-xl border border-white/[0.06] bg-white/[0.02] px-3 py-2 text-[11px] text-[#96aab6]">
-              <span className="inline-flex items-center gap-2">
-                <span className="h-2 w-2 rounded-full bg-[#3ef58a] shadow-[0_0_8px_#3ef58a]" />
-                <span>All Systems Online</span>
-              </span>
-              <span className="font-mono text-[10px] text-[#5e727e]">v3</span>
+            <div className="flex flex-wrap items-center justify-center gap-x-2.5 gap-y-1 px-2 pt-1 text-[10px] text-[#6d828e]">
+              <Link href="/terms" className="hover:text-[#84fbe0] hover:underline">
+                Terms
+              </Link>
+              <Link href="/privacy" className="hover:text-[#84fbe0] hover:underline">
+                Privacy
+              </Link>
+              <Link href="/risk" className="hover:text-[#84fbe0] hover:underline">
+                Risk
+              </Link>
             </div>
           </div>
         ) : (

@@ -131,6 +131,7 @@ function buildPoolConfigBuffer(overrides?: {
 describe("Meteora DBC Fixed 1B Supply Enforcement", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    process.env.LAUNCHPAD_ENABLED = "true";
   });
 
   it("rejects legacy PoolConfig (fixedTokenSupplyFlag=0, pre/post=0)", async () => {

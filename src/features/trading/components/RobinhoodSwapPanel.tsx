@@ -24,6 +24,7 @@ import {
   useSwitchChain,
 } from "wagmi";
 import { TokenImage } from "@/components/brand/TokenImage";
+import { TradeRewardEarnedBadge } from "./TradeRewardEarnedBadge";
 import { Badge, Button, GlassPanel, Input } from "@/components/ui";
 import { useOptionalWalletModal } from "@/features/wallet/components/WalletModalContext";
 import { requestEvmChainSwitch } from "@/features/wallet/lib/switch-evm-chain";
@@ -1085,6 +1086,10 @@ export function RobinhoodSwapPanel({
             View on Blockscout ({formatShortHash(confirmedTrade.txHash)})
             <ExternalLink className="h-3 w-3" />
           </a>
+          <TradeRewardEarnedBadge
+            chainFamily="evm"
+            executionId={confirmedTrade.tradeId}
+          />
         </div>
       ) : null}
 

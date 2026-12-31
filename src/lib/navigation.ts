@@ -9,7 +9,6 @@ export const PLATFORM_NAV_ITEMS: readonly NavItem[] = [
   { id: "launchpad", label: "Launchpad", href: "/launchpad" },
   { id: "create-token", label: "Create Token", href: "/create-token" },
   { id: "arena", label: "Arena", href: "/arena" },
-  { id: "competition", label: "Competition", href: "/competition" },
   { id: "portfolio", label: "Portfolio", href: "/portfolio" },
   { id: "trader", label: "Trader History", href: "/trader" },
   { id: "referrals", label: "Referrals", href: "/referrals" },

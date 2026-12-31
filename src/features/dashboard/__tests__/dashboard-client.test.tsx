@@ -90,7 +90,7 @@ describe("DashboardClient", () => {
       ],
     });
 
-    expect(screen.getByText("Good morning, @satoshi_hf")).toBeInTheDocument();
+    expect(screen.getByText("Welcome, @satoshi_hf")).toBeInTheDocument();
     expect(screen.getByText("1.5000 ETH")).toBeInTheDocument();
     expect(screen.getByText("4.2000 SOL")).toBeInTheDocument();
     expect(screen.getByText("External wallet linked")).toBeInTheDocument();

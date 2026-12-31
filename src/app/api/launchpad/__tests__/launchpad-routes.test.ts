@@ -35,6 +35,7 @@ import { POST as confirmPost } from "../confirm/route";
 describe("Phase C Launchpad API routes", () => {
   beforeEach(() => {
     vi.clearAllMocks();
+    process.env.LAUNCHPAD_ENABLED = "true";
   });
 
   it("rejects unauthenticated requests to prepare, confirm, and my-launches", async () => {

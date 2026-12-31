@@ -200,9 +200,6 @@ export function Topbar({
                   <p className="font-mono text-[10px] uppercase tracking-[0.18em] text-[#84fbe0]">
                     System &amp; Activity
                   </p>
-                  <Badge variant="emerald" dot className="text-[10px]">
-                    Online
-                  </Badge>
                 </div>
                 <p className="mt-2.5 text-xs leading-relaxed text-[#96aab6]">
                   Wallet verifications, trade confirmations, and security events

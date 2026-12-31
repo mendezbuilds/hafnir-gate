@@ -2,6 +2,7 @@ import type { NextRequest } from "next/server";
 import { NextResponse } from "next/server";
 import { requireNotSuspended } from "@/lib/auth/authorization";
 import { getServerSession } from "@/lib/auth/session";
+import { checkNewActionCountryBlock } from "@/lib/security/country-block";
 import { checkDistributedRateLimit } from "@/lib/services/rate-limit/distributed";
 import {
   createPayoutRequest,
@@ -9,6 +10,15 @@ import {
 } from "@/lib/services/rewards";
 
 export async function POST(request: NextRequest) {
+  if (checkNewActionCountryBlock(request).blocked) {
+    return NextResponse.json(
+      {
+        error: "Payout requests are not available in your region.",
+      },
+      { status: 451 },
+    );
+  }
+
   const session = await getServerSession();
   if (!session) {
     return NextResponse.json({ error: "Unauthorized" }, { status: 401 });

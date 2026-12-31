@@ -458,65 +458,14 @@ describe("Phase 1 Security & Money Fixes (A1–A7 + B4)", () => {
     });
   });
 
-  describe("A3: Atomic arena quest claim", () => {
-    it("allows only one concurrent claim to succeed", async () => {
+  describe("A3: Arena special quest claim disabled (Phase 4)", () => {
+    it("returns 410 Gone since Special Quests are not launching", async () => {
       const { POST } = await import(
         "@/app/api/arena/quests/[slug]/claim/route"
       );
 
-      let claimStatus = "eligible";
-      mockGetDb.mockReturnValue({
-        query: {
-          arenaSpecialQuest: {
-            findFirst: async () => ({
-              id: "quest_1",
-              slug: "launch-quest",
-              economicsStatus: "configured",
-              fundedPoolActive: true,
-              usdcRewardUsd: "10.00000000",
-            }),
-          },
-          arenaQuestCompletion: {
-            findFirst: async () => ({
-              id: "comp_1",
-              completed: true,
-              claimStatus,
-              usdcRewardUsd: "10.00000000",
-            }),
-          },
-        },
-        update: () => ({
-          set: (vals: { claimStatus: string }) => ({
-            where: () => ({
-              returning: async () => {
-                if (claimStatus === "requested" || claimStatus === "paid") {
-                  return [];
-                }
-                claimStatus = vals.claimStatus;
-                return [
-                  {
-                    id: "comp_1",
-                    claimStatus,
-                    usdcRewardUsd: "10.00000000",
-                  },
-                ];
-              },
-            }),
-          }),
-        }),
-      });
-
-      const [r1, r2] = await Promise.all([
-        POST(new Request("http://localhost:3000/api/arena/quests/launch-quest/claim", { method: "POST" }), {
-          params: Promise.resolve({ slug: "launch-quest" }),
-        }),
-        POST(new Request("http://localhost:3000/api/arena/quests/launch-quest/claim", { method: "POST" }), {
-          params: Promise.resolve({ slug: "launch-quest" }),
-        }),
-      ]);
-
-      const statuses = [r1.status, r2.status].sort((a, b) => a - b);
-      expect(statuses).toEqual([200, 409]);
+      const res = await POST();
+      expect(res.status).toBe(410);
     });
   });
 

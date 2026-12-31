@@ -90,9 +90,9 @@ const ECOSYSTEM_MODULES = [
     icon: Rocket,
   },
   {
-    title: "Competition",
+    title: "Arena",
     subtitle: "Climb the ranks",
-    href: "/competition",
+    href: "/arena",
     icon: Trophy,
   },
 ] as const;
@@ -199,7 +199,7 @@ export function DashboardClient({ initialData }: DashboardClientProps) {
           {/* Top Status & Greeting Bar */}
           <div className="relative z-10 flex flex-wrap items-center justify-between gap-2">
             <span className="font-mono text-xs font-medium tracking-wide text-[#96aab6]">
-              Good morning, {displayName}
+              Welcome, {displayName}
             </span>
             <div className="flex items-center gap-2">
               <Badge
@@ -454,22 +454,22 @@ export function DashboardClient({ initialData }: DashboardClientProps) {
             <div>
               <div className="flex items-center justify-between">
                 <span className="text-[11px] font-medium text-[#84fbe0]">
-                  Competition
+                  Arena
                 </span>
                 <Trophy className="h-3.5 w-3.5 text-[#3ef58a]" />
               </div>
               <p className="mt-2 text-base font-bold text-[#f4f8fa]">
-                Arena Live
+                Season 1
               </p>
               <p className="mt-0.5 text-[11px] text-[#96aab6]">
-                Verified Spot &amp; Trench rankings
+                Missions, streaks &amp; leaderboard
               </p>
             </div>
             <Link
-              href="/competition"
+              href="/arena"
               className="mt-3 inline-flex items-center gap-1 text-[11px] font-semibold text-[#3ef58a] hover:underline"
             >
-              <span>View Leaderboard</span>
+              <span>Open Arena</span>
               <ArrowRight className="h-3 w-3" />
             </Link>
           </GlassPanel>
