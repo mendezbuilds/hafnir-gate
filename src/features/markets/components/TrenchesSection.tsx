@@ -33,6 +33,7 @@ import {
   formatTrenchesTokenIdentity,
 } from "../lib/trenches-card-format";
 import { LiveAgeLabel } from "./LiveAgeLabel";
+import { MarketDataFreshnessBar } from "./MarketDataFreshnessBar";
 import { resolveContextualTradeAction } from "../lib/trenches-card-action";
 import {
   getTrenchesLifecycleInfo,
@@ -47,12 +48,20 @@ interface TrenchesDiscoverResponse {
   providerStatus: {
     solana: { status: "live" | "unavailable"; reason: string | null } | null;
   };
+  lastUpdatedAt?: string | null;
+  lastUpdatedAtMs?: number | null;
+  isStale?: boolean;
+  staleThresholdMs?: number;
   fetchedAt: number;
 }
 
 interface TrenchesCatalogNewResponse {
   total?: number;
   items?: SpotAsset[];
+  lastUpdatedAt?: string | null;
+  lastUpdatedAtMs?: number | null;
+  isStale?: boolean;
+  staleThresholdMs?: number;
   records?: Array<{
     canonicalId: string;
     tokenCreatedAt?: string | null;
@@ -100,7 +109,7 @@ const SPL_TOKEN_2022_PROGRAM_ID = "TokenzQdBNbLqP5VEhdkAS6EPFLC1PHnBqCXEpPxuEb";
 const TRENCHES_CATALOG_POLL_INTERVAL_MS = 60_000;
 const TRENCHES_DISCOVER_POLL_INTERVAL_MS = 60_000;
 const TRENCHES_STALE_TIME_MS = 45_000;
-const TRENCHES_SYNC_INTERVAL_MS = 90_000;
+const TRENCHES_SYNC_INTERVAL_MS = 5 * 60_000;
 const TRENCHES_LIVE_DELTA_INTERVAL_MS = 10_000;
 const TRENCHES_INTELLIGENCE_INTERVAL_MS = 30_000;
 const TRENCHES_PAGE_SIZE = 12;
@@ -1204,17 +1213,37 @@ export function TrenchesSection({
       {/* Top Compact Trading Controls Bar */}
       <GlassPanel padding="md" className="flex flex-col gap-3">
         <div className="flex flex-wrap items-center justify-between gap-2.5">
-          <div className="flex items-center gap-2">
-            <Flame className="h-4 w-4 text-[#19e6a2]" />
-            <span className="text-sm font-semibold text-[#f4f8fa]">
-              Solana Trenches
-            </span>
-            <Badge variant="silver" className="hidden sm:inline-flex">
-              Read-Only Config
-            </Badge>
-            <span className="font-mono text-[10px] text-[#8fa3ae] md:hidden">
-              {buyAmountSol} SOL
-            </span>
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-2">
+              <Flame className="h-4 w-4 text-[#19e6a2]" />
+              <span className="text-sm font-semibold text-[#f4f8fa]">
+                Solana Trenches
+              </span>
+              <Badge variant="silver" className="hidden sm:inline-flex">
+                Read-Only Config
+              </Badge>
+              <span className="font-mono text-[10px] text-[#8fa3ae] md:hidden">
+                {buyAmountSol} SOL
+              </span>
+            </div>
+            <MarketDataFreshnessBar
+              lastUpdatedAtMs={
+                catalogNewData?.lastUpdatedAtMs ??
+                catalogGraduatedData?.lastUpdatedAtMs ??
+                data?.lastUpdatedAtMs ??
+                null
+              }
+              isStaleOverride={
+                catalogNewData?.isStale ??
+                catalogGraduatedData?.isStale ??
+                data?.isStale
+              }
+              staleThresholdMs={
+                catalogNewData?.staleThresholdMs ??
+                catalogGraduatedData?.staleThresholdMs ??
+                data?.staleThresholdMs
+              }
+            />
           </div>
 
           {/* Dedicated Mobile Trenches Menu / Settings Toggle */}

@@ -346,8 +346,14 @@ export async function fetchSolanaTokenActivityBatch(
       result.set(address, snapshot);
       recordTokenActivitySnapshot(`spot:solana:${address}`, snapshot);
     }
-  } catch {
-    // Non-fatal: fail closed and preserve honest nulls
+  } catch (err) {
+    console.warn(
+      JSON.stringify({
+        event: "dexscreener_activity_batch_error",
+        mintCount: uniqueMints.length,
+        error: err instanceof Error ? err.message : "unknown_error",
+      }),
+    );
   }
 
   return result;

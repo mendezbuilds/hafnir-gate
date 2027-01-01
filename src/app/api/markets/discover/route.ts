@@ -15,6 +15,10 @@ import {
   listCatalogAssets,
   mapCatalogAssetToSpotAsset,
 } from "@/lib/services/market-catalog";
+import {
+  getMarketDataFreshness,
+  resolveMarketStaleThresholdMs,
+} from "@/lib/services/market-sync-state";
 
 const querySchema = z.object({
   ecosystem: z
@@ -207,8 +211,14 @@ export async function GET(request: NextRequest) {
         const spot = mapCatalogAssetToSpotAsset(row);
         spotMap.set(spot.canonicalId, mergeSpotAsset(spotMap.get(spot.canonicalId), spot));
       }
-    } catch {
-      // Non-fatal: continue with live engine results if DB is unavailable
+    } catch (err) {
+      console.error(
+        JSON.stringify({
+          event: "api_discover_catalog_error",
+          ecosystem,
+          error: err instanceof Error ? err.message : "unknown_error",
+        }),
+      );
     }
   }
 
@@ -290,6 +300,11 @@ export async function GET(request: NextRequest) {
     requestedStatuses.length > 0 &&
     requestedStatuses.every((s) => s === "live");
 
+  const freshness =
+    needSolana && process.env.DATABASE_URL
+      ? await getMarketDataFreshness("solana")
+      : null;
+
   return NextResponse.json(
     {
       ecosystem,
@@ -305,12 +320,17 @@ export async function GET(request: NextRequest) {
         solana: toStatus(solRes),
         hyperliquid: toStatus(hlRes),
       },
+      lastUpdatedAt: freshness?.lastUpdatedAt ?? null,
+      lastUpdatedAtMs: freshness?.lastUpdatedAtMs ?? null,
+      isStale: freshness?.isStale ?? false,
+      staleThresholdMs:
+        freshness?.staleThresholdMs ?? resolveMarketStaleThresholdMs(),
       fetchedAt: Date.now(),
     },
     {
       headers: {
         "Cache-Control": allRequestedLive
-          ? "public, s-maxage=15, stale-while-revalidate=30"
+          ? "public, s-maxage=60, stale-while-revalidate=60"
           : "no-store",
       },
     },

@@ -26,6 +26,7 @@ import {
 } from "@/lib/market-engine";
 import type { WatchlistEntryRecord } from "@/lib/services/market-persistence";
 import { EcosystemSelector } from "./EcosystemSelector";
+import { MarketDataFreshnessBar } from "./MarketDataFreshnessBar";
 import { MarketDetailModal } from "./MarketDetailModal";
 
 export type AssetsTab = "spots";
@@ -40,6 +41,10 @@ interface SpotDiscoverResponse {
     robinhood: { status: "live" | "unavailable"; reason: string | null } | null;
     solana: { status: "live" | "unavailable"; reason: string | null } | null;
   };
+  lastUpdatedAt?: string | null;
+  lastUpdatedAtMs?: number | null;
+  isStale?: boolean;
+  staleThresholdMs?: number;
   fetchedAt: number;
 }
 
@@ -346,10 +351,17 @@ export function MarketsDiscoveryClient({
           </GlassPanel>
 
           <GlassPanel padding="lg">
-            <div className="mb-3 flex items-center justify-between">
-              <h3 className="text-sm font-semibold text-[#f4f8fa]">
-                Spot Markets (Robinhood Chain &amp; Solana)
-              </h3>
+            <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-col gap-1">
+                <h3 className="text-sm font-semibold text-[#f4f8fa]">
+                  Spot Markets (Robinhood Chain &amp; Solana)
+                </h3>
+                <MarketDataFreshnessBar
+                  lastUpdatedAtMs={spotData?.lastUpdatedAtMs ?? null}
+                  isStaleOverride={spotData?.isStale}
+                  staleThresholdMs={spotData?.staleThresholdMs}
+                />
+              </div>
               <span className="font-mono text-xs text-[#5e727e]">
                 {fetchingSpots
                   ? "Refreshing..."

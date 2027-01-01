@@ -26,7 +26,19 @@ import {
   recordTokenActivitySnapshot,
   resetBondingActivityCacheForTests,
 } from "@/lib/services/bonding-activity-engine";
+import {
+  createEmptyCoinGeckoCallStats,
+  estimateMonthlyCoinGeckoCalls,
+  getMarketSyncCooldowns,
+  type CoinGeckoCallStats,
+} from "@/lib/market-engine/providers/coingecko-config";
+import { runWithCoinGeckoMeter } from "@/lib/services/coingecko-meter";
 import { syncHafnirDbcGraduationsBatch } from "@/lib/services/launchpad/launch-service";
+import {
+  acquireMarketSyncLease,
+  recordLastSuccessfulMarketSync,
+  releaseMarketSyncLease,
+} from "@/lib/services/market-sync-state";
 import {
   checkDistributedRateLimit,
   resetDistributedRateLimitsForTests,
@@ -82,11 +94,9 @@ export const ROBINHOOD_DEX_FACTORY_EVENTS = parseAbi([
   "event PoolCreated(address indexed token0, address indexed token1, uint24 indexed fee, int24 tickSpacing, address pool)",
 ]);
 
-const SYNC_COOLDOWN_MS = 60_000;
 const CURVE_ENRICHMENT_COOLDOWN_MS = 15_000;
 const PRIORITY_CURVE_COOLDOWN_MS = 15_000;
 const GRADUATED_REFRESH_COOLDOWN_MS = 30_000;
-const MULTIDEX_DISCOVERY_COOLDOWN_MS = 120_000;
 const MIN_GRADUATED_POOL_LIQUIDITY_USD = 1_000;
 const RPC_FALLBACK_COOLDOWN_MS = 60_000;
 const SOL_USD_MAX_AGE_MS = 5 * 60 * 1000; // 5 minutes
@@ -324,6 +334,18 @@ let inFlightMultiDexDiscovery: Promise<{
   syncedPools: number;
 }> | null = null;
 let lastMultiDexDiscoveryAttemptMs: number | null = null;
+const activeInProcessSyncNetworks = new Set<CatalogNetwork>();
+
+function logDiscoveryError(step: string, err: unknown, extra?: Record<string, unknown>): void {
+  console.error(
+    JSON.stringify({
+      event: "markets_discovery_error",
+      step,
+      error: err instanceof Error ? err.message : String(err ?? "unknown_error"),
+      ...(extra ?? {}),
+    }),
+  );
+}
 
 export function resetDiscoverySyncCooldownForTests(): void {
   resetDistributedRateLimitsForTests();
@@ -342,6 +364,7 @@ export function resetDiscoverySyncCooldownForTests(): void {
   lastBondingActivityRefreshAttemptMs = null;
   inFlightMultiDexDiscovery = null;
   lastMultiDexDiscoveryAttemptMs = null;
+  activeInProcessSyncNetworks.clear();
 }
 
 export interface GraduatedRefreshCandidate {
@@ -603,8 +626,11 @@ async function executePoolsMultiRefresh(params: {
             u.sells24h = snap.sells24h;
           }
         }
-      } catch {
-        // Non-fatal: continue with GeckoTerminal metrics
+      } catch (err) {
+        logDiscoveryError("executePoolsMultiRefresh_dexscreener_enrichment", err, {
+          network,
+          scope,
+        });
       }
     }
   }
@@ -885,7 +911,8 @@ export async function resolveGraduatedPumpFunDexPoolsBatch(options?: {
     }
 
     return resolvedCount;
-  } catch {
+  } catch (err) {
+    logDiscoveryError("resolveGraduatedPumpFunDexPoolsBatch", err);
     return 0;
   }
 }
@@ -933,7 +960,8 @@ export async function refreshGraduatedMarketsBatch(options?: {
         backoffMap: graduatedPoolBackoff,
         allowBondingCurveDex: false,
       });
-    } catch {
+    } catch (err) {
+      logDiscoveryError("refreshGraduatedMarketsBatch", err, { network });
       return 0;
     }
   };
@@ -999,7 +1027,8 @@ export async function refreshBondingPoolsBatch(options?: {
         backoffMap: bondingPoolBackoff,
         allowBondingCurveDex: true,
       });
-    } catch {
+    } catch (err) {
+      logDiscoveryError("refreshBondingPoolsBatch", err, { network });
       return 0;
     }
   };
@@ -1070,8 +1099,8 @@ export async function getFreshSolUsdPrice(options?: {
       cachedSolUsd = { price, fetchedAt };
       return price;
     }
-  } catch {
-    // Non-fatal: return null so callers preserve null priceUsd
+  } catch (err) {
+    logDiscoveryError("getFreshSolUsdPrice", err);
   }
 
   return null;
@@ -1309,7 +1338,8 @@ export async function enrichUngraduatedPumpFunCurves(options?: {
       }
 
       return updatedCount;
-    } catch {
+    } catch (err) {
+      logDiscoveryError("enrichUngraduatedPumpFunCurves", err);
       return 0;
     }
   };
@@ -1414,7 +1444,8 @@ export async function refreshBondingActivityBatch(options?: {
       if (updates.length === 0) return 0;
       if (typeof batchUpdateGraduatedMarketMetrics !== "function") return 0;
       return await batchUpdateGraduatedMarketMetrics("solana", updates);
-    } catch {
+    } catch (err) {
+      logDiscoveryError("refreshBondingActivityBatch", err);
       return 0;
     }
   };
@@ -1813,8 +1844,8 @@ async function discoverRecentPumpFunMints(limit = 4): Promise<number> {
         ingestedCount += 1;
       }
     }
-  } catch {
-    // Public Solana RPC may rate-limit; fail gracefully without crashing catalog reads
+  } catch (err) {
+    logDiscoveryError("discoverRecentPumpFunMints", err);
   }
 
   return ingestedCount;
@@ -1987,12 +2018,13 @@ export async function discoverMultiDexGraduatedPoolsBatch(options?: {
   }
 
   const effectiveNowMs = options?.nowMs ?? Date.now();
+  const { multiDexDiscoveryCooldownMs } = getMarketSyncCooldowns();
   if (!options?.force) {
     if (
       lastMultiDexDiscoveryAttemptMs !== null &&
       effectiveNowMs - lastMultiDexDiscoveryAttemptMs >= 0 &&
       effectiveNowMs - lastMultiDexDiscoveryAttemptMs <
-        MULTIDEX_DISCOVERY_COOLDOWN_MS
+        multiDexDiscoveryCooldownMs
     ) {
       return { syncedAssets: 0, syncedPools: 0 };
     }
@@ -2009,7 +2041,7 @@ export async function discoverMultiDexGraduatedPoolsBatch(options?: {
           scope: "multidex_graduated_discovery",
           identifier: "solana",
           maxRequests: 1,
-          windowMs: MULTIDEX_DISCOVERY_COOLDOWN_MS,
+          windowMs: multiDexDiscoveryCooldownMs,
           nowMs: effectiveNowMs,
           dbOverride: options?.dbOverride,
           allowTestFallback: true,
@@ -2128,7 +2160,9 @@ export async function discoverMultiDexGraduatedPoolsBatch(options?: {
       }
 
       return { syncedAssets, syncedPools };
-    } catch {
+      return { syncedAssets, syncedPools };
+    } catch (err) {
+      logDiscoveryError("discoverMultiDexGraduatedPoolsBatch", err);
       return { syncedAssets: 0, syncedPools: 0 };
     }
   };
@@ -2146,163 +2180,355 @@ export async function discoverMultiDexGraduatedPoolsBatch(options?: {
   return promise;
 }
 
+export interface SyncExternalMarketsResult {
+  syncedAssets: number;
+  syncedPools: number;
+  skippedCooldown: boolean;
+  skippedOverlap?: boolean;
+  ok?: boolean;
+  partial?: boolean;
+  errors?: Array<{ step: string; reason: string }>;
+  callStats?: CoinGeckoCallStats;
+  lastSuccessfulSyncAt?: string | null;
+}
+
 /**
  * Syncs external tokens and pools from CoinGecko Onchain / GeckoTerminal (and optional Solana RPC fallback)
- * into the persistent PostgreSQL `market_asset` + `market_pool` catalog, respecting a shared PostgreSQL cooldown.
+ * into the persistent PostgreSQL `market_asset` + `market_pool` catalog.
+ * - Acquires a cross-instance PostgreSQL lease so overlapping syncs never run concurrently.
+ * - Respects a shared PostgreSQL cooldown.
+ * - Tracks per-sync CoinGecko / GeckoTerminal call counts and 429s via AsyncLocalStorage.
+ * - Only advances the canonical "last updated" marker when the full sync succeeds cleanly (not failed/partial).
  */
 export async function syncExternalMarketsToCatalog(
   network: CatalogNetwork,
   forceOrOptions: boolean | SyncExternalMarketsOptions = false,
-): Promise<{ syncedAssets: number; syncedPools: number; skippedCooldown: boolean }> {
+): Promise<SyncExternalMarketsResult> {
   const options: SyncExternalMarketsOptions =
     typeof forceOrOptions === "boolean"
       ? { force: forceOrOptions }
       : forceOrOptions;
   const force = options.force ?? false;
   const includeSolanaRpcFallback = options.includeSolanaRpcFallback ?? force;
+  const startedAtMs = Date.now();
+  const errors: Array<{ step: string; reason: string }> = [];
 
+  // Enforce cooldown gate BEFORE lease acquisition when `!force` so bursts
+  // during cooldown short-circuit cleanly with `skippedCooldown: true`.
   if (!force) {
+    const { syncCooldownMs } = getMarketSyncCooldowns();
     const syncGate = await checkDistributedRateLimit({
       scope: "discovery_sync",
       identifier: network,
       maxRequests: 1,
-      windowMs: SYNC_COOLDOWN_MS,
+      windowMs: syncCooldownMs,
       nowMs: options.nowMs,
       dbOverride: options.dbOverride,
       allowTestFallback: true,
     });
     if (!syncGate.allowed) {
-      return { syncedAssets: 0, syncedPools: 0, skippedCooldown: true };
+      return {
+        syncedAssets: 0,
+        syncedPools: 0,
+        skippedCooldown: true,
+        skippedOverlap: false,
+        ok: true,
+        partial: false,
+        errors: [],
+        callStats: createEmptyCoinGeckoCallStats(),
+      };
     }
   }
 
-  let syncedAssets = 0;
-  let syncedPools = 0;
+  // In-process overlap guard prevents duplicate concurrent work even before DB round-trip.
+  if (activeInProcessSyncNetworks.has(network)) {
+    return {
+      syncedAssets: 0,
+      syncedPools: 0,
+      skippedCooldown: false,
+      skippedOverlap: true,
+      ok: true,
+      partial: false,
+      errors: [],
+      callStats: createEmptyCoinGeckoCallStats(),
+    };
+  }
+  activeInProcessSyncNetworks.add(network);
 
-  // Keep limit=40 aligned with /api/markets/discover so both paths share the same
-  // MarketDataEngine cache key and in-flight /trending_pools deduplication.
-  // For Solana, also fetch /new_pools in parallel so newly graduated DEX pools
-  // are discovered continuously without being starved by static trending_pools.
-  const [discovered, discoveredNewPools] = await Promise.all([
-    marketDataEngine.discoverTokens({
-      network,
-      limit: 40,
-    }),
-    network === "solana"
-      ? marketDataEngine.discoverTokens({
+  let leaseOwnerKey: string | null = null;
+  let leaseAcquired = false;
+
+  try {
+    const lease = await acquireMarketSyncLease(network, {
+      nowMs: options.nowMs,
+      dbOverride: options.dbOverride,
+    });
+    if (!lease.acquired) {
+      return {
+        syncedAssets: 0,
+        syncedPools: 0,
+        skippedCooldown: false,
+        skippedOverlap: true,
+        ok: true,
+        partial: false,
+        errors: [],
+        callStats: createEmptyCoinGeckoCallStats(),
+      };
+    }
+    leaseAcquired = true;
+    leaseOwnerKey = lease.ownerKey;
+
+    const { result, stats } = await runWithCoinGeckoMeter(async () => {
+      let syncedAssets = 0;
+      let syncedPools = 0;
+
+      // Keep limit=40 aligned with /api/markets/discover so both paths share the same
+      // MarketDataEngine cache key and in-flight /trending_pools deduplication.
+      const [discovered, discoveredNewPools] = await Promise.all([
+        marketDataEngine.discoverTokens({
           network,
           limit: 40,
-          mode: "new",
-        })
-      : Promise.resolve(null),
-  ]);
+        }),
+        network === "solana"
+          ? marketDataEngine.discoverTokens({
+              network,
+              limit: 40,
+              mode: "new",
+            })
+          : Promise.resolve(null),
+      ]);
 
-  const combinedByCanonical = new Map<string, SpotAsset>();
-  const addSpots = (spots: SpotAsset[]) => {
-    for (const spot of spots) {
-      const existing = combinedByCanonical.get(spot.canonicalId);
-      if (
-        !existing ||
-        (spot.liquidityUsd ?? 0) > (existing.liquidityUsd ?? 0)
-      ) {
-        combinedByCanonical.set(spot.canonicalId, spot);
+      if (discovered.status !== "live") {
+        errors.push({
+          step: "trending_pools",
+          reason: discovered.unavailableReason ?? "Provider returned unavailable.",
+        });
       }
-    }
-  };
+      if (network === "solana" && discoveredNewPools && discoveredNewPools.status !== "live") {
+        errors.push({
+          step: "new_pools",
+          reason:
+            discoveredNewPools.unavailableReason ?? "Provider returned unavailable.",
+        });
+      }
 
-  if (discovered.status === "live" && discovered.data) {
-    addSpots(discovered.data);
-  }
-  if (discoveredNewPools?.status === "live" && discoveredNewPools.data) {
-    addSpots(discoveredNewPools.data);
-  }
+      const combinedByCanonical = new Map<string, SpotAsset>();
+      const addSpots = (spots: SpotAsset[]) => {
+        for (const spot of spots) {
+          const existing = combinedByCanonical.get(spot.canonicalId);
+          if (
+            !existing ||
+            (spot.liquidityUsd ?? 0) > (existing.liquidityUsd ?? 0)
+          ) {
+            combinedByCanonical.set(spot.canonicalId, spot);
+          }
+        }
+      };
 
-  if (combinedByCanonical.size > 0) {
-    const persisted = await persistDiscoveredSpotAssets(
-      network,
-      Array.from(combinedByCanonical.values()),
-      discovered.providerName ?? discoveredNewPools?.providerName ?? null,
-    );
-    syncedAssets += persisted.syncedAssets;
-    syncedPools += persisted.syncedPools;
-  }
+      if (discovered.status === "live" && discovered.data) {
+        addSpots(discovered.data);
+      }
+      if (discoveredNewPools?.status === "live" && discoveredNewPools.data) {
+        addSpots(discoveredNewPools.data);
+      }
 
-  if (network === "solana") {
-    const [
-      curveEnriched,
-      bondingPoolRefreshed,
-      bondingActivityRefreshed,
-      multiDexDiscovered,
-      graduatedPoolsResolved,
-      hafnirDbcGraduations,
-      graduatedRefreshed,
-    ] = await Promise.all([
-      enrichUngraduatedPumpFunCurves({
-        nowMs: options.nowMs,
-        force: options.force,
-        dbOverride: options.dbOverride,
-      }),
-      refreshBondingPoolsBatch({
-        network: "solana",
-        nowMs: options.nowMs,
-        force: options.force,
-        dbOverride: options.dbOverride,
-      }),
-      refreshBondingActivityBatch({
-        nowMs: options.nowMs,
-        force: options.force,
-        dbOverride: options.dbOverride,
-      }),
-      discoverMultiDexGraduatedPoolsBatch({
-        nowMs: options.nowMs,
-        force: options.force,
-        dbOverride: options.dbOverride,
-      }),
-      resolveGraduatedPumpFunDexPoolsBatch({
-        nowMs: options.nowMs,
-        force: options.force,
-        dbOverride: options.dbOverride,
-      }),
-      syncHafnirDbcGraduationsBatch({
-        nowMs: options.nowMs,
-        force: options.force,
-        dbOverride: options.dbOverride,
-      }),
-      refreshGraduatedMarketsBatch({
-        network: "solana",
-        nowMs: options.nowMs,
-        force: options.force,
-        dbOverride: options.dbOverride,
-      }),
-    ]);
-    syncedAssets +=
-      curveEnriched +
-      bondingPoolRefreshed +
-      bondingActivityRefreshed +
-      multiDexDiscovered.syncedAssets +
-      graduatedPoolsResolved +
-      hafnirDbcGraduations.graduated +
-      graduatedRefreshed;
-    syncedPools += multiDexDiscovered.syncedPools;
-  }
+      if (combinedByCanonical.size > 0) {
+        const persisted = await persistDiscoveredSpotAssets(
+          network,
+          Array.from(combinedByCanonical.values()),
+          discovered.providerName ?? discoveredNewPools?.providerName ?? null,
+        );
+        syncedAssets += persisted.syncedAssets;
+        syncedPools += persisted.syncedPools;
+      }
 
-  if (network === "solana" && includeSolanaRpcFallback) {
-    if (!force) {
-      const rpcGate = await checkDistributedRateLimit({
-        scope: "discovery_rpc_fallback",
-        identifier: "solana",
-        maxRequests: 1,
-        windowMs: RPC_FALLBACK_COOLDOWN_MS,
-        nowMs: options.nowMs,
+      if (network === "solana") {
+        const runSubTask = async <T>(
+          step: string,
+          fn: () => Promise<T>,
+          fallback: T,
+        ): Promise<T> => {
+          try {
+            return await fn();
+          } catch (err) {
+            const reason =
+              err instanceof Error ? err.message : String(err ?? "unknown_error");
+            errors.push({ step, reason });
+            logDiscoveryError(step, err, { network });
+            return fallback;
+          }
+        };
+
+        const [
+          curveEnriched,
+          bondingPoolRefreshed,
+          bondingActivityRefreshed,
+          multiDexDiscovered,
+          graduatedPoolsResolved,
+          hafnirDbcGraduations,
+          graduatedRefreshed,
+        ] = await Promise.all([
+          runSubTask(
+            "enrich_pumpfun_curves",
+            () =>
+              enrichUngraduatedPumpFunCurves({
+                nowMs: options.nowMs,
+                force: options.force,
+                dbOverride: options.dbOverride,
+              }),
+            0,
+          ),
+          runSubTask(
+            "refresh_bonding_pools",
+            () =>
+              refreshBondingPoolsBatch({
+                network: "solana",
+                nowMs: options.nowMs,
+                force: options.force,
+                dbOverride: options.dbOverride,
+              }),
+            0,
+          ),
+          runSubTask(
+            "refresh_bonding_activity",
+            () =>
+              refreshBondingActivityBatch({
+                nowMs: options.nowMs,
+                force: options.force,
+                dbOverride: options.dbOverride,
+              }),
+            0,
+          ),
+          runSubTask(
+            "multidex_graduated_discovery",
+            () =>
+              discoverMultiDexGraduatedPoolsBatch({
+                nowMs: options.nowMs,
+                force: options.force,
+                dbOverride: options.dbOverride,
+              }),
+            { syncedAssets: 0, syncedPools: 0 },
+          ),
+          runSubTask(
+            "resolve_graduated_pools",
+            () =>
+              resolveGraduatedPumpFunDexPoolsBatch({
+                nowMs: options.nowMs,
+                force: options.force,
+                dbOverride: options.dbOverride,
+              }),
+            0,
+          ),
+          runSubTask(
+            "sync_hafnir_dbc_graduations",
+            () =>
+              syncHafnirDbcGraduationsBatch({
+                nowMs: options.nowMs,
+                force: options.force,
+                dbOverride: options.dbOverride,
+              }),
+            { checked: 0, graduated: 0, skippedCooldown: false },
+          ),
+          runSubTask(
+            "refresh_graduated_markets",
+            () =>
+              refreshGraduatedMarketsBatch({
+                network: "solana",
+                nowMs: options.nowMs,
+                force: options.force,
+                dbOverride: options.dbOverride,
+              }),
+            0,
+          ),
+        ]);
+
+        syncedAssets +=
+          curveEnriched +
+          bondingPoolRefreshed +
+          bondingActivityRefreshed +
+          multiDexDiscovered.syncedAssets +
+          graduatedPoolsResolved +
+          hafnirDbcGraduations.graduated +
+          graduatedRefreshed;
+        syncedPools += multiDexDiscovered.syncedPools;
+      }
+
+      if (network === "solana" && includeSolanaRpcFallback) {
+        let allowRpc = true;
+        if (!force) {
+          const rpcGate = await checkDistributedRateLimit({
+            scope: "discovery_rpc_fallback",
+            identifier: "solana",
+            maxRequests: 1,
+            windowMs: RPC_FALLBACK_COOLDOWN_MS,
+            nowMs: options.nowMs,
+            dbOverride: options.dbOverride,
+            allowTestFallback: true,
+          });
+          allowRpc = rpcGate.allowed;
+        }
+        if (allowRpc) {
+          syncedAssets += await discoverRecentPumpFunMints(3);
+        }
+      }
+
+      return { syncedAssets, syncedPools };
+    });
+
+    const hasUpstreamFailure = stats.failedCalls > 0;
+    const isPartial =
+      errors.length > 0 || (hasUpstreamFailure && result.syncedAssets > 0);
+    const isOk = errors.length === 0 && !isPartial;
+    const completedAtMs = options.nowMs ?? Date.now();
+    let lastSuccessfulSyncAt: string | null = null;
+
+    // Only advance the canonical "last updated" timestamp on a FULL, clean success.
+    if (isOk && result.syncedAssets > 0) {
+      await recordLastSuccessfulMarketSync(network, completedAtMs, {
         dbOverride: options.dbOverride,
-        allowTestFallback: true,
       });
-      if (!rpcGate.allowed) {
-        return { syncedAssets, syncedPools, skippedCooldown: false };
-      }
+      lastSuccessfulSyncAt = new Date(completedAtMs).toISOString();
     }
-    syncedAssets += await discoverRecentPumpFunMints(3);
-  }
 
-  return { syncedAssets, syncedPools, skippedCooldown: false };
+    const budget = estimateMonthlyCoinGeckoCalls();
+    console.info(
+      JSON.stringify({
+        event: "markets_sync_completed",
+        network,
+        ok: isOk,
+        partial: isPartial,
+        syncedAssets: result.syncedAssets,
+        syncedPools: result.syncedPools,
+        coingeckoCalls: stats.coingeckoCalls,
+        geckoTerminalCalls: stats.geckoTerminalCalls,
+        rateLimit429Count: stats.rateLimit429Count,
+        failedCalls: stats.failedCalls,
+        retryCount: stats.retryCount,
+        errorCount: errors.length,
+        errors,
+        estimatedMonthlyCalls: budget.totalEstimatedMonthlyCalls,
+        durationMs: Date.now() - startedAtMs,
+        lastSuccessfulSyncAt,
+      }),
+    );
+
+    return {
+      syncedAssets: result.syncedAssets,
+      syncedPools: result.syncedPools,
+      skippedCooldown: false,
+      skippedOverlap: false,
+      ok: isOk,
+      partial: isPartial,
+      errors,
+      callStats: stats,
+      lastSuccessfulSyncAt,
+    };
+  } finally {
+    if (leaseAcquired) {
+      await releaseMarketSyncLease(network, leaseOwnerKey, {
+        dbOverride: options.dbOverride,
+      });
+    }
+    activeInProcessSyncNetworks.delete(network);
+  }
 }

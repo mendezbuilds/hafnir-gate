@@ -1,3 +1,8 @@
+import {
+  recordCoinGeckoCall,
+  resolveCoinGeckoConfig,
+} from "@/lib/market-engine/providers/coingecko-config";
+
 export interface MarketAssetSnapshot {
   id: string;
   symbol: string;
@@ -20,7 +25,6 @@ export interface MarketDataSnapshot {
   fetchedAt?: number | null;
 }
 
-const COINGECKO_BASE_URL = "https://api.coingecko.com/api/v3";
 const LIVE_CACHE_TTL_MS = 60_000;
 const ERROR_COOLDOWN_MS = 15_000;
 
@@ -116,23 +120,31 @@ export function resetMarketDataCacheForTests(): void {
 }
 
 async function fetchCoinGeckoMarkets(apiKey: string): Promise<MarketDataSnapshot> {
+  const cg = resolveCoinGeckoConfig();
+  const endpoint = "/coins/markets";
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 4500);
 
     const url =
-      `${COINGECKO_BASE_URL}/coins/markets?vs_currency=usd&ids=bitcoin,ethereum,solana,arbitrum,polygon-ecosystem-token&order=market_cap_desc&sparkline=false&price_change_percentage=24h`;
+      `${cg.baseUrl}${endpoint}?vs_currency=usd&ids=bitcoin,ethereum,solana,arbitrum,polygon-ecosystem-token&order=market_cap_desc&sparkline=false&price_change_percentage=24h`;
 
     const res = await fetch(url, {
       headers: {
         accept: "application/json",
-        "x-cg-demo-api-key": apiKey,
+        [cg.authHeaderName]: apiKey,
       },
       signal: controller.signal,
       cache: "no-store",
     });
 
     clearTimeout(timeout);
+    recordCoinGeckoCall({
+      provider: "coingecko",
+      endpoint,
+      status: res.status,
+      ok: res.ok,
+    });
 
     if (!res.ok) {
       return {
@@ -193,6 +205,12 @@ async function fetchCoinGeckoMarkets(apiKey: string): Promise<MarketDataSnapshot
       fetchedAt: Date.now(),
     };
   } catch {
+    recordCoinGeckoCall({
+      provider: "coingecko",
+      endpoint,
+      ok: false,
+      reason: "timeout_or_network_error",
+    });
     return {
       status: "unavailable",
       providerName: "CoinGecko",
@@ -256,21 +274,29 @@ async function fetchCoinGeckoOhlc(
   coinGeckoId: string,
   days: number,
 ): Promise<RawHistoryCacheEntry> {
+  const cg = resolveCoinGeckoConfig();
+  const endpoint = `/coins/${coinGeckoId}/ohlc`;
   try {
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 5000);
 
-    const url = `${COINGECKO_BASE_URL}/coins/${coinGeckoId}/ohlc?vs_currency=usd&days=${days}`;
+    const url = `${cg.baseUrl}${endpoint}?vs_currency=usd&days=${days}`;
     const res = await fetch(url, {
       headers: {
         accept: "application/json",
-        "x-cg-demo-api-key": apiKey,
+        [cg.authHeaderName]: apiKey,
       },
       signal: controller.signal,
       cache: "no-store",
     });
 
     clearTimeout(timeout);
+    recordCoinGeckoCall({
+      provider: "coingecko",
+      endpoint,
+      status: res.status,
+      ok: res.ok,
+    });
 
     if (!res.ok) {
       return {
@@ -329,6 +355,12 @@ async function fetchCoinGeckoOhlc(
       candles,
     };
   } catch {
+    recordCoinGeckoCall({
+      provider: "coingecko",
+      endpoint,
+      ok: false,
+      reason: "timeout_or_network_error",
+    });
     return {
       expiresAt: Date.now() + ERROR_COOLDOWN_MS,
       status: "unavailable",

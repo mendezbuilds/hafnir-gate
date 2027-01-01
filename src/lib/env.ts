@@ -54,6 +54,16 @@ const serverEnvSchema = z.object({
   AUTH_RATE_LIMIT_WINDOW_SECONDS: z.coerce.number().int().positive().default(60),
   AUTH_RATE_LIMIT_MAX_ATTEMPTS: z.coerce.number().int().positive().default(20),
   CRON_SECRET: z.string().min(16).optional(),
+  COINGECKO_API_KEY: optionalNonEmptyString,
+  COINGECKO_API_PLAN: z
+    .enum(["demo", "pro", "basic", "analyst", "lite", "paid"])
+    .optional(),
+  MARKET_STALE_THRESHOLD_MINUTES: z.coerce
+    .number()
+    .int()
+    .min(1)
+    .max(10_080)
+    .optional(),
   POST_TRADE_LOCK_TIMEOUT_MS: z.coerce
     .number()
     .int()

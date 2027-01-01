@@ -13,6 +13,10 @@ import {
   VERIFICATION_STATUSES,
 } from "@/lib/services/market-catalog";
 import { cachedMarketQuery } from "@/lib/services/market-query-cache";
+import {
+  getMarketDataFreshness,
+  resolveMarketStaleThresholdMs,
+} from "@/lib/services/market-sync-state";
 
 const querySchema = z.object({
   network: z.enum(CATALOG_NETWORKS).optional(),
@@ -68,7 +72,16 @@ export async function GET(request: NextRequest) {
       targets.map((net) =>
         syncExternalMarketsToCatalog(net, {
           includeSolanaRpcFallback: q.fallback === "rpc",
-        }).catch(() => null),
+        }).catch((err) => {
+          console.error(
+            JSON.stringify({
+              event: "api_catalog_sync_error",
+              network: net,
+              error: err instanceof Error ? err.message : "unknown_error",
+            }),
+          );
+          return null;
+        }),
       ),
     );
   }
@@ -167,9 +180,19 @@ export async function GET(request: NextRequest) {
     },
   );
 
+  const freshness =
+    q.network === "robinhood"
+      ? null
+      : await getMarketDataFreshness("solana");
+
   return NextResponse.json(
     {
       ...payload,
+      lastUpdatedAt: freshness?.lastUpdatedAt ?? null,
+      lastUpdatedAtMs: freshness?.lastUpdatedAtMs ?? null,
+      isStale: freshness?.isStale ?? false,
+      staleThresholdMs:
+        freshness?.staleThresholdMs ?? resolveMarketStaleThresholdMs(),
       fetchedAt: Date.now(),
     },
     {

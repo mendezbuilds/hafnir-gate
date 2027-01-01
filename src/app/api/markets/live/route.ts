@@ -36,7 +36,15 @@ export async function GET(request: NextRequest) {
 
   const [dbUpdates, memoryUpdates] = await Promise.all([
     listLiveMarketAssetUpdatesSince({ sinceMs, limit: 60 }).catch(
-      () => [] as LiveMarketAssetDelta[],
+      (err): LiveMarketAssetDelta[] => {
+        console.error(
+          JSON.stringify({
+            event: "api_markets_live_db_error",
+            error: err instanceof Error ? err.message : "unknown_error",
+          }),
+        );
+        return [];
+      },
     ),
     Promise.resolve(getLiveActivityUpdatesSince(sinceMs, nowMs)),
   ]);

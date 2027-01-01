@@ -2,6 +2,7 @@ import { NextResponse } from "next/server";
 import { validateNetworkEnvironment } from "@/lib/env";
 import { MARKET_ECOSYSTEMS } from "@/lib/market-engine/registry";
 import type { NetworkId } from "@/lib/networks/registry";
+import { getMarketDataFreshness } from "@/lib/services/market-sync-state";
 
 export interface ProviderHealthStatus {
   status: "live" | "unavailable";
@@ -53,13 +54,26 @@ export async function GET() {
         reason: "Robinhood Chain market feed is disabled.",
       };
 
-  const solana: ProviderHealthStatus = MARKET_ECOSYSTEMS.solana.enabled
-    ? { status: "live", providerName: "CoinGecko Onchain", reason: null }
-    : {
+  const solanaFreshness =
+    MARKET_ECOSYSTEMS.solana.enabled && process.env.DATABASE_URL
+      ? await getMarketDataFreshness("solana")
+      : null;
+
+  const solana: ProviderHealthStatus = !MARKET_ECOSYSTEMS.solana.enabled
+    ? {
         status: "unavailable",
         providerName: "CoinGecko Onchain",
         reason: "Solana market feed is disabled.",
-      };
+      }
+    : solanaFreshness?.isStale
+      ? {
+          status: "unavailable",
+          providerName: "CoinGecko Onchain",
+          reason: solanaFreshness.lastUpdatedAt
+            ? `Solana catalog data is stale (last updated ${solanaFreshness.lastUpdatedAt}).`
+            : "Solana catalog has no successful sync timestamp yet.",
+        }
+      : { status: "live", providerName: "CoinGecko Onchain", reason: null };
 
   const hyperliquid: ProviderHealthStatus = MARKET_ECOSYSTEMS.hyperliquid.enabled
     ? { status: "live", providerName: "Hyperliquid", reason: null }
@@ -85,6 +99,9 @@ export async function GET() {
       networkConfig: {
         ok: envCheck.ok,
         networks: networkConfig,
+      },
+      freshness: {
+        solana: solanaFreshness,
       },
       fetchedAt: Date.now(),
     },

@@ -111,7 +111,7 @@ export function MarketDetailModal({
     activePool?.liquidityUsd ?? spot?.liquidityUsd ?? null;
   const displayVolume24hUsd =
     activePool?.volume24hUsd ?? spot?.volume24hUsd ?? null;
-  const displayUpdatedAt = spotDetail?.fetchedAt ?? spot?.updatedAt ?? null;
+  const displayUpdatedAt = spot?.updatedAt ?? null;
 
   const handleCopyAddress = async (text: string) => {
     try {

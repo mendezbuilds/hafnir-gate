@@ -51,7 +51,7 @@ function flattenSqlChunks(
 }
 
 function createSharedPostgresRateLimitMock(): RateLimitExecutor {
-  const rows = new Map<string, { count: number; last_request: number }>();
+  const rows = new Map<string, { key?: string; count: number; last_request: number }>();
   return {
     execute: vi.fn(async (query: unknown) => {
       const chunks = (query as { queryChunks?: unknown[] }).queryChunks ?? [];
@@ -61,6 +61,41 @@ function createSharedPostgresRateLimitMock(): RateLimitExecutor {
       const text = strings.join("");
 
       if (text.includes("DELETE FROM")) {
+        return { rows: [] };
+      }
+
+      if (text.includes("RETURNING \"key\"")) {
+        const id = String(params[0]);
+        const ownerKey = String(params[1]);
+        const expiresAt = Number(params[2]);
+        const nowMs = Number(params[5]);
+        const existing = rows.get(id);
+        if (!existing || existing.last_request <= nowMs) {
+          rows.set(id, { key: ownerKey, count: 1, last_request: expiresAt });
+          return { rows: [{ key: ownerKey }] };
+        }
+        return { rows: [] };
+      }
+
+      if (text.includes("UPDATE \"rate_limit\"") && text.includes("AND \"key\" =")) {
+        const id = String(params[0]);
+        const ownerKey = String(params[1]);
+        const existing = rows.get(id);
+        if (existing && existing.key === ownerKey) {
+          rows.set(id, { ...existing, last_request: 0, count: 0 });
+        }
+        return { rows: [] };
+      }
+
+      if (text.includes("markets_sync_last_ok")) {
+        const id = String(params[0]);
+        const atMs = Number(params[1]);
+        const existing = rows.get(id);
+        rows.set(id, {
+          key: "markets_sync_last_ok",
+          count: 1,
+          last_request: Math.max(existing?.last_request ?? 0, atMs),
+        });
         return { rows: [] };
       }
 
@@ -188,7 +223,7 @@ describe("Trenches Dynamic Refresh Improvements", () => {
           method: "POST",
         }),
       );
-      expect(res.status).toBe(200);
+      expect(res.status).toBe(502);
       const body = (await res.json()) as { ok: boolean; syncedAssets: number };
       expect(body.ok).toBe(false);
       expect(body.syncedAssets).toBe(0);
@@ -389,14 +424,14 @@ describe("Trenches Dynamic Refresh Improvements", () => {
     }
     expect(syncCallsAt60s).toHaveLength(1);
 
-    // Advance another 30s (total 90s = TRENCHES_SYNC_INTERVAL_MS): next background sync triggers
+    // Advance another 4m (total 5m = TRENCHES_SYNC_INTERVAL_MS): next background sync triggers
     await act(async () => {
-      await vi.advanceTimersByTimeAsync(30_000);
+      await vi.advanceTimersByTimeAsync(240_000);
     });
-    const syncCallsAt90s = fetchMock.mock.calls.filter((c) =>
+    const syncCallsAt5m = fetchMock.mock.calls.filter((c) =>
       String(c[0]).startsWith("/api/markets/sync"),
     );
-    expect(syncCallsAt90s).toHaveLength(2);
+    expect(syncCallsAt5m).toHaveLength(2);
   });
 
   it("unifies CoinGecko discoverTokens cache keys between /api/markets/discover and syncExternalMarketsToCatalog (no duplicate /trending_pools request)", async () => {

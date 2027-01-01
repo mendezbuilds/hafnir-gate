@@ -19,7 +19,11 @@ import {
   type SpotTokenMetadata,
 } from "../types";
 
-const COINGECKO_ONCHAIN_BASE_URL = "https://api.coingecko.com/api/v3/onchain";
+import {
+  recordCoinGeckoCall,
+  resolveCoinGeckoConfig,
+} from "./coingecko-config";
+
 const GECKOTERMINAL_BASE_URL = "https://api.geckoterminal.com/api/v2";
 const REQUEST_TIMEOUT_MS = 8_000;
 const RETRY_DELAY_MS = 350;
@@ -205,6 +209,11 @@ export class CoinGeckoOnchainAdapter
     url: string,
     headers: Record<string, string>,
     timeoutMs: number,
+    meta?: {
+      provider: "coingecko" | "geckoterminal";
+      endpoint: string;
+      isRetry?: boolean;
+    },
   ): Promise<
     | { ok: true; data: unknown }
     | { ok: false; status?: number; transient: boolean; reason: string }
@@ -218,6 +227,16 @@ export class CoinGeckoOnchainAdapter
         signal: controller.signal,
         cache: "no-store",
       });
+
+      if (meta) {
+        recordCoinGeckoCall({
+          provider: meta.provider,
+          endpoint: meta.endpoint,
+          status: res.status,
+          ok: res.ok,
+          isRetry: meta.isRetry,
+        });
+      }
 
       if (!res.ok) {
         const is5xx = res.status >= 500 && res.status < 600;
@@ -235,6 +254,15 @@ export class CoinGeckoOnchainAdapter
       const json = (await res.json()) as unknown;
       return { ok: true, data: json };
     } catch {
+      if (meta) {
+        recordCoinGeckoCall({
+          provider: meta.provider,
+          endpoint: meta.endpoint,
+          ok: false,
+          isRetry: meta.isRetry,
+          reason: "timeout_or_network_error",
+        });
+      }
       return {
         ok: false,
         transient: true,
@@ -252,24 +280,32 @@ export class CoinGeckoOnchainAdapter
     | { ok: true; data: OnchainApiResponse<T>; providerName: string }
     | { ok: false; reason: string; providerName: string }
   > {
-    const apiKey = this.getApiKey();
+    const cgConfig = resolveCoinGeckoConfig();
+    const apiKey = cgConfig.apiKey;
     let primaryFailure =
       "CoinGecko Onchain API requires COINGECKO_API_KEY in environment configuration.";
     let shouldFallback = true;
 
     if (apiKey) {
-      const cgUrl = `${COINGECKO_ONCHAIN_BASE_URL}${pathWithQuery}`;
-      const cgHeaders = {
+      const cgUrl = `${cgConfig.onchainBaseUrl}${pathWithQuery}`;
+      const cgHeaders: Record<string, string> = {
         accept: "application/json",
-        "x-cg-demo-api-key": apiKey,
+        [cgConfig.authHeaderName]: apiKey,
       };
 
-      let attempt = await this.fetchSingle(cgUrl, cgHeaders, REQUEST_TIMEOUT_MS);
+      let attempt = await this.fetchSingle(cgUrl, cgHeaders, REQUEST_TIMEOUT_MS, {
+        provider: "coingecko",
+        endpoint: pathWithQuery,
+      });
 
       // One bounded retry for transient network aborts / 5xx (never retry 400/404/429)
       if (!attempt.ok && attempt.transient) {
         await new Promise((r) => setTimeout(r, RETRY_DELAY_MS));
-        attempt = await this.fetchSingle(cgUrl, cgHeaders, REQUEST_TIMEOUT_MS);
+        attempt = await this.fetchSingle(cgUrl, cgHeaders, REQUEST_TIMEOUT_MS, {
+          provider: "coingecko",
+          endpoint: pathWithQuery,
+          isRetry: true,
+        });
       }
 
       if (attempt.ok) {
@@ -301,6 +337,10 @@ export class CoinGeckoOnchainAdapter
       gtUrl,
       { accept: "application/json;version=20230302" },
       REQUEST_TIMEOUT_MS,
+      {
+        provider: "geckoterminal",
+        endpoint: pathWithQuery,
+      },
     );
 
     if (gtAttempt.ok) {

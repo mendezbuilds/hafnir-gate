@@ -54,16 +54,32 @@ export async function POST(request: NextRequest) {
     const result = await syncExternalMarketsToCatalog(parsed.data.network, {
       includeSolanaRpcFallback: false,
     });
-    return NextResponse.json({
-      ok: true,
-      ...result,
-    });
-  } catch {
-    return NextResponse.json({
-      ok: false,
-      syncedAssets: 0,
-      syncedPools: 0,
-      skippedCooldown: false,
-    });
+    const ok = result.ok !== false && !result.partial;
+    const status = result.partial ? 207 : ok ? 200 : 502;
+    return NextResponse.json(
+      {
+        ok,
+        ...result,
+      },
+      { status },
+    );
+  } catch (err) {
+    console.error(
+      JSON.stringify({
+        event: "api_markets_sync_error",
+        network: parsed.data.network,
+        error: err instanceof Error ? err.message : "unknown_error",
+      }),
+    );
+    return NextResponse.json(
+      {
+        ok: false,
+        syncedAssets: 0,
+        syncedPools: 0,
+        skippedCooldown: false,
+        skippedOverlap: false,
+      },
+      { status: 502 },
+    );
   }
 }

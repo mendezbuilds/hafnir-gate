@@ -85,7 +85,7 @@ describe("Phase 1 Vercel Optimization: Caching, Decoupling & Compact Payloads", 
     expect(res.headers.get("Cache-Control")).toBe("no-store");
   });
 
-  it("GET /api/markets/discover sets public s-maxage=15 when all requested providers are live", async () => {
+  it("GET /api/markets/discover sets public s-maxage=60 when all requested providers are live", async () => {
     vi.doMock("@/lib/market-engine", async () => {
       const actual = await vi.importActual<typeof import("@/lib/market-engine")>(
         "@/lib/market-engine",
@@ -119,7 +119,7 @@ describe("Phase 1 Vercel Optimization: Caching, Decoupling & Compact Payloads", 
     );
     expect(res.status).toBe(200);
     expect(res.headers.get("Cache-Control")).toBe(
-      "public, s-maxage=15, stale-while-revalidate=30",
+      "public, s-maxage=60, stale-while-revalidate=60",
     );
   });
 
