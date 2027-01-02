@@ -55,4 +55,15 @@ ALTER TABLE "reward_payout_request" ADD CONSTRAINT "reward_payout_request_reject
 CREATE UNIQUE INDEX "reward_payout_request_tx_sig_uidx" ON "reward_payout_request" USING btree ("tx_signature") WHERE "reward_payout_request"."tx_signature" IS NOT NULL;--> statement-breakpoint
 ALTER TABLE "reward_payout_request" ADD CONSTRAINT "reward_payout_request_status_chk" CHECK ("reward_payout_request"."status" IN ('requested', 'approved', 'processing', 'paid', 'rejected', 'failed'));--> statement-breakpoint
 ALTER TABLE "reward_payout_request" ADD CONSTRAINT "reward_payout_request_payout_source_chk" CHECK ("reward_payout_request"."payout_source" IN ('combined', 'referral', 'campaign', 'general'));--> statement-breakpoint
-ALTER TABLE "reward_payout_request" ADD CONSTRAINT "reward_payout_request_min_amount_chk" CHECK ("reward_payout_request"."amount_usd" >= 5.00000000 AND "reward_payout_request"."platform_fee_usd" = 0.00000000 AND "reward_payout_request"."net_amount_usd" = "reward_payout_request"."amount_usd");
+ALTER TABLE "reward_payout_request" ADD CONSTRAINT "reward_payout_request_min_amount_chk" CHECK ("reward_payout_request"."amount_usd" >= 5.00000000 AND "reward_payout_request"."platform_fee_usd" = 0.00000000 AND "reward_payout_request"."net_amount_usd" = "reward_payout_request"."amount_usd");--> statement-breakpoint
+ALTER TABLE "public"."trade_reward_ledger" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
+REVOKE ALL ON TABLE "public"."trade_reward_ledger" FROM PUBLIC;--> statement-breakpoint
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON TABLE "public"."trade_reward_ledger" FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON TABLE "public"."trade_reward_ledger" FROM authenticated';
+  END IF;
+END $$;

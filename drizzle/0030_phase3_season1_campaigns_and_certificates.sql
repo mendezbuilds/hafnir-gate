@@ -108,4 +108,24 @@ ALTER TABLE "arena_campaign" ALTER COLUMN "status" SET DEFAULT 'not_scheduled';-
 ALTER TABLE "arena_campaign" ALTER COLUMN "starts_at" DROP NOT NULL;--> statement-breakpoint
 ALTER TABLE "arena_campaign" ALTER COLUMN "ends_at" DROP NOT NULL;--> statement-breakpoint
 ALTER TABLE "arena_campaign" ADD CONSTRAINT "arena_campaign_status_chk" CHECK ("arena_campaign"."status" IN ('not_scheduled', 'upcoming', 'active', 'ended', 'frozen'));--> statement-breakpoint
-ALTER TABLE "arena_campaign" ADD CONSTRAINT "arena_campaign_dates_chk" CHECK (("arena_campaign"."status" = 'not_scheduled' AND "arena_campaign"."starts_at" IS NULL AND "arena_campaign"."ends_at" IS NULL) OR ("arena_campaign"."status" <> 'not_scheduled' AND "arena_campaign"."starts_at" IS NOT NULL AND "arena_campaign"."ends_at" IS NOT NULL));
+ALTER TABLE "arena_campaign" ADD CONSTRAINT "arena_campaign_dates_chk" CHECK (("arena_campaign"."status" = 'not_scheduled' AND "arena_campaign"."starts_at" IS NULL AND "arena_campaign"."ends_at" IS NULL) OR ("arena_campaign"."status" <> 'not_scheduled' AND "arena_campaign"."starts_at" IS NOT NULL AND "arena_campaign"."ends_at" IS NOT NULL));--> statement-breakpoint
+UPDATE "arena_campaign"
+SET "status" = 'not_scheduled', "starts_at" = NULL, "ends_at" = NULL
+WHERE "id" = 'camp_season_1' AND "frozen_at" IS NULL;--> statement-breakpoint
+UPDATE "arena_special_quest"
+SET "is_active" = false
+WHERE "id" IN ('quest_graduated_15k', 'quest_spots_10k', 'quest_spots_20k', 'quest_token_creation');--> statement-breakpoint
+ALTER TABLE "public"."arena_mission_trade_event" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
+ALTER TABLE "public"."arena_streak_bonus_award" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
+ALTER TABLE "public"."campaign_prize_award" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
+ALTER TABLE "public"."campaign_prize_certificate" ENABLE ROW LEVEL SECURITY;--> statement-breakpoint
+REVOKE ALL ON TABLE "public"."arena_mission_trade_event", "public"."arena_streak_bonus_award", "public"."campaign_prize_award", "public"."campaign_prize_certificate" FROM PUBLIC;--> statement-breakpoint
+DO $$
+BEGIN
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN
+    EXECUTE 'REVOKE ALL ON TABLE "public"."arena_mission_trade_event", "public"."arena_streak_bonus_award", "public"."campaign_prize_award", "public"."campaign_prize_certificate" FROM anon';
+  END IF;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'authenticated') THEN
+    EXECUTE 'REVOKE ALL ON TABLE "public"."arena_mission_trade_event", "public"."arena_streak_bonus_award", "public"."campaign_prize_award", "public"."campaign_prize_certificate" FROM authenticated';
+  END IF;
+END $$;
